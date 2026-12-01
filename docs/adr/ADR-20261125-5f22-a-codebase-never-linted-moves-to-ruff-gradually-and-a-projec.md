@@ -93,3 +93,4 @@ The CI-tests rule (`hygiene/ci-tests`, locked here as `inv_11ce8c5b`) already fo
 - An established repository gets a green `ci-ok` on its first pull request, and its codebase reaches ruff's standard file by file, as part of normal work.
 - A new project's CI is red until its first test exists. The plan, `check` and the agents' runbook all say why, and what to write.
 - The test for "existing" is the same one the pull-request rules use for warn-only mode: the repository has commits (§10).
+- *Amended by ADR-20261126-df4d:* point 5's `--apply-github` also waits while the committed ruleset requires `ci-ok` and `swerepo-ci.yml` with its `ci-ok` job isn't on the default branch; and `[github] applied` is no longer written (one already recorded is kept and ignored).

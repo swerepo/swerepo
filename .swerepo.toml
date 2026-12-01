@@ -69,8 +69,8 @@ inputs = {adr_dir = "docs/adr"}
 
 [files.".github/workflows/swerepo-ci.yml"]
 template = "ci/workflow@2"
-rendered = "1b70283a632a62f762d2c9e066a79466f3237dfcd729e00095c01b3928ffcc68"
-written = "1b70283a632a62f762d2c9e066a79466f3237dfcd729e00095c01b3928ffcc68"
+rendered = "c4b2d4e6fe12159d62a476eabe7f0483983dbf346a960fbc62c7048da213c4f3"
+written = "c4b2d4e6fe12159d62a476eabe7f0483983dbf346a960fbc62c7048da213c4f3"
 inputs = {copilot_review = "true", default_branch = "main", install = "uv sync --locked", lint = "ruff", linters = "", projects = "[]", python = "3.11,3.12,3.13,3.14", seamspec = "0.1.2", swerepo = "uv run --locked swerepo"}
 
 [files.".github/workflows/swerepo-privacy.yml"]

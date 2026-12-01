@@ -147,3 +147,4 @@ On this repository, the hygiene rules are `inv_62d51113` (privacy, adopted), `in
 - A repository can bring its own rules for the hygiene behaviours. SWERepo checks that they are locked, not what their tests say.
 - The bundled tests are code SWERepo ships into other repositories. Once a person locks one, it can't be changed there except by a supersede, so they are versioned like templates and never changed once released.
 - The locked rules run twice on strict repositories with `ci`, until a later phase removes the duplicate.
+- *Amended by ADR-20261126-df4d:* in a terminal, `init` asks whether to set SeamSpec up when it comes in by default; a no is recorded as `[seamspec] declined` until `--only seamspec`.

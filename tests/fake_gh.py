@@ -58,6 +58,33 @@ class FakeGh:
         self.responses[key] = value
         self.save()
 
+    def workflow_on(self, slug: str, text: str | None = None, *, ci_ok: bool = True) -> None:
+        """`swerepo-ci.yml` on the default branch, as the Contents API answers it: JSON with base64 content (review
+        P8-S01). With `ci_ok`, a workflow with a `ci-ok` job, unless `text` gives the workflow."""
+        import base64
+
+        if text is None:
+            job = "ci-ok" if ci_ok else "tests"
+            text = f"name: swerepo-ci\non: [push]\njobs:\n  {job}:\n    runs-on: ubuntu-latest\n    steps: []\n"
+        content = base64.b64encode(text.encode()).decode()
+        answer = {"type": "file", "encoding": "base64", "content": content, "name": "swerepo-ci.yml"}
+        self.set(f"GET repos/{slug}/contents/.github/workflows/swerepo-ci.yml", answer)
+
+    def dependabot_off(self, slug: str, *, alerts_first: bool = False) -> None:
+        """Dependabot alerts and security updates off, as GitHub answered the owner on a private Free-plan repository
+        (2026-11-27): alerts 404 "Vulnerability alerts are disabled.", security updates `{"enabled": false}`, the
+        dependency graph off (404), `security_and_analysis` null. Both `PUT`s answer 204, except with `alerts_first`,
+        where security updates answer as GitHub does while alerts are off: 422."""
+        self.fail(f"GET repos/{slug}/vulnerability-alerts", 404, "Vulnerability alerts are disabled.")
+        self.set(f"GET repos/{slug}/automated-security-fixes", {"enabled": False, "paused": False})
+        self.responses.pop(f"GET repos/{slug}/dependency-graph/sbom", None)
+        self.set(f"PUT repos/{slug}/vulnerability-alerts", None)
+        if alerts_first:
+            message = "Vulnerability alerts must be enabled to configure automated security fixes."
+            self.fail(f"PUT repos/{slug}/automated-security-fixes", 422, message)
+        else:
+            self.set(f"PUT repos/{slug}/automated-security-fixes", None)
+
     def fail(self, key: str, status: int, message: str) -> None:
         """Answer `key` with an HTTP failure, as gh prints one (review P8-K07)."""
         self.set(key, {"$error": {"status": status, "message": message}})

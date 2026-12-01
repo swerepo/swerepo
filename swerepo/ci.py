@@ -47,6 +47,7 @@ KEPT_LINT = {
     "pylint": "pylint --recursive=y --ignore=.seamspec .",
 }
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")  # branch and folder names written into YAML unquoted
+SAFE_NAME = _SAFE_NAME  # for `branches`, which checks GitHub's default branch the same way (review P8-S08)
 _VERSION_OUTPUT = re.compile(r"\b(\d+\.\d+(?:\.\d+)?(?:[a-z]+\d+)?)\b")
 
 
@@ -96,13 +97,19 @@ def _git(root: Path, *args: str) -> str | None:
 
 def default_branch(root: Path) -> str:
     """The branch pushes are checked on: the remote's default branch, else `main` or `master` if that is the
-    branch checked out, else `main`. Only plain names are written into the workflow."""
+    branch checked out, else the first of `main` and `master` the clone has (on `swerepo-setup` or a feature branch
+    cut from `master`, review P8-S08), else `main`. Only plain names are written into the workflow."""
     remote = _git(root, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD") or ""
     if remote.startswith("origin/"):
         name = remote.removeprefix("origin/")
     else:
         current = _git(root, "branch", "--show-current") or ""
-        name = current if current in ("main", "master") else "main"
+        if current in ("main", "master"):
+            name = current
+        else:
+            found = [n for n in ("main", "master") for ref in (f"refs/heads/{n}", f"refs/remotes/origin/{n}")
+                     if _git(root, "rev-parse", "--verify", "--quiet", ref) is not None]  # fmt: skip
+            name = found[0] if found else "main"
     return name if _SAFE_NAME.fullmatch(name) else "main"
 
 

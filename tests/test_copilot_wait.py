@@ -67,7 +67,9 @@ def _github(project: Path, tmp_path: Path, monkeypatch, live: dict | None = None
     """The project on GitHub as acme/app, with gh logged in; `live`: GitHub's own `swerepo` ruleset, if any."""
     git(project, "remote", "add", "origin", f"https://github.com/{SLUG}.git")
     fake = FakeGh(tmp_path / "fake-gh", monkeypatch)
-    fake.set(f"GET repos/{SLUG}", {"owner": {"login": "dev", "type": "User"}, "allow_merge_commit": True})
+    fake.set(f"GET repos/{SLUG}", {"owner": {"login": "dev", "type": "User"}, "allow_merge_commit": True,
+                                   "default_branch": "main"})  # fmt: skip
+    fake.workflow_on(SLUG)  # swerepo-ci.yml with ci-ok on main: GitHub's settings may be applied (review P8-S)
     fake.set(f"GET repos/{SLUG}/rulesets", [{"id": 9, "name": "swerepo"}] if live else [])
     if live:
         fake.set(f"GET repos/{SLUG}/rulesets/9", live)
@@ -312,6 +314,30 @@ class TestTheJob:
         result, rules, _, _ = self.run(job, tmp_path / "b", [[]], **{DEFAULT_BRANCH: branch})
         assert result.returncode == 0 and len(rules) == 1, rules
         assert rules[0].split()[1] == f"repos/{SLUG}/rules/branches/{asked}", rules
+
+    def test_no_copilot_rule_warns_once_with_no_other_call(self, job: str, tmp_path: Path):
+        """Until GitHub's settings are applied, a warning on the pull request (review P8-S, change 5)."""
+        result, rules, reviews, paused = self.run(job, tmp_path / "w", [[{"type": "deletion"}]])
+        assert result.returncode == 0, result.stdout + result.stderr
+        warnings = [line for line in result.stdout.splitlines() if line.startswith("::warning")]
+        assert warnings == [
+            "::warning title=SWERepo::Nothing requests Copilot's review on main yet. If GitHub's "
+            "settings aren't applied, run swerepo init --only github once this workflow is on main."
+        ]
+        assert len(rules) == 1 and not reviews and not paused  # the one read it already made, nothing more
+
+    def test_no_warning_on_githubs_free_plan_or_while_waiting(self, job: str, tmp_path: Path):
+        free, *_ = self.run(job, tmp_path / "f", [[]], fail=f"gh: {UPGRADE} (HTTP 403)", **{PRIVATE: "true"})
+        assert free.returncode == 0 and "::warning" not in free.stdout
+        waits, *_ = self.run(job, tmp_path / "r", APPLIED, reviews=[REVIEWER])
+        assert waits.returncode == 0 and "::warning" not in waits.stdout
+
+    @pytest.mark.parametrize(("branch", "shown"), [("100%", "100%25"), ("a\nb", "a%0Ab"), ("x\r", "x%0D"),
+                                                   ("%0A", "%250A")])  # fmt: skip
+    def test_the_warning_escapes_the_branch_percent_first(self, job: str, tmp_path: Path, branch: str, shown: str):
+        result, *_ = self.run(job, tmp_path / "e", [[]], **{DEFAULT_BRANCH: branch})
+        warnings = [line for line in result.stdout.splitlines() if line.startswith("::warning")]
+        assert len(warnings) == 1 and f"review on {shown} yet." in warnings[0], result.stdout
 
     def test_an_empty_default_branch_fails_without_asking(self, job: str, tmp_path: Path):
         result, rules, reviews, _ = self.run(job, tmp_path / "e", [[]], **{DEFAULT_BRANCH: ""})

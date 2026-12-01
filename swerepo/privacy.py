@@ -169,13 +169,43 @@ def how_to_clear(hits: list[Any]) -> str:
     return NOT_PERSONAL if hits and all(hit.kind in PERSONAL_KINDS for hit in hits) else ""
 
 
-def summary(hits: list[Any], *, shown: int = 10, place: str = "tracked files") -> str:
-    """One line: counts by kind, then where, never what (`2 email addresses, 1 home-folder path …: a.md:3, …`).
-    `hits`: anything with a `kind` and a `where` (`Hit`, or the pre-push hook's `PushHit`)."""
+def kinds(hits: list[Any]) -> str:
+    """How many of each kind, never what (`1 AWS access key, 2 home-folder paths`)."""
     counts: dict[str, int] = {}
     for hit in hits:
         counts[hit.kind] = counts.get(hit.kind, 0) + 1
-    kinds = ", ".join(_plural(kind, n) for kind, n in counts.items())
+    return ", ".join(_plural(kind, n) for kind, n in counts.items())
+
+
+# Test files, for the offer to skip them (review P8-S, change 2): a `tests`, `test` or `testing` folder anywhere in the
+# path (the folders detection never treats as projects, ADR-20261120-25b5), or pytest's file names. Not pytest's
+# `testpaths`, which can name `.` or `src` (review P8-S04).
+TEST_FOLDERS = frozenset({"tests", "test", "testing"})
+TEST_FILE = re.compile(r"^(?:test_.*|.*_test|conftest)\.py$")
+# What `[privacy] allow_paths` would read as a glob, or can't hold: such a path is never offered (review P8-S04)
+NOT_LITERAL = re.compile(r"[*?\[\]\\\x00-\x1f\x7f]")
+
+
+def test_path(path: str) -> bool:
+    parts = path.split("/")
+    return bool(TEST_FOLDERS.intersection(parts[:-1])) or bool(TEST_FILE.match(parts[-1]))
+
+
+def literal_path(path: str) -> bool:
+    """A path `[privacy] allow_paths` would match as written: no glob character, control character or undecodable
+    byte (`_tracked` keeps those as surrogates, which TOML can't hold)."""
+    if NOT_LITERAL.search(path):
+        return False
+    try:
+        path.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def summary(hits: list[Any], *, shown: int = 10, place: str = "tracked files") -> str:
+    """One line: counts by kind, then where, never what (`2 email addresses, 1 home-folder path …: a.md:3, …`).
+    `hits`: anything with a `kind` and a `where` (`Hit`, or the pre-push hook's `PushHit`)."""
     places = list(dict.fromkeys(hit.where for hit in hits))
     more = f", and {len(places) - shown} more" if len(places) > shown else ""
-    return f"{kinds} in {place} ({', '.join(places[:shown])}{more})"
+    return f"{kinds(hits)} in {place} ({', '.join(places[:shown])}{more})"

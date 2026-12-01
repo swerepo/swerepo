@@ -1,0 +1,127 @@
+"""What's left after `init` or `update` (review P8-S, change 3): the person's steps before the setup pull request
+merges, and after, with the exact commands. One function builds it; the text and `--json` say the same.
+
+Each step is a fixed phrase with values SWERepo chose (branch names, commands, tool names), never a finding's own
+text, so no address or path found in the repository is repeated here. Colour only in a real terminal, never with
+`NO_COLOR`, `--json` or without a terminal: logs and agents read plain text (ADR-20261120-fc5a point 6).
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from dataclasses import dataclass, field
+from typing import Any
+
+GITHUB_STEP = "apply GitHub's settings (ruleset, merge settings, Dependabot alerts and security updates)"
+
+
+@dataclass
+class Reminder:
+    before: list[str] = field(default_factory=list)
+    after: list[str] = field(default_factory=list)
+    new_repository: bool = False  # first-commit steps: "First" and "Then", no pull request
+    nothing_written: bool = False  # nothing to commit (a GitHub-only run): "Now" and "Then", no pull request (P8-S11)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"before_merge": list(self.before), "after_merge": list(self.after)}
+
+    def render(self, *, colour: bool = False) -> list[str]:
+        if not self.before and not self.after:
+            return []
+        lines = [_style("What's left", colour, bold=True)]
+        if self.nothing_written:
+            headings = ("Now", "Then" if self.before else "Now")
+        elif self.new_repository:
+            headings = ("First", "Then")
+        else:
+            headings = ("Before merging", "After merging")
+        number = 0
+        for heading, steps in zip(headings, (self.before, self.after), strict=True):
+            if not steps:
+                continue
+            lines.append("  " + _style(heading, colour, bold=True))
+            for step in steps:
+                if step.startswith("("):  # an aside, unnumbered
+                    lines.append(f"    {step}")
+                    continue
+                number += 1
+                lines.append(f"    {number}. {_command(step, colour)}")
+        return lines
+
+
+def colour_ok(*, as_json: bool) -> bool:
+    """A real terminal that takes colour: stdout is a TTY, `NO_COLOR` unset or empty, `TERM` not `dumb`."""
+    if as_json or os.environ.get("NO_COLOR") or os.environ.get("TERM") == "dumb":
+        return False
+    try:
+        return sys.stdout.isatty()
+    except (AttributeError, ValueError):
+        return False
+
+
+def _style(text: str, colour: bool, *, bold: bool = False) -> str:
+    if not colour:
+        return text
+    return f"\x1b[1m{text}\x1b[0m" if bold else f"\x1b[36m{text}\x1b[0m"
+
+
+def _command(step: str, colour: bool) -> str:
+    """The step, with the command after its last ': ' in colour."""
+    head, sep, command = step.rpartition(": ")
+    return f"{head}{sep}{_style(command, colour)}" if sep and colour else step
+
+
+def build(
+    *,
+    command: str,
+    default_branch: str,
+    branch: str | None,
+    has_commits: bool,
+    github_remote: bool,
+    wrote_files: bool = True,
+    has_origin: bool = False,
+    gh_ready: bool,
+    github_waits: bool,
+    interactive: bool,
+    before_merge: list[str],
+    by_hand: list[str],
+    asides: list[str],
+) -> Reminder:
+    """The steps left. `branch`: the branch the files were written on (None: a detached HEAD). `github_waits`:
+    GitHub's settings aren't all applied (waiting, held, declined, or `gh` missing). `asides`: lines shown
+    unnumbered before merging (the Copilot note)."""
+    reminder = Reminder()
+    if not wrote_files:  # nothing to commit, so no commit, push or pull request to suggest (review P8-S11)
+        reminder.nothing_written = True
+    elif command == "init" and not has_commits:  # a new repository: its first commit goes straight to the branch
+        reminder.new_repository = True
+        reminder.before.append(f"commit these files on {default_branch} (the one commit straight to it)")
+        if github_remote or has_origin:  # an empty repository already set as origin (review P8-S05)
+            reminder.before.append(f"push it: git push -u origin {default_branch}")
+        else:
+            reminder.before.append("create the repository and push: gh repo create --source . --push")
+    else:
+        if branch is None or branch == default_branch:
+            reminder.before.append(f"commit on a branch, not on {default_branch or 'the default branch'}: "
+                                   "git switch -c <name>, then git add -A, git commit")  # fmt: skip
+        else:
+            reminder.before.append(f"review and commit on {branch}: git status, git diff, git add -A, git commit")
+        where = branch if branch and branch != default_branch else "<name>"
+        if github_remote:
+            reminder.before.append(f"push and open the pull request: git push -u origin {where}, gh pr create")
+        elif has_origin:
+            reminder.before.append(f"push it and open a pull request: git push -u origin {where}")
+        else:
+            reminder.before.append("push it and open a pull request")
+    reminder.before += list(dict.fromkeys(before_merge))
+    reminder.before += [f"({aside})" for aside in asides]
+    if github_waits:
+        if github_remote and not gh_ready:
+            reminder.after.append(f"{GITHUB_STEP}, with gh installed and logged in (gh auth login): "
+                                  "swerepo init --only github")  # fmt: skip
+        else:
+            how = "swerepo init --only github" if interactive else "swerepo init --only github --yes --apply-github"
+            reminder.after.append(f"{GITHUB_STEP}: {how}")
+    reminder.after += [f"by hand: {step}" for step in dict.fromkeys(by_hand)]
+    return reminder

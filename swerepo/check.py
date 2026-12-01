@@ -867,6 +867,7 @@ def _github(ctx: Context) -> list[Finding]:
     found.extend(_code_owner_live(ctx, d.documents.get("codeowners")))
     found.extend(_commit_email(ctx))
     found.extend(_github_live(ctx))
+    found.append(_dependabot(ctx))
     return found
 
 
@@ -882,9 +883,10 @@ def _github_live(ctx: Context) -> list[Finding]:
     """The live ruleset and merge settings against the committed files (spec §12), read through gh with GET
     requests only, and never with --ci (ADR-20261123-4e40 point 7)."""
     c = "github"
-    applied = ctx.state.github.get("applied") if ctx.state else None
     if ctx.hub is None:
-        if applied is False and github.repository(ctx.root) is None:
+        # `[github] applied` is no longer read or written (review P8-S06): the component set up, and no GitHub remote
+        set_up = ctx.state is not None and "github" in ctx.state.components
+        if set_up and github.repository(ctx.root) is None:
             fix = "create the GitHub repository (gh repo create --source . --push)"
             return [_missing(c, "github.live", "ruleset not applied (no GitHub repository yet)", fix=fix)]
         message = ("ruleset, merge settings and code owner on GitHub: can't tell (needs gh, logged in; never read "
@@ -910,6 +912,12 @@ def _github_live(ctx: Context) -> list[Finding]:
             found.append(Finding(c, item, UNKNOWN, f"can't read GitHub ({error})", path))
             continue
         label = f'ruleset "{github.RULESET_NAME}"' if kind else "merge settings"
+        if kind and github.requires_ci_ok(committed):  # the ruleset waits for ci-ok on the branch (P8-S05)
+            waiting = _ruleset_waits(ctx, item, path, live)
+            if waiting is not None:
+                found.append(waiting)
+                if live is None:
+                    continue
         if live is None:
             found.append(_missing(c, item, f"{label} not applied on GitHub: {APPLY_GITHUB}", path, fix=APPLY))
             continue
@@ -922,6 +930,53 @@ def _github_live(ctx: Context) -> list[Finding]:
         else:
             found.append(_ok(c, item, f"{label} on GitHub {'matches' if kind else 'match'} {path}", path))
     return found
+
+
+def _ruleset_waits(ctx: Context, item: str, path: str, live: object) -> Finding | None:
+    """While `swerepo-ci.yml` with its `ci-ok` job isn't on the default branch (review P8-S, change 3; P8-S05, P8-S10):
+    before the ruleset is applied, it waits; once a live ruleset is active and requires `ci-ok`, pull requests can't
+    merge. Can't tell is `?`, never blocking, under its own item (P8-S15). None when the workflow is there."""
+    assert ctx.hub is not None
+    try:
+        branch = str(ctx.hub.repo().get("default_branch") or "")
+    except github.GitHubError as error:
+        return Finding("github", item + ".ci-ok", UNKNOWN, f"can't read GitHub ({error})", path)
+    if not ci.valid_folder(branch):  # never repeated unchecked, in a message or a fix (review P8-S13)
+        return Finding("github", item + ".ci-ok", UNKNOWN, "GitHub's default branch isn't a plain name", path)
+    status, why = ctx.hub.workflow_on(branch)
+    if status == github.READY:
+        return None
+    if status == github.CANT_TELL:
+        return Finding("github", item + ".ci-ok", UNKNOWN, f"ruleset and ci-ok: {why}", path)
+    blocking = isinstance(live, dict) and live.get("enforcement") == "active" and github.requires_ci_ok(live)
+    if not blocking:  # not applied, not enforced, or not requiring ci-ok yet: applying the committed one waits (P8-S15)
+        fix = "merge the setup pull request, then swerepo init --only github"
+        message = f'ruleset "{github.RULESET_NAME}" waits: {why} (applied before, it would lock every pull request)'
+        return _missing("github", item, message, path, fix=fix)
+    fix = f"restore swerepo-ci.yml's ci-ok job on {branch}, or change the ruleset"
+    message = (f'ruleset "{github.RULESET_NAME}" is active on GitHub and requires ci-ok, but {why}: pull requests '
+               "can't merge")  # fmt: skip
+    return _missing("github", item + ".ci-ok", message, path, fix=fix)
+
+
+def _dependabot(ctx: Context) -> Finding:
+    """Dependabot alerts and security updates on GitHub (review P8-S, change 4): a warning that never fails, like
+    secret scanning. GET only, and never with `--ci`."""
+    c, item = "github", "github.dependabot-alerts"  # not github.dependabot: that is the file
+    if ctx.hub is None:
+        return Finding(c, item, UNKNOWN, "Dependabot alerts: can't tell (needs gh, logged in; never read with --ci)")
+    try:
+        states = {name: ctx.hub.dependabot(name) for name in github.DEPENDABOT_NAMES}
+    except github.GitHubError as error:
+        return Finding(c, item, UNKNOWN, f"Dependabot alerts: can't read GitHub ({error})")
+    off = [github.DEPENDABOT_NAMES[n] for n, state in states.items() if state == github.OFF]
+    unknown = [github.DEPENDABOT_NAMES[n] for n, state in states.items() if state == github.UNKNOWN]
+    if off:
+        message = f"{' and '.join(off)} off on GitHub: swerepo init --only github turns them on"
+        return _missing(c, item, message, blocking=False, fix="swerepo init --only github")
+    if unknown:
+        return Finding(c, item, UNKNOWN, f"{' and '.join(unknown)}: can't tell (needs admin access)")
+    return _ok(c, item, "Dependabot alerts and security updates on")
 
 
 def _codeowners(ctx: Context, path: str | None) -> Finding:

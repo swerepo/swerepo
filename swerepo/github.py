@@ -9,6 +9,7 @@ released, so `update` can rebuild an earlier render. Reading GitHub only ever se
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import shutil
@@ -184,6 +185,31 @@ def has_copilot_review(ruleset: dict[str, Any]) -> bool:
     """Whether a ruleset requests Copilot's review: what decides whether CI waits for one (review P5-F10)."""
     rules = ruleset.get("rules") if isinstance(ruleset, dict) else None
     return any(isinstance(rule, dict) and rule.get("type") == "copilot_code_review" for rule in rules or [])
+
+
+def requires_ci_ok(ruleset: object) -> bool:
+    """Whether a ruleset requires the `ci-ok` check, which only `swerepo-ci.yml` reports. Applied before that workflow
+    is on the branch, it locks every pull request (review P8-S, change 3; P8-S05)."""
+    rules = ruleset.get("rules") if isinstance(ruleset, dict) else None
+    for rule in rules or []:
+        if isinstance(rule, dict) and rule.get("type") == "required_status_checks":
+            checks = (rule.get("parameters") or {}).get("required_status_checks") or []
+            if any(isinstance(check, dict) and check.get("context") == "ci-ok" for check in checks):
+                return True
+    return False
+
+
+# Whether `swerepo-ci.yml`, with its `ci-ok` job, is on a branch on GitHub (review P8-S, change 3)
+READY, NOT_THERE, NO_CI_OK, CANT_TELL = "ready", "not there", "no ci-ok", "can't tell"
+CI_WORKFLOW_PATH = ".github/workflows/swerepo-ci.yml"
+# Dependabot's switches (review P8-S, change 4): on, off, or can't tell
+ON, OFF, UNKNOWN = "on", "off", "can't tell"
+DEPENDABOT = {"alerts": "vulnerability-alerts", "security_updates": "automated-security-fixes"}
+DEPENDABOT_NAMES = {"alerts": "Dependabot alerts", "security_updates": "Dependabot security updates"}
+DEPENDABOT_SETTINGS = "Settings → Advanced Security"
+# GitHub's own answers (the owner's check, 2026-11-27): alerts off, and security updates asked for before the alerts
+ALERTS_DISABLED = "Vulnerability alerts are disabled."
+ALERTS_FIRST = "Vulnerability alerts must be enabled to configure automated security fixes."
 
 
 def ruleset_mode(ruleset: dict[str, Any]) -> str | None:
@@ -402,7 +428,64 @@ class GitHub:
             raise
         return True
 
+    def workflow_on(self, branch: str) -> tuple[str, str]:
+        """Whether `swerepo-ci.yml` with a `ci-ok` job is on `branch` on GitHub: (READY, NOT_THERE, NO_CI_OK or
+        CANT_TELL, why). Read through the Contents API's JSON and decoded from base64, since every answer is parsed
+        as JSON (review P8-S01). GET only."""
+        from swerepo.check import job_blocks  # check imports this module
+
+        if not branch:
+            return CANT_TELL, "GitHub gave no default branch SWERepo can use"
+        ref = urllib.parse.quote(branch, safe="")
+        try:
+            found = self.get(f"repos/{self.slug}/contents/{CI_WORKFLOW_PATH}?ref={ref}")
+        except GitHubError as error:
+            if error.not_found:
+                return NOT_THERE, f"swerepo-ci.yml isn't on {branch} yet"
+            return CANT_TELL, f"can't read swerepo-ci.yml on {branch} ({error})"
+        if not isinstance(found, dict) or found.get("type") != "file" or found.get("encoding") != "base64":
+            return NO_CI_OK, f"swerepo-ci.yml on {branch} isn't a file SWERepo can read"
+        try:
+            text = base64.b64decode(str(found.get("content") or ""), validate=False).decode("utf-8")
+        except (ValueError, UnicodeDecodeError):
+            return NO_CI_OK, f"swerepo-ci.yml on {branch} isn't a file SWERepo can read"
+        if "ci-ok" not in job_blocks(text):
+            return NO_CI_OK, f"swerepo-ci.yml on {branch} has no ci-ok job"
+        return READY, ""
+
+    def dependabot(self, name: str) -> str:
+        """Whether Dependabot alerts (`alerts`) or security updates (`security_updates`) are ON, OFF or UNKNOWN. A
+        204 or `enabled: true` is trusted from anyone. Alerts off answer 404 "Vulnerability alerts are disabled.",
+        which is off whoever asks; a plain 404 "Not Found" is what anyone without admin access gets too, so it means
+        off only for an admin. Security updates answer `{"enabled": false}` when off (the owner's check on a private
+        Free-plan repository, 2026-11-27; review P8-S, change 4). `security_and_analysis` can be null there, so it
+        only ever adds an "on". GET only."""
+        try:
+            answer = self.get(f"repos/{self.slug}/{DEPENDABOT[name]}")
+        except GitHubError as error:
+            if error.not_found and ALERTS_DISABLED in str(error):
+                return OFF
+            # only when the endpoint can't be read: `security_and_analysis` says "enabled" for paused updates too, so
+            # the endpoint's own `paused` comes first (review P8-S15)
+            analysis = self.repo().get("security_and_analysis") or {}
+            if (
+                name == "security_updates"
+                and (analysis.get("dependabot_security_updates") or {}).get("status") == "enabled"
+            ):
+                return ON
+            admin = (self.repo().get("permissions") or {}).get("admin") is True
+            return OFF if error.not_found and admin else UNKNOWN
+        if name == "alerts":
+            return ON  # 204, no body
+        return ON if isinstance(answer, dict) and answer.get("enabled") is True and not answer.get("paused") else OFF
+
     # changing (after the person's yes)
+    def enable_dependabot(self, name: str) -> None:
+        """Turn on Dependabot alerts or security updates: exactly `PUT repos/<repo>/vulnerability-alerts` or
+        `.../automated-security-fixes`, with no body (review P8-S, change 4)."""
+        self._run("PUT", f"repos/{self.slug}/{DEPENDABOT[name]}")
+        self._repo = None
+
     def apply_ruleset(self, ruleset: dict[str, Any]) -> str:
         """Update the ruleset named `swerepo`, or create it. Other rulesets are never touched, and a ruleset by
         another name is never sent."""

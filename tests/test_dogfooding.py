@@ -250,7 +250,9 @@ class TestAppliedForReal:
         from swerepo.cli import app
 
         done = CliRunner().invoke(app, ["init", "--path", str(project), "--only", "docs", "--yes"])
-        assert "commit them on a branch," in done.output and "new branch" not in done.output
+        # a new project: its one commit goes straight to the default branch (review P8-S, change 3)
+        assert "commit these files on main (the one commit straight to it)" in done.output
+        assert "new branch" not in done.output
 
 
 def cli(*args: str, terminal: bool = False, monkeypatch=None, given: str | None = None):
@@ -397,9 +399,11 @@ def _ledger():
 def _github(project: Path, tmp_path: Path, monkeypatch) -> FakeGh:
     git(project, "remote", "add", "origin", f"https://github.com/{SLUG}.git")
     fake = FakeGh(tmp_path / "fake-gh", monkeypatch)
-    fake.set(f"GET repos/{SLUG}", {"owner": {"login": "dev", "type": "User"}, "allow_merge_commit": True})
+    fake.set(f"GET repos/{SLUG}", {"owner": {"login": "dev", "type": "User"}, "allow_merge_commit": True,
+                                   "default_branch": "main"})  # fmt: skip
     fake.set(f"GET repos/{SLUG}/rulesets", [])
     fake.set(f"GET repos/{SLUG}/dependency-graph/sbom", {"sbom": {}})
+    fake.workflow_on(SLUG)  # swerepo-ci.yml with ci-ok on main (review P8-S)
     fake.set(f"POST repos/{SLUG}/rulesets", {"id": 9})
     fake.set(f"PATCH repos/{SLUG}", {})
     return fake
@@ -418,7 +422,7 @@ class TestApplyGitHub:
         assert first.exit_code == 0, first.output
         assert (project / ".github/swerepo/ruleset.json").is_file() and _changed(fake) == []
         assert "needs --apply-github" in first.output and "--yes --apply-github" in first.output
-        assert State.load(project).github["applied"] is False
+        assert "applied" not in State.load(project).github  # no longer recorded (review P8-S06)
         again = cli("init", "--path", str(project), "--only", "github", "--yes")  # the second run (de_00bb3c21)
         assert again.exit_code == 0 and "Nothing to do." in again.output and _changed(fake) == []
         update = cli("update", "--path", str(project), "--only", "github", "--yes")
@@ -440,7 +444,8 @@ class TestApplyGitHub:
         cli("init", "--path", str(project), "--only", "github", "--code-owner", "@dev", "--yes")
         done = cli(command, "--path", str(project), "--only", "github", "--yes", "--apply-github")
         assert done.exit_code == 0, done.output
-        assert sorted(_changed(fake)) == ["PATCH", "POST"] and State.load(project).github["applied"] is True
+        assert sorted(_changed(fake)) == ["PATCH", "POST"]
+        assert "applied" not in State.load(project).github  # no longer recorded (review P8-S06)
 
     def test_a_terminal_shows_each_change_and_asks(self, project: Path, tmp_path: Path, monkeypatch):
         fake = _github(project, tmp_path, monkeypatch)
@@ -448,7 +453,8 @@ class TestApplyGitHub:
                    terminal=True, monkeypatch=monkeypatch, given="\ny\nn\nn\n")  # fmt: skip
         assert done.exit_code == 0, done.output
         assert 'Apply ruleset "swerepo" on the default branch?' in done.output and '"enforcement"' in done.output
-        assert _changed(fake) == [] and State.load(project).github["applied"] is False
+        assert _changed(fake) == []
+        assert "applied" not in State.load(project).github  # no longer recorded (review P8-S06)
 
 
 class TestForeignTables:

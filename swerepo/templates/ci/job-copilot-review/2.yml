@@ -76,6 +76,10 @@
             exit "$status"
           fi
           if [ -z "$rules" ]; then
+            # a warning on the pull request until GitHub's settings are applied, with no other call (review P8-S,
+            # change 5); the branch escaped as annotations need it, % first (P8-S07)
+            esc=${DEFAULT_BRANCH//%/%25}; esc=${esc//$'\r'/%0D}; esc=${esc//$'\n'/%0A}
+            echo "::warning title=SWERepo::Nothing requests Copilot's review on $esc yet. If GitHub's settings aren't applied, run swerepo init --only github once this workflow is on $esc."
             echo "Nothing requests Copilot's review on $DEFAULT_BRANCH yet: the ruleset isn't applied. This job waits"
             echo "once it is (swerepo init --only github --apply-github). To have Copilot review this pull request"
             echo "anyway: gh pr edit $NUMBER --add-reviewer @copilot"
