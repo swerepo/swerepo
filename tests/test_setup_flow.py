@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from fake_gh import FakeGh
-from repo_helpers import commit, git, git_init, make, snapshot
+from repo_helpers import GIT, TEST_EMAIL, commit, git, git_init, make, snapshot
 from typer.testing import CliRunner
 
 from swerepo import branches, ci, privacy, reminder
@@ -139,8 +139,12 @@ class TestTheSetupBranch:
         git(root, "worktree", "add", "-q", "-b", "other", str(linked), "origin/main")
         make(linked, {"a.txt": "other\n"})
         commit(linked, "a on other")
-        subprocess.run(["git", "-C", str(linked), "merge", "-q", "feat"], capture_output=True, check=False)
+        # the same identity and settings as every other git call here, so no machine's git config decides it
+        merged = subprocess.run([*GIT, "-c", f"user.email={TEST_EMAIL}", "-C", str(linked), "merge", "-q", "feat"],
+                                capture_output=True, text=True, check=False)  # fmt: skip
         assert (linked / ".git").is_file()
+        merge_head = git(linked, "rev-parse", "--git-path", "MERGE_HEAD").strip()
+        assert (linked / merge_head).exists() or Path(merge_head).exists(), merged.stdout + merged.stderr
         git(linked, "add", "-A")  # the conflict marked as resolved, so only the merge in progress is left
         done = run("init", "--path", str(linked), "--only", "docs", "--yes")
         assert done.exit_code == 1 and "in progress" in done.output, done.output
