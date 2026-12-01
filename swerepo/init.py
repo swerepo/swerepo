@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from swerepo import __version__, ci, github, merge, privacy, rebuild, standard
+from swerepo import __version__, branches, ci, github, merge, privacy, rebuild, standard
 from swerepo import seamspec_component as ssc
 from swerepo import spec as specs
 from swerepo.adr import AdrError, list_adrs, with_index
@@ -130,6 +130,25 @@ class Plan:
     seamspec_doctor: bool = False  # update: report `seamspec doctor` after applying (ADR-20261124-cd64 point 8)
     spec_adopt: str | None = None  # an existing spec to record as `[adopted] spec` (ADR-20261124-4d76)
     dependency_graph_read: bool = False  # github read the graph's state, so ci's general note isn't repeated
+    default_branch: str = ""  # the default branch the plan used (review P8-S08)
+    seamspec_question: bool = False  # a terminal asks "Set SeamSpec up too?" (review P8-S, change 1)
+    seamspec_declined: bool | None = None  # record `[seamspec] declined` (True), clear it (False), or leave it (None)
+    # change 2: test files holding every privacy finding, offered for `[privacy] allow_paths` in a terminal, with the
+    # count of each kind found (never what was found)
+    privacy_offer: list[str] = field(default_factory=list)
+    privacy_kinds: str = ""
+    privacy_allowed: list[str] = field(default_factory=list)  # added to `[privacy] allow_paths` by this run
+    # change 3: why GitHub's settings wait for swerepo-ci.yml on the default branch, or "" (review P8-S, P8-S05)
+    github_wait: str = ""
+    github_live_branch: str = ""  # GitHub's default branch, when read
+    # change 4: Dependabot's switches to turn on ("alerts", "security_updates"), and those it can't tell about
+    dependabot_apply: list[str] = field(default_factory=list)
+    dependabot_unknown: list[str] = field(default_factory=list)
+    # what the closing reminder lists (review P8-S, change 3): fixed phrases, never a finding's text
+    before_merge: list[str] = field(default_factory=list)
+    by_hand: list[str] = field(default_factory=list)
+    dependabot_alerts_on: bool = False  # GitHub said Dependabot alerts are on (only then may updates go without them)
+    github_incomplete: bool = False  # a GitHub change said no to, skipped or not answered: the step stays (P8-S11)
 
     @property
     def changes(self) -> list[Action]:
@@ -240,6 +259,9 @@ class _Context:
     apply_github: bool = False
     adopt: dict[str, str] = field(default_factory=dict)  # hygiene rule -> a locked rule of the repository's own
     seamspec_pin: str | None = None  # update: the installed SeamSpec, newer than the pin (ADR-20261124-cd64 point 8)
+    # the default branch, from one resolver for every workflow and the setup branch (review P8-S08); "" until set
+    default_branch: str = ""
+    allow_privacy: list[str] = field(default_factory=list)  # test files the person allowed in this run (change 2)
 
     def exists(self, path: str) -> bool:
         return (self.root / path).is_file()
@@ -629,10 +651,7 @@ class _Workflows:
 
 
 def _workflows(ctx: _Context, *, with_governance: bool) -> _Workflows:
-    recorded = ctx.state.values if ctx.state else {}
-    branch = recorded.get("default_branch")
-    if not isinstance(branch, str) or not ci.valid_folder(branch):
-        branch = ci.default_branch(ctx.root)
+    branch = ctx.default_branch or ci.default_branch(ctx.root)  # recorded first (make_plan's resolver, P8-S08)
     python, python_note = ci.python_versions(ctx.detection)
     command, note = ci.swerepo_command(ctx.root, with_governance=with_governance)
     return _Workflows(str(branch), [str(v) for v in python], python_note, command, note, with_governance)
@@ -698,6 +717,7 @@ class _CiResult:
     actions: list[Action]
     inputs: ci.Inputs | None  # None: no workflow can be written yet
     written: bool  # the workflow is created, rewritten or current: its inputs may be recorded
+    before_merge: list[str] = field(default_factory=list)  # the reminder's steps before merging (change 3)
 
 
 def _existing_codebase(ctx: _Context) -> bool:
@@ -957,8 +977,11 @@ def _ci(
         if note:
             actions.append(Action(c, NOTE, None, note))
     missing = _missing_tools(ctx, ".", lint, linters)
+    before: list[str] = []
     if missing and workflow.verb == CREATE:
         actions.append(Action(c, NOTE, None, missing))
+        needed = ci.missing_tools(ctx.root, ".", ci.tools_needed(lint, linters))
+        before.append(f"add the tools CI runs: {ci.tools_fix(ctx.root, '.', needed)}")
     if workflow.verb == CREATE and lint == "gradual" and not ctx.detection.linters:  # ADR-20261125-5f22
         note = ("lint: this codebase has never been linted, so ruff checks only the files each change touches; to "
                 "check every file, fix the codebase in one pull request, then set lint = \"ruff\" under [values] in "
@@ -968,6 +991,7 @@ def _ci(
         note = ("no tests yet: the test job fails until there is one (pytest exits 5 when it collects none); write a "
                 "real first test, never mask the job (docs/agents/prepare-pr.md)")  # fmt: skip
         actions.append(Action(c, NOTE, None, note))
+        before.append("write a first test: the test job fails until there is one")
     others = [w.path for w in ctx.detection.workflows if w.path != standard.CI_WORKFLOW]
     if workflow.verb == CREATE:  # the gap PR #9 found (ADR-20261123-4e40 point 8)
         actions.append(Action(c, NOTE, None, DEPENDENCY_GRAPH_NOTE))
@@ -976,7 +1000,7 @@ def _ci(
         note = f"workflow-audit also audits {', '.join(others)}: run `{audit}` before merging"
         actions.append(Action(c, NOTE, None, note))
     actions += _coverage_notes(ctx, listed)
-    return _CiResult(actions, inputs, workflow.verb in WRITTEN)
+    return _CiResult(actions, inputs, workflow.verb in WRITTEN, before)
 
 
 def _ci_pin_only(ctx: _Context) -> _CiResult | None:
@@ -1024,7 +1048,9 @@ def contact_text(contact: str) -> str:
     )
 
 
-def _security(ctx: _Context, shared: _Workflows, contact: str | None) -> tuple[list[Action], tuple[str, str] | None]:
+def _security(
+    ctx: _Context, plan: Plan, shared: _Workflows, contact: str | None
+) -> tuple[list[Action], tuple[str, str] | None]:
     """The component's actions, and the privacy workflow's SWERepo command and Python version when it is created,
     rewritten or current (to record), else None."""
     c = "security"
@@ -1039,6 +1065,7 @@ def _security(ctx: _Context, shared: _Workflows, contact: str | None) -> tuple[l
         if action.verb == CREATE and chosen == "github":
             note = "turn on GitHub's private vulnerability reporting in the repository's security settings"
             actions.append(Action(c, NOTE, None, note))
+            plan.by_hand.append("turn on private vulnerability reporting (Settings → Advanced Security)")
     command, note = _command(ctx, shared, "privacy_command")
     written: tuple[str, str] | None = None
     if command:
@@ -1068,14 +1095,28 @@ def _security(ctx: _Context, shared: _Workflows, contact: str | None) -> tuple[l
     else:
         actions.append(Action(c, NOTE, None, f"{standard.PRIVACY_WORKFLOW} not written: {note}"))
     actions.append(_managed_block(ctx, c, ".gitignore", "security/gitignore"))
-    hits = privacy.scan(ctx.root, ctx.state.privacy_allow_paths if ctx.state else [])
+    recorded = ctx.state.privacy_allow_paths if ctx.state else []
+    allowed = [path for path in ctx.allow_privacy if path not in recorded]  # what this run adds (change 2)
+    hits = privacy.scan(ctx.root, [*recorded, *allowed])
+    plan.privacy_allowed = allowed
     if hits:
         hint = privacy.how_to_clear(hits)
         message = f"privacy scan: {privacy.summary(hits)}: fix them before committing" + (f" ({hint})" if hint else "")
+        plan.before_merge.append("clear the privacy findings: swerepo privacy")
+        files = list(dict.fromkeys(hit.path for hit in hits))
+        # offered in a terminal only when every finding is in a test file SWERepo can list as written (P8-S04)
+        if ctx.terminal and all(privacy.test_path(f) and privacy.literal_path(f) for f in files):
+            plan.privacy_offer, plan.privacy_kinds = files, privacy.kinds(hits)
+    elif allowed:
+        message = f"privacy scan: nothing found outside the {_count(len(allowed), 'file')} you allowed"
     else:
         message = "privacy scan: nothing found"
     actions.append(Action(c, NOTE, None, message))
     return actions, written
+
+
+def _count(n: int, noun: str) -> str:
+    return f"{n} {noun}{'' if n == 1 else 's'}"
 
 
 # --- github (ADR-20261123-4e40) --------------------------------------------------------------------------
@@ -1364,7 +1405,9 @@ def _github(ctx: _Context, choice: _GitHubChoice, plan: Plan, files: _SettingsFi
 def _github_apply(
     ctx: _Context, choice: _GitHubChoice, rendered: dict[str, dict[str, Any] | None], plan: Plan
 ) -> list[Action]:
-    """The ruleset and merge settings to apply through gh, compared with what GitHub has now (read-only)."""
+    """The ruleset, merge settings and Dependabot's switches to apply through gh, compared with what GitHub has now
+    (read-only). They all wait while the ruleset requires `ci-ok` and `swerepo-ci.yml` with its `ci-ok` job isn't on
+    the branch yet: applied before, the ruleset would lock every pull request (review P8-S, changes 3 and 7)."""
     c, hub = "github", choice.hub
     plan.github_remote = hub.slug if hub is not None else github.repository(ctx.root)
     if hub is None:
@@ -1382,11 +1425,25 @@ def _github_apply(
         return [Action(c, NOTE, None, f"can't read GitHub's settings ({error}): nothing applied")]
     wanted, settings = rendered["ruleset"], rendered["repo-settings"]
     plan.github_compared = wanted is not None and settings is not None
+    live_branch = str(live_repo.get("default_branch") or "")
+    if not branches.plain(live_branch):  # never used unchecked, in a request or a message (review P8-S13)
+        live_branch = ""
+    plan.github_live_branch = live_branch
+    recorded = ctx.state.values.get("default_branch") if ctx.state else None
+    if mismatch := branches.default_branch(ctx.root, recorded, live_branch).note:  # review P8-S08
+        actions.append(Action(c, NOTE, None, mismatch))
+    if wanted is not None and github.requires_ci_ok(wanted):  # only a ruleset that needs ci-ok waits (P8-S05)
+        # each protected branch once its workflow is there; v0.1 protects the default branch alone, and the
+        # repository-wide settings go with the integration branch, the same one in v0.1 (review P8-S07)
+        for branch in branches.protected_branches(branches.integration_branch(live_branch)):
+            status, why = hub.workflow_on(branch)
+            if status != github.READY and not plan.github_wait:
+                plan.github_wait = why
     # what CI's copilot-review asks: the default branch's active rules, which leave out a disabled or evaluate-only
     # ruleset (review P8-C07) and one that excludes the branch (PR #24 review); if GitHub won't say, the ruleset's
     # own answer
     try:
-        live_copilot = hub.branch_requests_copilot(str(live_repo.get("default_branch") or ""))
+        live_copilot = hub.branch_requests_copilot(live_branch)
     except github.GitHubError:
         active = isinstance(live_ruleset, dict) and live_ruleset.get("enforcement") == "active"
         live_copilot = active and github.has_copilot_review(live_ruleset)
@@ -1406,14 +1463,51 @@ def _github_apply(
         actions.append(_held(ctx, plan, "settings", settings, "merge settings (" + ", ".join(settings_changes) + ")"))
     elif settings is not None:
         actions.append(Action(c, CURRENT, None, "merge settings on GitHub"))
+    actions += _dependabot(ctx, plan, hub)
     try:
         graph = live_repo.get("private") is True or hub.dependency_graph()
         plan.dependency_graph_read = True
     except github.GitHubError:
         graph = True  # can't tell: check says so; the plan doesn't guess
     if not graph:
-        note = "GitHub's dependency graph is off: dependency-review needs it (Settings → Advanced Security)"
-        actions.append(Action(c, NOTE, None, note))
+        # Dependabot alerts turn the graph on with them (the owner's check, 2026-11-27): said so when they're planned
+        alerts = any(a.component == c and "Dependabot alerts: turn on" in (a.note or "") for a in actions)
+        how = "it comes on with Dependabot alerts (above)" if alerts else "Settings → Advanced Security"
+        actions.append(Action(c, NOTE, None, f"GitHub's dependency graph is off: dependency-review needs it ({how})"))
+        if not alerts:  # nothing in this run turns it on: the person's step (review P8-S15)
+            plan.by_hand.append("turn on GitHub's dependency graph (Settings → Advanced Security)")
+    return actions
+
+
+def _dependabot(ctx: _Context, plan: Plan, hub: github.GitHub) -> list[Action]:
+    """Dependabot alerts and security updates (review P8-S, change 4): read first, and each one that is off is shown
+    and asked like the ruleset. One GitHub can't say about (a 404 to someone who isn't an admin) is a note, and the
+    reminder names the Settings path."""
+    actions = []
+    alerts = github.UNKNOWN
+    for name, label in github.DEPENDABOT_NAMES.items():  # alerts first: security updates need them on
+        try:
+            now = hub.dependabot(name)
+        except github.GitHubError:
+            now = github.UNKNOWN
+        if name == "alerts":
+            alerts = now
+            plan.dependabot_alerts_on = now == github.ON
+        if now == github.ON:
+            actions.append(Action("github", CURRENT, None, f"{label} on GitHub"))
+        elif name == "security_updates" and now == github.OFF and alerts == github.UNKNOWN:
+            # GitHub refuses them while alerts are off, and whether they are on can't be told: they wait for the
+            # alerts, never sent on a guess (Copilot on PR #26)
+            note = f"{label}: waits for Dependabot alerts (can't tell whether they're on)"
+            actions.append(Action("github", WAITING, None, note))
+        elif now == github.OFF:
+            what = f"{label}: turn on (PUT repos/{hub.slug}/{github.DEPENDABOT[name]})"
+            actions.append(_held(ctx, plan, name, {}, what))
+        else:
+            plan.dependabot_unknown.append(name)
+            note = f"{label}: can't tell (needs admin access): an admin turns it on in {github.DEPENDABOT_SETTINGS}"
+            actions.append(Action("github", NOTE, None, note))
+            plan.by_hand.append(f"have an admin turn on {label} ({github.DEPENDABOT_SETTINGS})")
     return actions
 
 
@@ -1421,8 +1515,11 @@ HELD = "needs --apply-github, or a terminal: swerepo init --only github"
 
 
 def _held(ctx: _Context, plan: Plan, name: str, data: dict[str, Any], what: str) -> Action:
-    """A GitHub change: planned for applying when asked for (`--apply-github`, or a terminal that shows it and asks
-    first), otherwise waiting, so `--yes` alone never changes GitHub (ADR-20261125-5f22 point 5)."""
+    """A GitHub change: waiting while `swerepo-ci.yml` isn't on the branch (`--apply-github` included, change 3);
+    otherwise planned for applying when asked for (`--apply-github`, or a terminal that shows it and asks first),
+    else held, so `--yes` alone never changes GitHub (ADR-20261125-5f22 point 5)."""
+    if plan.github_wait:
+        return Action("github", WAITING, None, f"{what}: waiting: {plan.github_wait}")
     if ctx.apply_github:
         plan.github_apply[name] = data
         return Action("github", APPLY, None, what)
@@ -1431,8 +1528,10 @@ def _held(ctx: _Context, plan: Plan, name: str, data: dict[str, Any], what: str)
 
 
 def apply_github(plan: Plan, root: Path, which: list[str]) -> list[str]:
-    """Apply the GitHub settings the person said yes to ("ruleset", "settings"), then record
-    `[github] applied` when nothing is left to apply. Returns what was done, one line each."""
+    """Apply the GitHub changes the person said yes to ("ruleset", "settings", "alerts", "security_updates"). Returns
+    what was done, one line each. A failed ruleset or settings change stops init; Dependabot's switches only say so
+    and go to the reminder, since organisation policies and plans refuse them on their own (review P8-S, change 4).
+    Nothing is recorded: `[github] applied` is no longer written (review P8-S06)."""
     hub = github.GitHub.connect(root)
     if hub is None or hub.slug != plan.github_slug:
         raise InitError("GitHub isn't reachable as it was when the plan was made: nothing applied; run init again")
@@ -1446,12 +1545,39 @@ def apply_github(plan: Plan, root: Path, which: list[str]) -> list[str]:
             done.append("merge settings applied")
     except github.GitHubError as error:
         raise InitError(f"GitHub: {error}") from error
-    if plan.github_compared and set(plan.github_apply) <= set(which):  # both files compared, all applied
-        state = State.load(root.resolve())
-        if state is not None and state.github.get("applied") is not True:
-            state.set_github("applied", True)
-            state.save(root.resolve())
+    # Alerts first, then security updates: GitHub refuses security updates while alerts are off (422 "Vulnerability
+    # alerts must be enabled …"), and turns the dependency graph on with the alerts (the owner's check, 2026-11-27)
+    alerts_on = plan.dependabot_alerts_on  # read as on when the plan was made, or turned on below (Copilot on PR #26)
+    for name, label in github.DEPENDABOT_NAMES.items():
+        if name not in which or name not in plan.github_apply:
+            continue
+        if name == "security_updates" and not alerts_on:  # never sent: GitHub would refuse it (422)
+            done.append(f"{label} not turned on: Dependabot alerts must be on first")
+            plan.by_hand.append(f"turn on Dependabot alerts, then {label} ({github.DEPENDABOT_SETTINGS})")
+            continue
+        try:
+            hub.enable_dependabot(name)
+            done.append(f"{label} turned on" + (", and the dependency graph with them" if name == "alerts" else ""))
+            alerts_on = alerts_on or name == "alerts"
+        except github.GitHubError as error:
+            if error.status == 422 and github.ALERTS_FIRST in str(error):  # alerts first, not a refusal
+                done.append(f"{label} not turned on: Dependabot alerts must be on first")
+                plan.by_hand.append(f"turn on Dependabot alerts, then {label} ({github.DEPENDABOT_SETTINGS})")
+            elif error.status in (403, 404, 422):  # a policy, a plan or a permission: the person's step now
+                done.append(f"{label} not turned on (GitHub said: {error})")
+                plan.by_hand.append(f"turn on {label} ({github.DEPENDABOT_SETTINGS})")
+            else:  # no answer, or a 5xx: not a refusal (review P8-S, Gemini's answer 3)
+                done.append(f"GitHub didn't answer turning on {label} ({error}): run swerepo init --only github again")
+                plan.github_incomplete = True  # the reminder keeps the GitHub step (review P8-S11)
     return done
+
+
+def _load_quietly(root: Path) -> State | None:
+    """`.swerepo.toml`, or None when there is none or it can't be read (make_plan reports that itself)."""
+    try:
+        return State.load(root.resolve())
+    except StateError:
+        return None
 
 
 def _has_commits(root: Path) -> bool:
@@ -1591,8 +1717,7 @@ def _seamspec_workflow(ctx: _Context, plan: Plan, shared: _Workflows | None) -> 
     python, python_note = ci.python_versions(ctx.detection) if shared is None else (shared.python, shared.python_note)
     if not python:  # requires-python allows no version standard 1 knows: no guessing one (PR #20 review)
         return [Action(c, NOTE, None, f"{ssc.WORKFLOW} not written: {python_note}")]
-    recorded_branch = ctx.state.values.get("default_branch") if ctx.state else None
-    branch = shared.default_branch if shared is not None else str(recorded_branch or ci.default_branch(ctx.root))
+    branch = shared.default_branch if shared is not None else ctx.default_branch or ci.default_branch(ctx.root)
     pin = ctx.seamspec_pin or ci.seamspec_pin(ctx.state.tools.get("seamspec") if ctx.state else None)
     template = ctx.store.latest("seamspec", "workflow")
     values = {"default_branch": branch, "python_main": python[-1], "install": install,
@@ -1634,6 +1759,9 @@ def make_plan(
     terminal: bool = False,
     hold_pin: bool = False,
     apply_github: bool = False,
+    default_branch: str | None = None,
+    seamspec_declined: bool | None = None,
+    allow_privacy: list[str] | None = None,
 ) -> Plan:
     """What `swerepo init` would do. Writes nothing. `lint`: "kept" or "gradual" when other linters are found
     (spec §6.3); `contact`: "github", "placeholder" or an email address for SECURITY.md (ADR-20261122-a48e).
@@ -1643,9 +1771,19 @@ def make_plan(
     `adopt`: hygiene rules a locked rule of the repository's own covers, by name (`--adopt`); `terminal`: a person
     is at a terminal, so SeamSpec's own setup may run there (ADR-20261124-cd64). `hold_pin`: plan without moving the
     SeamSpec pin, when a workflow pinning it can't take a new one (review P7-F01). `apply_github`: GitHub's
-    settings may be applied (`--apply-github`, or a terminal that asks first); otherwise they wait."""
+    settings may be applied (`--apply-github`, or a terminal that asks first); otherwise they wait.
+    `default_branch`: the default branch as `branches.default_branch` resolved it, GitHub's answer included (review
+    P8-S08); else the recorded one, else the clone's. `seamspec_declined`: the terminal's answer to "Set SeamSpec up
+    too?" (True for no), recorded as `[seamspec] declined` (review P8-S02). `allow_privacy`: test files the person
+    allowed in the privacy scan, added to `[privacy] allow_paths` (review P8-S, change 2)."""
     call = dict(locals())
     components = resolve_components(only, skip)
+    state_for_seamspec = _load_quietly(root)
+    declined_recorded = bool(state_for_seamspec and state_for_seamspec.seamspec_declined)
+    declined = seamspec_declined if seamspec_declined is not None else declined_recorded
+    left_out = only is None and not update and declined and "seamspec" in components  # P8-S02
+    if left_out:
+        components = [c for c in components if c != "seamspec"]
     if projects is not None and "ci" not in components:
         raise UsageError("--projects gives Python projects their own CI jobs: it needs the ci component")
     if lint is not None and lint not in ("kept", "gradual"):
@@ -1674,6 +1812,8 @@ def make_plan(
     ctx = _Context(root, detection, state, store or TemplateStore(), {}, today or datetime.date.today(), update,
                    merge, enforce_pr_rules, read_github=read_github, terminal=terminal,
                    adopt=dict(adopt or {}), apply_github=apply_github)  # fmt: skip
+    ctx.default_branch = default_branch or branches.default_branch(root, recorded.get("default_branch")).name
+    ctx.allow_privacy = list(dict.fromkeys(allow_privacy or []))
     adr_dir, adopted = _adr_dir(ctx)
     progress_dir = str((state.adopted.get("progress_dir") if state else None) or standard.PROGRESS_DIR)
     # The lint choice first, so the commands the agents block lists match the CI it gets (P4-F07).
@@ -1695,6 +1835,19 @@ def make_plan(
 
     if not detection.git.is_work_tree:
         plan.actions.append(Action("repository", GIT_INIT, None, "not a git repository yet: git init"))
+    plan.default_branch = ctx.default_branch
+    if left_out:
+        note = "left out, as you chose (swerepo init --only seamspec sets it up)"
+        plan.actions.append(Action("seamspec", NOTE, None, note))
+        plan.seamspec_declined = True if not declined_recorded else None  # recorded once
+    elif "seamspec" in components and declined_recorded and only is not None:
+        plan.seamspec_declined = False  # named again (--only seamspec): set up, and no longer declined
+    # asked in a terminal only when SeamSpec comes in by default and isn't set up, chosen or declined (change 1)
+    by_default = (only is None and not update and "seamspec" in components and not ssc.Ledger.read(root).set_up
+                  and not (state is not None and "seamspec" in state.components))  # fmt: skip
+    plan.seamspec_question = by_default and seamspec_declined is None
+    if by_default and not terminal:  # no question without a terminal: today's default, said so (change 1)
+        plan.actions.append(Action("seamspec", NOTE, None, "on by default; --no-seamspec leaves it out"))
     choice = _github_choice(ctx, mode, code_owner, copilot_review) if "github" in components else None
     # Merges wait for Copilot's review where the github component turns it on (ADR-20261123-a359). Applying
     # github alone also brings a recorded, unchanged swerepo-ci.yml along (review P5-F01).
@@ -1740,9 +1893,10 @@ def make_plan(
             ci_ctx = dataclasses.replace(ctx, update=False) if ci_along else ctx
             ci_result = _ci(ci_ctx, shared, (lint_mode, kept), projects, copilot, asked=choice is not None)
             plan.actions += ci_result.actions
+            plan.before_merge += ci_result.before_merge
             plan.lint_question = lint_question and ci_result.inputs is not None
         elif component == "security" and shared is not None:
-            security_actions, privacy = _security(ctx, shared, contact)
+            security_actions, privacy = _security(ctx, plan, shared, contact)
             plan.actions += security_actions
             plan.contact_question = any(a.path == "SECURITY.md" and a.verb == CREATE for a in plan.actions)
         elif component == "github" and choice is not None and files is not None:
@@ -1865,7 +2019,8 @@ def _new_state(
     when it is created, rewritten or current, so they always rebuild what was written (P4-F02)."""
     # a file SWERepo writes is recorded, also before its component counts as applied: SWERepo's seamspec.yml is
     # written before `seamspec init` runs (review P7-F02)
-    if not applied and not any(a.verb in WRITES and a.record is not None for a in plan.actions):
+    answered = plan.seamspec_declined is not None or bool(plan.privacy_allowed)  # a terminal's answer (P8-S09)
+    if not applied and not answered and not any(a.verb in WRITES and a.record is not None for a in plan.actions):
         return None
     before = ctx.state.dumps() if ctx.state else None
     state = State.parse(before) if before is not None else State.new()
@@ -1946,14 +2101,14 @@ def _new_state(
             copilot = settings.copilot_review
         if state.github.get("copilot_review") != copilot:
             state.set_github("copilot_review", copilot)
-        # applied: GitHub was read, both files were compared, and nothing is left to apply; kept as it was when
-        # GitHub couldn't be read (P5-F02, PR #10 review); false when nothing is recorded yet
-        if plan.github_compared is not None:  # held for --apply-github: not applied either (review P8-A03)
-            applied_now = plan.github_compared and not plan.github_apply and not plan.github_held
-        else:
-            applied_now = state.github.get("applied", False)
-        if state.github.get("applied") != applied_now:
-            state.set_github("applied", applied_now)
+        # `[github] applied` is no longer written: GitHub's own answer says what is applied, and the step after the
+        # setup pull request merges then leaves the default branch clean (review P8-S06). One already recorded is kept
+        # as it is and ignored.
+    if plan.seamspec_declined is not None:  # a terminal's no, or SeamSpec named again (review P8-S02)
+        state.set_seamspec_declined(plan.seamspec_declined)
+    if plan.privacy_allowed:  # test files the person allowed in a terminal (review P8-S, change 2)
+        kept = state.privacy_allow_paths
+        state.set_privacy_allow_paths([*kept, *(path for path in plan.privacy_allowed if path not in kept)])
     if ctx.state is None:  # spec §10: an existing repository starts with warn-only pull-request rules
         if _has_commits(ctx.root):
             state.set_pr_rules(enforce=False, warn_since=ctx.today)
@@ -2073,11 +2228,14 @@ def _check_targets(plan: Plan, root: Path) -> None:
         raise InitError(f"{FILE_NAME} changed since the plan was made: nothing written; run init again")
 
 
-def apply(plan: Plan, root: Path) -> None:
+def apply(plan: Plan, root: Path, *, writing: Callable[[], None] | None = None) -> None:
     """Write the plan. Every target is checked first, so a conflict writes nothing; each write checks again
-    (exclusive creation, a re-read before a block), so a file that appears even then is never replaced."""
+    (exclusive creation, a re-read before a block), so a file that appears even then is never replaced. `writing` is
+    called once every target passed, just before the first write (Copilot on PR #26)."""
     root = root.resolve()
     _check_targets(plan, root)
+    if writing is not None:
+        writing()
     for action in plan.actions:
         if action.verb == GIT_INIT:
             try:  # the error names neither the folder nor git's output, which hold the absolute path

@@ -49,9 +49,11 @@ def gh(tmp_path: Path, monkeypatch, project: Path) -> FakeGh:
     fake = FakeGh(tmp_path / "fake-gh", monkeypatch)
     fake.set(f"GET repos/{SLUG}", {"owner": {"login": "dev", "type": "User"}, "allow_merge_commit": True,
                                    "allow_squash_merge": True, "allow_rebase_merge": True,
-                                   "delete_branch_on_merge": False, "allow_auto_merge": False})  # fmt: skip
+                                   "delete_branch_on_merge": False, "allow_auto_merge": False,
+                                   "default_branch": "main"})  # fmt: skip
     fake.set(f"GET repos/{SLUG}/rulesets", [])
     fake.set(f"GET repos/{SLUG}/dependency-graph/sbom", {"sbom": {}})
+    fake.workflow_on(SLUG)  # swerepo-ci.yml with ci-ok on main: GitHub's settings may be applied (review P8-S)
     fake.set(f"POST repos/{SLUG}/rulesets", {"id": 7})
     fake.set(f"PATCH repos/{SLUG}", {})
     return fake
@@ -126,7 +128,7 @@ class TestInitWithoutGitHub:
         assert codeowners.rstrip().endswith("# swerepo:end") and "/docs/adr/" in codeowners and "@dev" in codeowners
         state = State.load(project)
         assert state.mode == "solo" and state.values["code_owner"] == "@dev"
-        assert state.github == {"copilot_review": True, "applied": False}
+        assert state.github == {"copilot_review": True}  # `applied` no longer recorded (review P8-S06)
         assert not plan_for(project).changes  # a second run: nothing to do
 
     def test_no_code_owner_no_codeowners(self, project: Path):
@@ -191,7 +193,7 @@ class TestInitWithGitHub:
         assert json.loads(posted["body"])["name"] == "swerepo"
         patched = next(c for c in gh.calls() if c["args"][2:4] == ["PATCH", f"repos/{SLUG}"])
         assert json.loads(patched["body"])["allow_merge_commit"] is False
-        assert State.load(project).github["applied"] is True
+        assert "applied" not in State.load(project).github  # no longer recorded (review P8-S06)
 
     def test_a_ruleset_named_swerepo_is_adopted_and_others_left_alone(self, project: Path, gh: FakeGh):
         gh.set(f"GET repos/{SLUG}/rulesets", [{"id": 3, "name": "theirs"}, {"id": 7, "name": "swerepo"}])
@@ -202,7 +204,7 @@ class TestInitWithGitHub:
         assert apply_github(plan, project, ["ruleset"]) == ['ruleset "swerepo" updated']
         changed = [c["args"][2:4] for c in gh.calls() if c["args"][2:3] in (["PUT"], ["POST"], ["PATCH"], ["DELETE"])]
         assert changed == [["PUT", f"repos/{SLUG}/rulesets/7"]]  # not ruleset 3, and not the settings (not chosen)
-        assert State.load(project).github["applied"] is False  # the settings are still to apply
+        assert "applied" not in State.load(project).github  # no longer recorded (review P8-S06)
 
     def test_nothing_applied_without_yes_and_without_a_terminal(self, project: Path, gh: FakeGh):
         result = CliRunner().invoke(app, ["init", "--path", str(project), "--only", "github"])
@@ -382,9 +384,9 @@ class TestGeminiReviewRound1:
         assert "settings" not in plan.github_apply
         assert any("isn't a JSON object: nothing applied" in n for n in notes(plan))
 
-    def test_p5_f02_applied_turns_true_when_github_already_matches(self, project: Path, gh: FakeGh):
-        apply(plan_for(project, code_owner="@dev"), project)  # GitHub reachable but different: applied = false
-        assert State.load(project).github["applied"] is False
+    def test_p5_f02_matching_github_is_current_and_applied_never_recorded(self, project: Path, gh: FakeGh):
+        apply(plan_for(project, code_owner="@dev"), project)  # GitHub reachable but different
+        assert "applied" not in State.load(project).github  # no longer recorded (review P8-S06)
         settings = github.Settings("solo", "@dev")
         gh.set(f"GET repos/{SLUG}/rulesets", [{"id": 7, "name": "swerepo"}])
         gh.set(f"GET repos/{SLUG}/rulesets/7", {"id": 7, **github.BUILDERS["github/ruleset@1"](settings)})
@@ -393,7 +395,7 @@ class TestGeminiReviewRound1:
         plan = plan_for(project)
         assert not plan.github_apply
         apply(plan, project)
-        assert State.load(project).github["applied"] is True
+        assert "applied" not in State.load(project).github  # no longer recorded (review P8-S06)
 
     def test_p5_f02_a_missing_settings_file_is_reported_once(self, project: Path, gh: FakeGh):
         apply(plan_for(project, code_owner="@dev"), project)
@@ -654,7 +656,7 @@ class TestCopilotReviewPR10:
         assert any('ruleset.json: its name is "other", not "swerepo": nothing applied' in n for n in notes(plan))
         apply(plan, project)
         apply_github(plan, project, ["ruleset", "settings"])
-        assert State.load(project).github["applied"] is False  # the ruleset still isn't on GitHub
+        assert "applied" not in State.load(project).github  # no longer recorded (review P8-S06)
         sent = [c["args"][2:4] for c in gh.calls() if c["args"][2:3] in (["PUT"], ["POST"])]
         assert sent == []
         findings = run_check(project, only=["github"], read_github=True).findings
@@ -688,8 +690,9 @@ class TestCopilotReviewPR10:
         result = CliRunner().invoke(app, command)
         assert result.exit_code == 0, result.output
         assert "gh isn't installed or logged in" in result.output
-        assert "commit them on a branch, open a pull request" in result.output and "gh auth login" in result.output
-        assert "default branch" not in result.output and "gh repo create" not in result.output
+        # no local commits on a GitHub repository: the first push, then the settings once gh works (review P8-S05)
+        assert "git push -u origin main" in result.output and "gh auth login" in result.output
+        assert "gh repo create" not in result.output
 
     def test_without_a_github_repository_the_next_steps_create_it(self, project: Path):
         command = ["init", "--path", str(project), "--only", "github", "--yes", "--code-owner", "@dev"]
@@ -704,7 +707,7 @@ class TestCopilotReviewPR10:
         gh.set(f"GET repos/{SLUG}", {"owner": {"login": "dev", "type": "User"},
                                      **github.BUILDERS["github/repo-settings@1"](settings)})  # fmt: skip
         apply(plan_for(project, code_owner="@dev"), project)
-        assert State.load(project).github["applied"] is True
+        assert "applied" not in State.load(project).github  # no longer recorded (review P8-S06)
         state = State.load(project)
         state.set_github("applied", False)
         state.save(project)
@@ -713,7 +716,7 @@ class TestCopilotReviewPR10:
         plan = plan_for(project)
         assert plan.github_compared is None and not plan.github_apply
         apply(plan, project)
-        assert State.load(project).github["applied"] is False  # kept, not turned true by an empty plan
+        assert State.load(project).github["applied"] is False  # one already recorded is kept as it is (P8-S06)
 
     def test_applied_needs_both_files_compared(self, project: Path, gh: FakeGh):
         settings = github.Settings("solo", "@dev")
@@ -723,11 +726,11 @@ class TestCopilotReviewPR10:
         plan = plan_for(project, code_owner="@dev")
         assert plan.github_compared is False and not plan.github_apply  # the settings already match
         apply(plan, project)
-        assert State.load(project).github["applied"] is False
+        assert "applied" not in State.load(project).github  # no longer recorded (review P8-S06)
         # and apply_github doesn't record it either, even when what it was asked to apply went through
         plan.github_apply["settings"] = github.BUILDERS["github/repo-settings@1"](settings)
         apply_github(plan, project, ["ruleset", "settings"])
-        assert State.load(project).github["applied"] is False
+        assert "applied" not in State.load(project).github  # no longer recorded (review P8-S06)
 
 
 class TestDogfoodGithub:

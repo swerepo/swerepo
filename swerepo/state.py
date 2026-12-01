@@ -235,6 +235,26 @@ class State:
         value = seamspec.get("hosts") if seamspec is not None else None
         return None if value is None else [str(h) for h in value]
 
+    @property
+    def seamspec_declined(self) -> bool:
+        """`[seamspec] declined`: the person said no to SeamSpec in a terminal, so `init` leaves it out until
+        `--only seamspec` (review P8-S02)."""
+        seamspec = self.doc.get("seamspec")
+        return seamspec is not None and seamspec.get("declined") is True
+
+    def set_seamspec_declined(self, declined: bool) -> None:
+        if declined:
+            self._table("seamspec")["declined"] = True
+        elif "seamspec" in self.doc and "declined" in self.doc["seamspec"]:
+            del self.doc["seamspec"]["declined"]
+
+    def set_privacy_allow_paths(self, paths: list[str]) -> None:
+        """`[privacy] allow_paths`, as a person would write them (review P8-S, change 2)."""
+        _text_list(paths, key="privacy.allow_paths")
+        array = tomlkit.array()
+        array.extend(paths)
+        self._table("privacy")["allow_paths"] = array
+
     def set_seamspec_hosts(self, hosts: list[str]) -> None:
         _text_list(hosts, key="seamspec.hosts")
         array = tomlkit.array()
@@ -595,6 +615,8 @@ def _validate(doc: TOMLDocument, running: str = __version__) -> None:
         _check_tool("seamspec.initialised", seamspec["initialised"])
     if "hosts" in seamspec:
         _text_list(seamspec["hosts"], key="seamspec.hosts")
+    if "declined" in seamspec and not isinstance(seamspec["declined"], bool):
+        raise StateError("seamspec.declined: must be true or false")
     tools = data.get("tools", {})
     if not isinstance(tools, dict):
         raise StateError("tools: must be a table of versions")

@@ -292,11 +292,11 @@ class TestCommandLine:
 
     def test_in_a_terminal_it_asks_the_editors_then_to_apply(self, new_project: Path, monkeypatch):
         monkeypatch.setattr(cli, "_interactive", lambda: True)
-        # the editors, the security contact, the mode and the code owner (their defaults), then whether to apply
-        declined = self.runner.invoke(app, ["init", "--path", str(new_project)], input="antigravity\n\n\n\nn\n")
+        # the editors, the security contact, the mode, the code owner and SeamSpec (their defaults), then Apply?
+        declined = self.runner.invoke(app, ["init", "--path", str(new_project)], input="antigravity\n\n\n\n\nn\n")
         assert declined.exit_code == 0 and "Nothing applied." in declined.output and "Antigravity" in declined.output
         assert not (new_project / FILE_NAME).exists()
-        accepted = self.runner.invoke(app, ["init", "--path", str(new_project)], input="claude, gemini\n\n\n\ny\n")
+        accepted = self.runner.invoke(app, ["init", "--path", str(new_project)], input="claude, gemini\n\n\n\n\ny\n")
         assert accepted.exit_code == 0 and State.load(new_project).hosts == ["claude", "gemini"]
 
     def test_json(self, new_project: Path):

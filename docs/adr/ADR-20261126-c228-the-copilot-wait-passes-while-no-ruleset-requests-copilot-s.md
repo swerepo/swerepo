@@ -70,3 +70,4 @@ Designed in `CODE_REVIEW.md` (review P8-C) and reviewed by Gemini over two round
 - One more GitHub read per pull request, with the permissions the job already has (`pull-requests: read`; every `GITHUB_TOKEN` also has `metadata: read`).
 - If the default branch is renamed between a run and its re-run, the re-run reads the old name, which has no rules, and passes. Only an administrator can rename it, and an administrator can bypass the ruleset anyway.
 - **Revisit in Phase 9** (protected `develop` and `release` branches): waits keyed to the pull request's base, and retargeting without a push (`edited`). `governance` and `lint-gradual` share the retargeting limitation.
+- *Amended by ADR-20261126-df4d:* the job's "no rule" branch also prints one `::warning` that GitHub's settings may not be applied, with the command, using the read it already makes; never on GitHub Free's answer.

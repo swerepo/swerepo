@@ -335,9 +335,11 @@ class TestReviewP6:
         fake = FakeGh(tmp_path / "fake-gh", monkeypatch)
         fake.set(f"GET repos/{slug}", {"owner": {"login": "dev", "type": "User"}, "allow_merge_commit": True,
                                        "allow_squash_merge": True, "allow_rebase_merge": False,
-                                       "delete_branch_on_merge": True, "allow_auto_merge": False})  # fmt: skip
+                                       "delete_branch_on_merge": True, "allow_auto_merge": False,
+                                       "default_branch": "main"})  # fmt: skip
         fake.set(f"GET repos/{slug}/rulesets", [])
         fake.set(f"GET repos/{slug}/dependency-graph/sbom", {"sbom": {}})
+        fake.workflow_on(slug)
         mine = '"delete_branch_on_merge": false'
         older_settings(repo, lambda text: text.replace('"delete_branch_on_merge": true', mine))
         found = plan(repo, merge=True, only=["github"], apply_github=True)

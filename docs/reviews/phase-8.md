@@ -2041,3 +2041,1091 @@ The owner agreed the design on 2026-11-26, and it was built on `phase-8/check-ga
 None.
 
 **Review status:** closed.
+
+## Follow-up: the one-command setup flow (review P8-S)
+
+Seven changes to `swerepo init`'s setup flow, found setting SWERepo up on a second established repository. Designed, reviewed by Gemini in two design rounds and two code rounds, and built; the owner ran a PUT test on a private Free-plan repository, and locked `inv_3f61f61a` in place of `inv_81872dfe` after SeamSpec's reviewer asked for the rule's test to prove which branch is read.
+
+Setting SWERepo up on a second established repository took more steps and more hand-holding than it should have. This round designs seven changes to `init`'s setup flow, before any code. They are the last changes before the `0.1.0` release.
+
+**Status:** closed · **Rounds:** 4 (two on the design, two on the code) · **Developer:** Claude · **Reviewer:** Gemini · **Owner decides:** the options, ties, merges, SeamSpec approvals
+**Process:** ADR-20261119-9f87. Finding IDs `P8-S<nn>` (S for setup); severities `blocker | should-fix | suggestion | question`; responses Fix / Push back / Defer, then Accept / Maintain. Worktree branch `claude/setup-flow-b38902` for now, renamed `phase-8/setup-flow` when the owner says go.
+
+**Why `P8-S` and not `P8-D`:** this round was asked for as "review P8-D", but `P8-D01` to `P8-D10` already exist (Phase 8's first design round, [docs/reviews/phase-8.md](docs/reviews/phase-8.md)), and ADRs cite them. A second `P8-D03` would make those citations ambiguous.
+
+The points the owner has already decided are marked **(decided)**. For those, this round designs how, not whether.
+
+---
+
+### Developer summary (design round, before code)
+
+#### What went wrong on the second established repository
+
+| # | What the person had to do | Change |
+|---|---|---|
+| 1 | Know `--no-seamspec` to leave SeamSpec out | A SeamSpec question in a terminal |
+| 2 | Add `[privacy] allow_paths` to `.swerepo.toml` by hand, for fake keys in redaction tests (a `.jsonl` file can't take a `swerepo: allow-privacy` comment) | Offer to allow-list test files |
+| 3 | Decline the GitHub questions on the first run, because applying the ruleset before `swerepo-ci.yml` is on the default branch would lock the repository | No GitHub questions until the workflow is on the default branch, and a closing reminder |
+| 4 | Turn on Dependabot alerts and security updates in GitHub's settings by hand | Part of the GitHub step, with consent |
+| 5 | Remember that GitHub's settings were never applied | A `::warning` from CI's `copilot-review` job |
+| 6 | Make and switch to a setup branch by hand | `init` offers `swerepo-setup` from the fetched default branch |
+| 7 | (Phase 9 groundwork) | Protection applied per branch, once the workflow is on that branch |
+
+#### Verified on GitHub first (read-only GETs, 2026-11-26)
+
+Run with the owner's `gh` login, as an admin of `swerepo/swerepo` and as an outsider (pull access only) on the public `cli/cli`. No `PUT` was sent.
+
+| Request | Admin | Outsider |
+|---|---|---|
+| `GET repos/{r}/vulnerability-alerts` | `204` (on) | `404` "Not Found" |
+| `GET repos/{r}/automated-security-fixes` | `200 {"enabled": true, "paused": false}` | `404` "Not Found" |
+| `GET repos/{r}` → `.permissions` | `{"admin": true, …}` | `{"admin": false, "pull": true, …}` |
+| `GET repos/{r}` → `.security_and_analysis.dependabot_security_updates` | `{"status": "enabled"}` | absent |
+| `GET repos/{r}/contents/.github/workflows/swerepo-ci.yml?ref=main` (default JSON `Accept`) | `{"type": "file", "encoding": "base64", "content": …}`, decoding to the file (one `ci-ok:` job) | (public: readable) |
+| the same path, a folder | a JSON list | — |
+| the same, a file that isn't there | `404` "Not Found" | `404` "Not Found" |
+| the same, `?ref=` a branch that doesn't exist | `404` "No commit found for the ref …" | — |
+
+What this settles:
+- **A `404` from either Dependabot endpoint means "off" only for an admin.** For anyone else it means "can't see". `init` and `check` read `.permissions.admin` from the repository read they already make (`GitHub.repo()`), so no extra call. A `204` or `200` is trusted from anyone (Gemini's answer to question 3).
+- **The `contents` read uses the default JSON answer,** decoded from base64 (`P8-S01`: `GitHub.get` parses every answer as JSON, so a raw read would always fail). Slashes in the path need no encoding. The branch name goes in `?ref=` encoded with `urllib.parse.quote(…, safe="")`.
+- From GitHub's REST reference (read through its summary, not verbatim): both `PUT`s need admin access and answer `204`. `PUT vulnerability-alerts` is described as enabling "dependency alerts and the dependency graph". The reference doesn't say whether security updates need alerts first. **Not verified, because it needs a `PUT`:** that the dependency graph comes on with alerts on a private repository, the answer on a plan that lacks a feature, and the answer for an empty repository's `contents`. The owner agreed to run the first two on a throwaway repository during the build (below).
+- **Side note:** `swerepo/swerepo` now has Dependabot security updates on. `docs/PROGRESS.md` still lists them as off.
+
+---
+
+#### Change 1: a SeamSpec question
+
+**Today.** `seamspec` is among the default components. In a terminal, `init` runs `seamspec init --mode enforced --no-ci --hosts …` there after the files are written, then proposes the hygiene rules (`swerepo/init.py:1480-1575`, `swerepo/cli.py:253-279`). The only way out is knowing `--no-seamspec`.
+
+**Design.**
+- **When it's asked:** in a terminal, beside the other questions (`swerepo/cli.py:390-405`), only when all three hold:
+  - `seamspec` comes in by default, not named (`--only seamspec`, `--seamspec`);
+  - SeamSpec isn't set up here yet (no `.seamspec/` ledger);
+  - SeamSpec isn't already recorded in `.swerepo.toml`'s `components`.
+- **The question:** `Set SeamSpec up too? It locks rules you approve with tests that CI runs (seamspec init asks its own questions) [Y/n]`. When SeamSpec isn't installed, the same question adds "(not installed: uv tool install seamspec==<pin> first)", and a yes leaves it waiting as today.
+- **Yes:** today's flow, unchanged.
+- **No:** `[seamspec] declined = true` is recorded in `.swerepo.toml`, and the plan is made again without `seamspec` (`P8-S02`). From then on:
+  - `make_plan` leaves `seamspec` out whenever `--only` isn't given, with a note: `seamspec: left out, as you chose (swerepo init --only seamspec sets it up)`;
+  - a note isn't a change, so a second run says "Nothing to do." and nothing is asked again;
+  - `check` shows it as `– not chosen`;
+  - `--only seamspec` (or `--seamspec`) sets it up and clears `declined`.
+- **Nothing is recorded without a terminal,** so `--yes` never declines for the person. An unset `declined` keeps today's "waits for a terminal" (`inv_c45b7540`'s path).
+- **Order:** the question comes before the adopt question (`_ask_adopt`), which is only asked after a yes.
+- **Without a terminal** (`--yes`, `--json`, no TTY): today's default. SeamSpec stays in the run and waits for a terminal, as it does now ("run it in a terminal: seamspec init …"). The plan adds one line: `seamspec: on by default; --no-seamspec leaves it out`.
+
+**Options.**
+
+| | Option | Gains | Costs |
+|---|---|---|---|
+| A | Ask in a terminal, and don't record a no | No new key in `.swerepo.toml`. | **Wrong** (`P8-S02`): `init` plans every component whatever `.swerepo.toml` records (`resolve_components`), so it would ask on every run and never say "Nothing to do.". |
+| B | SeamSpec off by default, `--seamspec` to add it | Fewer steps for people who don't want it. | Against the standard (§6.8, ADR-20261124-cd64). Locked rules would quietly stop being the default. |
+| C | **Ask in a terminal and record a no (`[seamspec] declined = true`); without a terminal, today's default, said in the plan** (recommended, after `P8-S02`) | No flag to know. Asked once. Scripts behave as before. | One more question on a first run, and one key in the state file. |
+
+**Locked rules.**
+- `inv_c45b7540` (SeamSpec runs only in a terminal): its test names `--only seamspec`, so the question never shows there. No change.
+- `inv_1002d669`: a second `init` with nothing to do asks nothing. No change.
+
+**Tests planned.**
+- In a terminal:
+  - yes runs `seamspec init` (fake `seamspec`);
+  - no records `declined`, leaves `seamspec` out of `components` and runs nothing;
+  - a second terminal `init` asks nothing and says "Nothing to do." (`P8-S02`);
+  - `--only seamspec` sets it up and clears `declined`;
+  - an existing ledger isn't asked;
+  - SeamSpec not installed shows the install line.
+- Without a terminal: the plan says it's on by default, and nothing is recorded.
+
+---
+
+#### Change 2: secrets found only in test files
+
+**Today.**
+- `init`'s plan notes `privacy scan: … fix them before committing` (`swerepo/init.py:1071-1076`).
+- When every finding is an address or a path, it adds how to clear a placeholder (`privacy.how_to_clear`, `swerepo/privacy.py:160-170`). With a key among them, there's no way out (review P8-G04): the advice is to remove it.
+- The established repository had fake keys in its redaction tests (`tests/test_redact.py`, `tests/fixtures/…/*.jsonl`). SeamSpec's `hygiene/privacy` rule (addresses and paths only) failed on the same files, and the person had to write `[privacy] allow_paths` by hand.
+
+**What counts as a test path.** A repository-relative path is a test path when either of these holds:
+1. one of its folders is `tests`, `test` or `testing` (the folders detection already treats as never a project, ADR-20261120-25b5), so `tests/fixtures/x.jsonl` counts;
+2. its file name is pytest's (`test_*.py`, `*_test.py`, `conftest.py`), wherever it is.
+
+Folders such as `fixtures/` or `examples/` on their own don't count: they also hold real configuration.
+
+**Not pytest's `testpaths`** (`P8-S04`): `testpaths = ["."]` or `["src", "tests"]` would make source files "test files", and a guess at which folders are source would be wrong somewhere.
+
+**No offer for a path with glob characters** (`P8-S04`). `[privacy] allow_paths` entries are globs (`swerepo/globs.py`). Tried: `tests/case_?.jsonl` also matches `tests/case_a.jsonl`, `tests/[v1]/r.jsonl` doesn't match itself, and a backslash reads as `/`. So no offer when any finding's path has `*`, `?`, `[`, `]`, `\`, a control character, or a byte that isn't UTF-8.
+
+**Design.**
+- **The offer:** in a terminal, when `security` is in the run and **every** finding is in a test path without glob characters, `init` asks once, after the other questions. Each path shown goes through `one_line`. Nothing found is shown, as spec §6.4 requires:
+
+  ```text
+  The privacy scan found 3 matches (1 AWS access key, 2 home-folder paths), all in test files:
+    tests/test_redact.py
+    tests/fixtures/sessions/redact.jsonl
+  If they're fake (test data), SWERepo can skip these files from now on, by listing them under
+  [privacy] allow_paths in .swerepo.toml. A real key in them would then go unnoticed: if one is real, say no and revoke it.
+  Skip these files in the privacy scan? [y/N]
+  ```
+
+- **What a yes writes:** each file's exact path, never a glob or a folder, added to `[privacy] allow_paths` in the new `.swerepo.toml`, after what's already there. The plan shows it (`state  update  .swerepo.toml ([privacy] allow_paths: +2 files)`), and the privacy note becomes `privacy scan: nothing found outside the 2 files you allowed`.
+- **The default is No.** A real key in a test file is exactly the leak the scan exists for.
+- **Otherwise, today's behaviour:** without a terminal, after a no, or with any finding outside a test path, the note is as today. Keys keep P8-G04's "remove it" wording.
+- **The files are named, never the findings.** Kinds and counts come from `privacy.summary`'s counting, so `inv_ab57c6ff` and `inv_5e3b5ef3` hold. The question goes to the terminal only, never into `--json` (the question isn't asked there anyway).
+- **Second run:** the listed files are skipped, so there's nothing to ask and nothing to do (`inv_1002d669`).
+- **`State.set_privacy_allow_paths`** is new; `state.py` already validates the list (`swerepo/state.py:584-588`).
+
+**This deliberately softens P8-G04 in one case.** P8-G04 never offers an allowance with a key among the findings. Here it does, but only in a terminal, only when every hit is in a test file, by exact file, default no, and with the warning in the question. What still catches a real key:
+- **GitHub's push protection**, where it's on (`check` reports it);
+- **the pre-push hook**, which also reads `allow_paths` (`swerepo/cli.py:736`), so it skips those files too.
+
+That second gap is the reason for option B.
+
+**Options.**
+
+| | Option | Gains | Costs |
+|---|---|---|---|
+| A | **Offer `allow_paths` for exactly the test files, default no** (recommended) | One answer instead of a hand edit. Uses the allowance SeamSpec's rule already reads. | A real key added later to one of those files isn't caught by SWERepo's scan or hook. |
+| B | A new `[privacy] allow_test_data` list that skips addresses and paths but still reports keys | Real keys in those files stay caught. | SeamSpec's `hygiene/privacy` rule doesn't scan keys anyway, so the established repository's keys would still fail `check`'s `security.privacy-scan`: the gap isn't closed. And it's a second allowance to explain. |
+| C | Offer only when no finding is a key (P8-G04 unchanged) | No softening. | Doesn't fix the reported case, which was keys. |
+| D | Allow the `tests/` folder (a glob) | Covers later fixtures too. | Allows far more than was found, real keys included. |
+
+**Locked rules.** `inv_ab57c6ff` and `inv_5e3b5ef3`: no finding's text in any output, the question included. `inv_62d51113` (this repository's own privacy rule) and `inv_960b67a8` (the pre-push hook) are unchanged. No supersede.
+
+**Tests planned.**
+- Hits only under `tests/` (a fake AWS key in a `.jsonl`, a home path in `test_x.py`): the question lists the two files, and the terminal's output (fake TTY) contains no key, path or user name, nor a fragment of them.
+- Yes writes exactly those paths, and a second `init` says "Nothing to do."; no writes nothing.
+- No question in each of these cases:
+  - one hit outside a test path;
+  - without a terminal;
+  - a hit in `src/app/config.py` while `testpaths = ["."]` (`P8-S04`);
+  - a hit in `tests/case_?.jsonl` or `tests/[v1]/r.jsonl` (`P8-S04`).
+- `fixtures/` alone doesn't count; `src/app/test_x.py` does (rule 2).
+
+---
+
+#### Change 3: no GitHub questions on a first setup (decided)
+
+**Why (decided).** The ruleset requires `ci-ok`, with no bypass. Only `swerepo-ci.yml` reports `ci-ok`. Applied before that workflow is on the default branch:
+- every other open pull request is blocked, since none of them carries the workflow;
+- with `--only github` alone, or `--no-ci`, nothing can ever merge.
+
+**Design.**
+- **When it applies** (`P8-S05`): only when the ruleset to be applied (the committed `ruleset.json`) requires `ci-ok` (`github.requires_ci_ok(ruleset)`, shared by `init` and `check`). A ruleset edited to require another check, or none, is asked or applied as today. The workflow behind that check is the person's to land first, as it is today.
+- **The test:** with `gh` logged in, `init` reads `swerepo-ci.yml` on the default branch on GitHub: one `GET repos/{r}/contents/.github/workflows/swerepo-ci.yml?ref=<branch>`, `GitHub.workflow_on(branch)`, with the default JSON answer decoded from base64 (`P8-S01`). Then:
+
+  | Answer | Means | GitHub step |
+  |---|---|---|
+  | 200, a file (`type: file`, base64) that decodes and has a `ci-ok` job (`check.job_blocks`) | ready | asked as today (terminal), or applied with `--yes --apply-github` |
+  | 200, without `ci-ok` (an edited or other workflow), not a file, or undecodable | not ready | waits: "swerepo-ci.yml on main has no ci-ok job" |
+  | 404 | not ready | waits: "swerepo-ci.yml isn't on main yet" |
+  | any other failure | can't tell | waits, and says why |
+
+- **When not ready, the GitHub step waits, `--apply-github` included.** It holds like `--yes` without `--apply-github`: nothing asked in a terminal, the ruleset, merge settings and Dependabot settings (change 4) shown as `waiting: swerepo-ci.yml isn't on main yet`, exit 0. Nothing about it is recorded (`P8-S06`).
+  - `--apply-github` doesn't override it. The flag means "apply when it's safe", and applying here locks the repository. Someone who really wants to can apply the committed JSON with `gh api` themselves.
+  - A second `init --yes` still says "Nothing to do." (waiting isn't a change).
+- **One GitHub step, not split.** The merge settings and the Dependabot settings don't lock anything, but they wait with the ruleset. That keeps one step to remember ("after merging, run `swerepo init --only github`"). The dependency graph that `dependency-review` needs is on for public repositories, and that job is skipped on private ones, so the setup pull request doesn't need anything early.
+- **Same command, no new one (decided):** once the workflow is on the default branch, `swerepo init --only github` asks as today.
+- **`check`:** the same GET, read-only, and never with `--ci` (`inv_81872dfe`, `inv_294c48c9`), when the committed ruleset requires `ci-ok`:
+  - **GitHub has no `swerepo` ruleset yet, and the workflow isn't on the branch:** `ruleset waits: swerepo-ci.yml isn't on main yet`, with `fix` "merge the setup pull request, then swerepo init --only github", instead of pointing at `--apply-github`.
+  - **The ruleset is already active and requires `ci-ok`, but the branch has no `swerepo-ci.yml` with `ci-ok`** (`P8-S05`): `✗ ruleset "swerepo" is active on GitHub and requires ci-ok, but swerepo-ci.yml on main has no ci-ok job: pull requests can't merge`. It's blocking, with `fix` "restore swerepo-ci.yml's ci-ok job on main, or change the ruleset". Comparing with the committed file goes on as today.
+
+**The closing reminder.** It replaces the four branches of "Next:" at `swerepo/cli.py:436-459` with one function, `setup_reminder(plan, state, …) -> Reminder`, made of two lists, and is shown after applying (and by `--dry-run`, as "what's left"):
+
+```text
+What's left
+  Before merging
+    1. Review and commit on swerepo-setup: git status, git diff, git add -A, git commit
+    2. Push and open the pull request: git push -u origin swerepo-setup, gh pr create
+    3. Add the tools CI runs: uv add --dev pytest ruff
+    (Copilot: CI's copilot-review passes until the ruleset is applied; to ask anyway: gh pr edit <number> --add-reviewer @copilot)
+  After merging
+    4. Apply GitHub's settings (ruleset, merge settings, Dependabot alerts and security updates): swerepo init --only github
+    5. By hand: turn on private vulnerability reporting (Settings → Advanced Security)
+```
+
+- **What goes in each list:**
+  - **before merging:** the person's steps that the setup pull request needs. Committing and pushing (SWERepo never does either, §5.4), and `init`'s notes that fail CI if ignored: tools `uv sync` won't install, no tests yet, privacy findings, the noreply warning.
+  - **after merging:** the GitHub step, with the exact command, while anything waits on GitHub. Then what only a person can do: private vulnerability reporting, the dependency graph where the API can't turn it on, a change GitHub refused (change 4).
+- **The command depends on how `init` was run:** in a terminal, `swerepo init --only github`; otherwise, `swerepo init --only github --yes --apply-github`.
+- **A new repository** (no commits) gets first-commit steps instead of the pull request's. After the push, the workflow is on the default branch, so the last step asks.
+  - **No GitHub repository yet:** today's three steps, in the same shape:
+    1. commit on the default branch;
+    2. `gh repo create --source . --push`;
+    3. `swerepo init --only github`.
+  - **An empty GitHub repository already set as `origin`** (`P8-S05`):
+    1. commit on the default branch;
+    2. `git push -u origin <default branch>`;
+    3. `swerepo init --only github`.
+
+    A pull request isn't possible there, since GitHub has no branch yet.
+- **Each line is a fixed phrase** with values SWERepo chose (branch names, commands, tool names), never a finding's text. So no address or path is repeated (`inv_5e3b5ef3` in spirit; it covers `check`).
+- **`--json`** gets the same content as data: `"next": {"before_merge": [...], "after_merge": [...]}`, plain strings.
+- **`update`** uses the same function, with its own first step ("commit on a branch").
+
+**Colour.**
+- **Only in a real terminal:** stdout is a TTY, `NO_COLOR` is unset or empty, `TERM` isn't `dumb`, and `--json` isn't given.
+- **What's coloured:** the reminder's headings (bold) and its commands (cyan), nothing else. The plan and `check` stay plain, as ADR-20261120-fc5a point 6 requires for logs and agents.
+- **How:** one helper, `_style(text, **kw)`, which returns `text` unchanged in every other case. Its test asserts there are no escape codes under `NO_COLOR`, `--json` and no TTY.
+
+**Options.**
+
+| | Option | Gains | Costs |
+|---|---|---|---|
+| A | **Read the workflow on the default branch through the API (JSON, decoded); wait when it's missing and the ruleset requires `ci-ok`; one GitHub step** (recommended) | It's GitHub's own truth, read at the moment of applying. Works whatever the local clone has fetched. | One more GET per `init` with `gh`. Can't tell offline, but the GitHub step needs `gh` anyway. |
+| B | Read `origin/<default>:.github/workflows/swerepo-ci.yml` from the local clone | Offline. | Stale until fetched, and `init --dry-run` must not fetch (`inv_1002d669`). |
+| C | Apply the merge and Dependabot settings now, and only the ruleset later | Fewer settings left for later. | Two partial states to explain and to check, and the same command run twice. |
+| D | `--apply-github` overrides the wait | A person can force it. | Forcing it is exactly the lock the owner decided against. `gh api` remains for that. |
+
+**Locked rules.** **`inv_81872dfe` (critical) needs a supersede.** Its test applies the settings with `--only github` in a repository whose GitHub (the fake `gh`) has no `swerepo-ci.yml` on `main`, and expects a terminal to ask (`.seamspec/tests/test_inv_81872dfe.py:219-269`) and `--yes --apply-github` to change GitHub (`:178-191`, `:206-216`). Under this change, both wait, because applying there is the lock. The replacement keeps every check, with:
+- its fake `gh` answering `swerepo-ci.yml` (with `ci-ok`) on `main`, as the Contents API's JSON with base64 content (`P8-S01`);
+- a new part: without it, and with the committed ruleset requiring `ci-ok`, nothing changes on GitHub with `--yes --apply-github` or a terminal yes, and nothing is asked;
+- a committed ruleset edited to require no `ci-ok` still applies with nothing on `main` (`P8-S05`).
+
+The supersede is shared with change 4 (below).
+
+**Tests planned.**
+- The fake `gh` answers the contents read with each of these, and only the first asks or applies:
+  - a base64 file with `ci-ok`;
+  - a file without `ci-ok`;
+  - a JSON list (a folder);
+  - content that doesn't decode;
+  - a 404;
+  - a 500.
+
+  The answers are JSON, as GitHub gives them (`P8-S01`).
+- A committed ruleset without `ci-ok` is asked or applied with nothing on `main` (`P8-S05`).
+- `--yes --apply-github` while waiting changes nothing and exits 0.
+- A second `--yes` says "Nothing to do."
+- `check`, with GETs only:
+  - the waiting finding and its `fix` while GitHub has no `swerepo` ruleset;
+  - the blocking "active … but no ci-ok job" finding once it's active (`P8-S05`).
+- The reminder:
+  - before merging, after merging, and both new-repository shapes: no GitHub repository yet, and an empty one already set as `origin` (`P8-S05`);
+  - the command follows the run (terminal or not);
+  - no escape codes with `NO_COLOR=1`, `--json` or no TTY, and escape codes only with a fake TTY;
+  - the `--json` `next` object.
+
+---
+
+#### Change 4: Dependabot alerts and security updates (decided: applied with consent)
+
+**Checked by the owner, 2026-11-27.** On a throwaway private repository on GitHub Free, with an admin's `gh` login (scopes `gist, read:org, repo, workflow`), the owner ran the `PUT`s this change sends. The owner is deleting the repository.
+
+| Request | Answer |
+|---|---|
+| `GET vulnerability-alerts`, alerts off | **404 "Vulnerability alerts are disabled."**, not "Not Found" (an outsider gets "Not Found") |
+| `GET automated-security-fixes`, off | **200 `{"enabled": false, "paused": false}`** |
+| `GET dependency-graph/sbom`, before | 404 (the graph is off) |
+| `GET repos/{r}` → `security_and_analysis` | **null**, before and after, on this private repository |
+| `PUT automated-security-fixes` **before** the alerts | **422 "Vulnerability alerts must be enabled to configure automated security fixes."** |
+| `PUT vulnerability-alerts` | 204; then `GET vulnerability-alerts` 204 and **`GET dependency-graph/sbom` 200**: the dependency graph comes on with the alerts |
+| `PUT automated-security-fixes` **after** the alerts | 204; then `GET` `{"enabled": true, "paused": false}`: it works on a private Free-plan repository |
+
+**What changed in the build because of it:**
+- **Alerts first, then security updates.** In a terminal, security updates are asked only once alerts are on or turned on in that run. After a no to alerts, they aren't asked ("need Dependabot alerts on first: not asked"), and nothing is sent.
+- **When the alerts' `PUT` is refused,** security updates aren't sent. A 422 with GitHub's "must be enabled" message means "alerts first", not a refusal. Both say so, and the reminder says "turn on Dependabot alerts, then Dependabot security updates (Settings → Advanced Security)".
+- **"Vulnerability alerts are disabled." reads as off, whoever asks.** A plain 404 "Not Found" still means off only for an admin. `security_and_analysis` only ever adds an "on", since it can be null.
+- **The fallback for the dependency graph is dropped where the alerts' `PUT` covers it.** No re-read and no hand step after it. The plan's note says the graph "comes on with Dependabot alerts (above)" when they're planned. It keeps the Settings path when they're already on, or when their `PUT` is refused.
+- **`tests/fake_gh.py`** gains `dependabot_off()`, which answers exactly as above. `tests/test_setup_flow.py::TestTheOwnersAnswers` covers each answer.
+
+**Design.**
+- **Part of the GitHub step,** and waits with it (change 3). Each is shown and asked like the ruleset, after it:
+
+  ```text
+  PUT repos/acme/app/vulnerability-alerts   (Dependabot alerts, and the dependency graph with them)
+  Turn on Dependabot alerts? [y/N]
+  PUT repos/acme/app/automated-security-fixes   (Dependabot opens pull requests that fix vulnerable dependencies)
+  Turn on Dependabot security updates? [y/N]
+  ```
+
+  `--yes --apply-github` turns on both. The order is alerts, then security updates.
+- **Read first (GETs, as `check` already reads the dependency graph), always tried, never gated up front on admin access** (Gemini's answer to question 3):
+  - `GET vulnerability-alerts`: 204 is on, from anyone;
+  - `GET automated-security-fixes`: `enabled: true`, and not `paused`, is on, from anyone;
+  - `repo()`'s `security_and_analysis.dependabot_security_updates.status == "enabled"` also counts as on, with no extra call.
+
+  A setting that's already on isn't asked or sent. The plan shows each as `current`, `apply` or `waiting` like the ruleset.
+- **A 404 means "off" only when `repo().permissions.admin` is true.** Otherwise it's "can't tell": the plan says `Dependabot alerts: can't tell (needs admin access)`, nothing is asked, and the reminder names the Settings path for an admin.
+- **When GitHub refuses a `PUT`,** it isn't an error that stops `init`, unlike the ruleset, and the exit code stays 0, since the files were written and the rest applied. What it says depends on the answer:
+  - **a refusal** (403, 404, 422): `GitHub: Dependabot alerts not turned on (GitHub said: <its message>)`, and the reminder's "by hand" list names `Settings → Advanced Security → Dependabot alerts` (or `… security updates`);
+  - **no answer** (a timeout, a 5xx): `GitHub didn't answer turning on Dependabot alerts (<status>): run swerepo init --only github again`, so an outage isn't mistaken for a policy (Gemini's answer to question 3).
+- **No `[github] applied`** (`P8-S06`): `init` no longer records whether GitHub's settings are applied. The plan and `check` read GitHub's own answer each time, as they do now, so a terminal no is simply asked again on the next run, as for the ruleset today.
+- **Settings as code?** No new committed file. These are switches SWERepo always wants on, not settings a team tunes. `repo-settings.json` stays merge settings only: `not_applicable` refuses other fields, and a new builder version would move every repository's render.
+- **`check`:** a `github.dependabot` finding, a warning that never fails (like secret scanning). It reads the same two GETs:
+  - `✓ Dependabot alerts and security updates on`;
+  - `✗ … off (warning)`, with the command `swerepo init --only github`;
+  - `?` without admin access, or with `--ci`.
+
+  The existing `ci.dependency-graph` finding is unchanged.
+- **The dependency graph:** GitHub's reference says `PUT vulnerability-alerts` enables the graph with the alerts. Until a real run confirms it, `init` reads the graph again afterwards (the existing SBOM read) and, if it's still off, puts the Settings path in the reminder.
+
+**Options.**
+
+| | Option | Gains | Costs |
+|---|---|---|---|
+| A | **Two `PUT`s in the GitHub step, read first, asked one by one, refusals fall back to the reminder** (recommended, as decided) | No hand step where GitHub allows it. Same consent model as the ruleset. | Two new changes on GitHub, so the critical rule changes (below). |
+| B | Fields in `repo-settings.json` | Settings as code, compared by `check`. | Not merge settings, so `PATCH repos/{r}` can't send them. It would need a new file shape and a builder version. |
+| C | A reminder only | No new `PUT`. | The hand step the owner decided to remove. |
+
+**Locked rules.** **`inv_81872dfe` (critical) needs a supersede** for its words "change only the repository's merge settings and the ruleset named `swerepo`".
+- Its present test would still pass: its fake `gh` sends no `permissions`, so the new code reads "can't tell" and sends nothing. But the rule's text would no longer be true, and a rule shouldn't pass while saying something false.
+- **The replacement, combined with change 3:** every check of `inv_81872dfe` is kept. It adds:
+  - the wait while `swerepo-ci.yml` with `ci-ok` isn't on the default branch;
+  - the two new changes, each only after its own yes or with `--yes --apply-github`, sent as exactly `PUT repos/{r}/vulnerability-alerts` and `PUT repos/{r}/automated-security-fixes` with no body;
+  - a no to either sends nothing for it;
+  - `check` and `init --dry-run` still only read.
+
+**Tests planned.**
+- With the fake `gh` as admin:
+  - both off: asked, and with yes exactly the two `PUT`s are sent;
+  - both on: not asked, nothing sent;
+  - not an admin, both 404: nothing asked or sent, and the reminder names the path;
+  - not an admin, a 204 or `enabled: true`: read as on;
+  - a `PUT` answered 403 or 422: exit 0, the message, and the reminder line;
+  - a `PUT` answered 502: exit 0, and "run it again".
+- `check`'s `github.dependabot` in each state, with GETs only, and none under `--ci`.
+
+---
+
+#### Change 5: a CI warning until the settings are applied
+
+**Design.** In `ci/job-copilot-review@2` (`swerepo/templates/ci/job-copilot-review/2.yml:78-83`), the branch where no `copilot_code_review` rule is found (the job passes at once) also prints one annotation, before its existing lines:
+
+```bash
+esc=${DEFAULT_BRANCH//%/%25}; esc=${esc//$'\r'/%0D}; esc=${esc//$'\n'/%0A}  # % first (P8-S07)
+echo "::warning title=SWERepo::Nothing requests Copilot's review on $esc yet. If GitHub's settings aren't applied, run swerepo init --only github once this workflow is on $esc."
+```
+
+The message says only what the job read, a Copilot rule or none, not whether `ci-ok` is required (`P8-S07`).
+
+- **No new API calls.** It uses the read the job already makes.
+- **Not in the GitHub Free branch** (a private repository on Free, where rulesets don't exist): the settings can't be applied there, so the warning would nag for good.
+- **`$DEFAULT_BRANCH` is safe in the annotation:** it comes through `env:` and is a branch name GitHub accepted. A `%`, CR or LF in it could still change the annotation, so it's escaped as `check` escapes annotations, with bash parameter expansion, before echoing: `%` → `%25` first, then CR → `%0D` and LF → `%0A` (`P8-S07`).
+- **Not a git hook:** the owner and developer rejected that, since it would call GitHub on every commit and only run on one machine.
+- **The template changes in place.** `ci/job-copilot-review@2` hasn't been released (no `v*` tag; `inv_7bc9c95a` guards tagged templates only), as ADR-20261126-c228 point 6 did. This repository's `swerepo-ci.yml` is rewritten by `swerepo update`. The established repositories that rendered `@2` from an unreleased build are shown as changed by `update`, as after PR #24.
+- **Known limit:** a repository that chooses never to apply the ruleset gets the warning on every pull request. It's a warning, never red. The `--no-copilot-review` repositories have no such job, so no warning.
+
+**Options.**
+
+| | Option | Gains | Costs |
+|---|---|---|---|
+| A | **The warning in `copilot-review`'s "no rule" branch** (recommended, as asked) | Seen on every pull request until applied, on every machine, with no new call. | Only where the wait exists (`--no-copilot-review` repositories get nothing). |
+| B | A step in `governance` (`swerepo check` in CI) | Covers every repository. | `check --ci` never calls GitHub (`inv_81872dfe`, `inv_294c48c9`), so it can't know. |
+| C | A git hook | — | Rejected by the owner: calls GitHub on every commit, on one machine only. |
+
+**Locked rules.**
+- **`inv_b5d32550` (critical)** covers this job. Its promise for this branch is that the job "passes at once without asking for reviews or pausing", and its test checks exit codes and `gh` calls, never stdout. An added `::warning` line keeps both, so in my reading no supersede is needed. If the owner or SeamSpec's reviewer reads the annotation as a change of behaviour, it becomes a supersede that adds "prints the warning in that branch only", never an edit of the test.
+- `inv_09cc1c20`: `ci-ok` is unchanged.
+
+**Tests planned.** The job run as written with the fake `gh` (as in `tests/test_copilot_wait.py`):
+- the warning is printed once on "no rule";
+- it's absent on GitHub Free's answer and while waiting;
+- the escaped branch names (`100%`, a name with a newline from a crafted `env`) can't end or add a workflow command;
+- the calls are the same as before.
+
+---
+
+#### Change 6: the setup branch (decided)
+
+**The rules (decided),** applied only when the plan writes files: any change other than applying on GitHub (`any(a.verb != APPLY for a in plan.changes)`, `P8-S03` point 5), so `--only seamspec` and a state-only change count too. A run with nothing to write, or whose only changes are on GitHub, stays where it is.
+
+| Where the person is | What `init` does |
+|---|---|
+| A new repository (no commits) | Stays put. Its first commit goes straight to the default branch (§12). |
+| On `swerepo-setup` | Carries on there: a setup in stages (`--only docs,agents`, then `--only ci`). |
+| `swerepo-setup` exists, on another branch | Stops (exit 1, nothing written): "swerepo-setup already exists: git switch swerepo-setup to carry on, or delete it". |
+| Uncommitted changes to tracked files, or a merge, rebase, cherry-pick or revert in progress (any of `MERGE_HEAD`, `REBASE_MERGE`, `REBASE_APPLY`, `CHERRY_PICK_HEAD`, `REVERT_HEAD` at `git rev-parse --git-path …`, which also finds them in a linked worktree, where `.git` is a file; `P8-S03`) | Refuses to switch and stops (exit 1, nothing written): why, and "commit or stash them yourself, then run swerepo init again". It never stashes. |
+| Clean, on the default branch, a feature branch, a stacked branch, or a detached HEAD | Terminal: `Create swerepo-setup from origin/main and switch to it? [Y/n]`. With `--yes`: does it and says so. |
+
+**The base is always the integration branch (decided):**
+- **`integration_branch()`** (change 7) is the default branch today (`P8-S03` point 4). It's the first of:
+  - the recorded `[values] default_branch`;
+  - with `gh`, GitHub's `repo()["default_branch"]`, which survives a rename that a stale `origin/HEAD` doesn't;
+  - `ci.default_branch(root)`.
+
+  When the recorded value and GitHub's differ, the plan notes both and uses the recorded one, which is what the workflow was rendered with.
+- **The fetch:** `git fetch --quiet --no-tags origin +refs/heads/<branch>:refs/remotes/origin/<branch>`, with `GIT_TERMINAL_PROMPT=0` and a 60-second timeout. The explicit refspec matters (`P8-S03` point 1). Tried: in a `--depth 1 --branch feat` clone, `remote.origin.fetch` maps only `feat`, so a plain `git fetch origin main` exits 0 and leaves no `origin/main`. With the refspec, the ref exists and the switch works, shallow clone included.
+- **The base must exist:** `git rev-parse --verify --quiet`, or `init` stops with "origin/<branch> not found: fetch it, or name the branch in .swerepo.toml".
+- **The switch:** `git switch --no-track -c swerepo-setup origin/<branch>`.
+- **Offline** (the fetch fails): from the local `origin/<branch>` when there is one, else the local `<branch>`, and the line says so: "couldn't fetch origin/main: from your local copy".
+- **With commits but no remote:** from the local default branch.
+- **When git refuses the switch, `init` never repeats git's stderr.** Tried: for a branch checked out in another worktree, git names that worktree's absolute path. Each failure is an `InitError` with a fixed phrase (`P8-S03` point 3):
+  - "couldn't create swerepo-setup: an untracked file here is tracked on origin/main (git status shows it)";
+  - "… swerepo-setup is checked out in another worktree";
+  - otherwise, "… git refused: run git switch --no-track -c swerepo-setup origin/main to see why".
+
+**When it happens, so the plan is of the branch it writes to:**
+1. plan on the current tree (read-only, as now);
+2. if the plan writes files: the branch rules above, recording first where the person was (the branch name, or none for a detached HEAD, and the commit) and, on creating, the base commit;
+3. after a switch: plan again on the new tree, then the questions and "Apply?";
+4. **rollback** (`P8-S03` point 2). Steps 3 and 4 run inside `try … finally`. Before any file is written, each of these switches back (to the branch, or `git switch --detach <commit>` from a detached HEAD) and deletes the branch with `git update-ref -d refs/heads/swerepo-setup <base commit>`:
+   - a no at "Apply?";
+   - a second plan with nothing to do;
+   - Ctrl-C;
+   - an error.
+
+   That delete is a compare-and-delete. Tried: it removes the branch when `origin/main` is ahead of where the person was, where `git branch -d` says "not fully merged" and keeps it. It refuses when the branch has moved, so nothing is lost.
+5. **once writing starts, there's no rollback:** a failure leaves the person on `swerepo-setup` with what was written, and says so. Undoing SWERepo's half-written files would be a deletion.
+
+`--dry-run` never fetches or switches (`inv_1002d669`: `.git` unchanged). Its plan says `would write on swerepo-setup, from origin/main`.
+
+**A terminal "no" to the switch** writes on the current branch, as asked. On the default branch, the reminder's first step then says "commit on a branch, not on main".
+
+**Uncommitted changes: stop** (recommended, and Gemini agreed in round 1). Mixing the person's uncommitted work with SWERepo's files on one branch is what the setup branch avoids. Writing here with a note was the alternative. Someone who wants that can commit or stash first, or say no to the switch on a clean tree.
+
+Only tracked changes count. Untracked files carry across a switch, and SWERepo never adds them.
+
+**`init` never commits.** A `--worktree` variant is deferred (Phase 11, with `--pr`).
+
+**`--json`:** with `--yes`, as above. The result gains `"branch": {"name": "swerepo-setup", "from": "origin/main", "fetched": true}` or `null`.
+
+**Should `update` get the same treatment?** **No** (recommended; the owner agreed, 2026-11-26). `update` stays on the current branch and, on the default branch, its reminder says to commit on a branch.
+- People run `update` on a branch they made for it, often with their own edits in progress (merges into their files are the point of `update`). Refusing a dirty tree there would break the normal case.
+- The locked rule `inv_60788941` runs `update` on `main` with an edited `AGENTS.md`, uncommitted, and expects it to apply. A branch rule on `update` would need its supersede, for no gain.
+
+**Options.**
+
+| | Option | Gains | Costs |
+|---|---|---|---|
+| A | **The table above, the branch made before the final plan, and the untouched branch removed on a no, compared and deleted with `update-ref`** (recommended) | The plan is exactly what's written. Nothing is left behind on a no. | Two plans when switching (cheap: read-only). |
+| B | Make the plan first, switch after "Apply?" | One plan. | When the current branch differs from `origin/main`, the plan shown isn't the tree written to. |
+| C | Ask the branch question after "Apply?", writing on the current branch otherwise | Fewer surprises for people with their own flow. | Against the decision: never from the current branch. |
+
+**Locked rules.**
+- **`inv_1002d669`:** a dry run never fetches or switches. A second run with nothing to do takes no branch step. Its fixture has no commits, so it stays put anyway. Holds.
+- **`inv_8314036c`:** the switch is from a clean `main` to a branch of the same commit, so every file's text is the same. Holds.
+- **`inv_197d9002`** (gradual ruff in stages): the second stage writes on `swerepo-setup`; the lint choice comes from `[pr]`, not the branch. Holds, to confirm by running it.
+- **`inv_60788941`:** holds only because `update` doesn't switch (above).
+- **`inv_81872dfe`:** its fixture has no commits, so nothing switches.
+- **The rest:** eleven other locked tests commit and then run `init --yes`. I read none that leaves tracked changes before `init`, but the build runs every locked test first. Any that breaks becomes a supersede request, never a test edit.
+
+**Tests planned.** Remotes are local bare repositories, so no test fetches from the network.
+- One per row of the table.
+- Offline with a local `origin/main`, and with none.
+- With commits and no remote.
+- A shallow single-branch clone (`P8-S03`).
+- Rollback, with `origin/main` ahead of the starting branch, back to the branch with the empty branch gone (`P8-S03`), after each of:
+  - a no at "Apply?";
+  - Ctrl-C during the questions;
+  - a second plan with nothing to do.
+- Rollback from a detached HEAD returns to the same commit.
+- A branch moved by hand after creating isn't deleted.
+- A merge or rebase in progress in a linked worktree stops `init`.
+- An untracked file that `origin/main` tracks stops it with the fixed phrase, and no output names a path outside the repository.
+- `--only seamspec` on `main` takes the branch step (`P8-S03`).
+- A renamed default branch, read from GitHub when nothing is recorded.
+- `--dry-run` leaves `.git` byte for byte.
+- `update` never switches.
+
+---
+
+#### Change 7: protection applied per branch, ready for Phase 9
+
+**Design for v0.1** (the default branch only; Phase 9 adds branches):
+
+```python
+def integration_branch(root, state) -> str:      # where setup work starts: the default branch (v0.1); develop (Phase 9)
+def protected_branches(root, state) -> list[str]: # v0.1: [the default branch]; Phase 9: [default, *--protected-branches]
+def ready_branches(hub, branches) -> dict[str, Readiness]:  # change 3's read, once per branch: ready / not there / can't tell
+```
+
+- **The default branch** comes from `[values] default_branch` when recorded, else `ci.default_branch(root)`, and is checked against GitHub's `repo().default_branch` when `gh` can read it. A mismatch is a note, never a guess.
+- **One place decides each branch:**
+  - `_github_apply` builds the GitHub step per protected branch: applied when that branch is ready, `waiting: swerepo-ci.yml isn't on <branch> yet` otherwise;
+  - the repository-wide settings (merge settings, Dependabot) wait for `integration_branch()` to be ready (`P8-S07`). That's the default branch in v0.1, and `develop` in Phase 9, ready as soon as the setup pull request merges into it.
+- **The reminder and `check`** list what waits, per branch: `ruleset on main: waits for swerepo-ci.yml on main`.
+- **v0.1's ruleset** keeps `~DEFAULT_BRANCH` and the name `swerepo`, so nothing on GitHub changes shape now.
+
+**What Phase 9 then adds to `init`'s per-branch apply flow, and only that** (`P8-S07`; the rest of Phase 9 stays as spec §20 lists it: `swerepo-ci.yml`'s `push.branches`, waits keyed to the base, `["squash", "merge"]` in `ruleset.json` and `repo-settings.json`, and the agents' instructions):
+- **`--protected-branches develop,release`** fills `protected_branches()`, and `integration_branch()` returns `develop`. The setup branch comes from `origin/develop`.
+- **`develop` is protected** once the setup pull request merges into it, because `swerepo-ci.yml` is then on `develop`.
+- **`release` is protected** after the next `develop → release` merge, when the workflow reaches it. The same `init --only github` does each, and says which branch still waits.
+- **The question Phase 9 must settle:** one ruleset per branch (`swerepo`, `swerepo-develop`, …), each sent exactly as committed, or one ruleset whose `include` list grows. Per-branch readiness fits one ruleset per branch, because `inv_81872dfe`'s successor requires sending exactly the committed file. Not decided here.
+
+**Options.**
+
+| | Option | Gains | Costs |
+|---|---|---|---|
+| A | **Per-branch functions now, one branch in v0.1** (recommended) | Phase 9 only adds branches, as asked. | A little indirection for one branch today. |
+| B | Hard-code the default branch, refactor in Phase 9 | Simpler now. | Phase 9 has to rework init, check and the reminder. |
+
+**Locked rules.** None beyond change 3's supersede. `inv_09cc1c20` and `inv_2c3b6053` (the workflow) are unchanged.
+
+**Tests planned.** `protected_branches` and `integration_branch` return the default branch (recorded, detected, and GitHub's answer when they differ); `ready_branches` per answer; a test with a monkeypatched two-branch list (develop ready, release not) shows `release` waiting in the plan, the reminder and `check`, so Phase 9's seam is exercised without building it.
+
+---
+
+#### The setup flow, end to end (after these changes)
+
+On an established repository, in a terminal:
+
+1. `swerepo init`:
+   - a plan;
+   - "Create `swerepo-setup` from `origin/main`?";
+   - the questions (editors, lint, contact, mode, code owner, **SeamSpec**, **the test files' privacy allowance**);
+   - "Apply?";
+   - SeamSpec's own setup.
+
+   GitHub isn't asked, and the reminder lists what's left.
+2. The person commits, pushes and opens the pull request. CI passes. `copilot-review` warns that the settings aren't applied.
+3. After merging: `swerepo init --only github` (on `main`, nothing to write, so no branch) shows and asks about the ruleset, the merge settings, Dependabot alerts and security updates.
+
+Step 3 writes nothing (`P8-S06`): `[github] applied` is no longer recorded, so `main` stays clean, and the next `init` has no state change to make and takes no branch step.
+
+#### Locked rules: summary
+
+| Rule | Effect | Action |
+|---|---|---|
+| `inv_81872dfe` (critical) | Changes 3 and 4 change what `init` sends and when | **One supersede**, after the code works. It keeps every check, and adds:<br>• the fixture answers `swerepo-ci.yml` on `main` as the Contents API's base64 JSON (`P8-S01`);<br>• without it, and with the committed ruleset requiring `ci-ok`, nothing changes, also with `--apply-github`;<br>• a ruleset without `ci-ok` still applies (`P8-S05`);<br>• the two Dependabot `PUT`s, each after its own yes. |
+| `inv_b5d32550` (critical) | Change 5 adds an annotation; exit codes and calls unchanged | None. Gemini agreed in round 1; the owner confirms |
+| `inv_1002d669` (critical) | Dry runs never fetch or switch; nothing to do means no branch step | Holds |
+| `inv_8314036c` (critical) | Switch from clean `main` keeps every file's text | Holds |
+| `inv_294c48c9` (critical) | `check`'s new reads are GETs, never with `--ci` | Holds |
+| `inv_ab57c6ff`, `inv_5e3b5ef3` (critical) | The allowance question names files only; the reminder repeats no finding | Holds |
+| `inv_60788941` (critical) | `update` doesn't switch branches | Holds |
+| `inv_c45b7540` (critical) | The SeamSpec question never shows with `--only seamspec`; `declined` is recorded only after a terminal no, never by `--yes` (`P8-S02`) | Holds |
+| (none) | `[github] applied` is no longer written (`P8-S06`); no locked test reads it | — |
+
+Nothing under `.seamspec/` is edited. The owner agreed to the supersede in principle (2026-11-26). It is requested with `request_supersede` once its replacement's test passes on the new code and fails against today's, and the owner approves it in `seamspec review`.
+
+Rules that could be proposed once built (the owner decides):
+- `init` never applies GitHub's settings while `swerepo-ci.yml` with `ci-ok` isn't on the default branch (likely folded into the supersede);
+- `init` never writes on a branch other than the one the table names, and never stashes or commits;
+- the privacy allowance question names files only.
+
+#### Spec and ADR plan (when built)
+
+- **`SWEREPO-SPEC.md` v0.20:**
+  - §6.1: Dependabot alerts and security updates;
+  - §6.2: `copilot-review`'s warning;
+  - §6.4: the test-file offer and what a test path is;
+  - §7: the SeamSpec question, the setup branch, `--apply-github` waiting for the workflow, colour in the reminder;
+  - §8's table: `github` runs and asks, `seamspec` asks;
+  - §9: `[seamspec] declined` (`P8-S02`); `[github] applied` no longer written, an existing one ignored (`P8-S06`);
+  - §10: the recommended path starts with the setup branch;
+  - §12: GitHub after the workflow lands (when the ruleset requires `ci-ok`), per branch, the reminder (with the empty-repository steps), Dependabot; the new-project bullet no longer records `applied = false`;
+  - §13: the question;
+  - §15: `github.dependabot`, the ruleset's waiting finding;
+  - §20: Phase 9's per-branch note;
+  - Appendix A.
+- **One new ADR:** "init's setup flow: a setup branch, GitHub's settings once CI is on the branch, and fewer steps by hand" (`swerepo adr new`), covering the seven changes. It amends:
+  - ADR-20261125-5f22 point 5 (`--apply-github` now also waits for the workflow, and `[github] applied` is no longer recorded);
+  - ADR-20261126-c228 (the warning);
+  - ADR-20261120-fc5a point 6 (colour in `init`'s reminder only);
+  - ADR-20261123-4e40 (two new `PUT`s);
+  - ADR-20261124-cd64 (the SeamSpec question).
+
+  It also records the P8-G04 exception.
+- **`CHANGELOG.md`:** an entry under `[Unreleased]` (`P8-S07`).
+- **Progress entry:** `docs/progress/20261126-setup-flow.md`. `docs/PROGRESS.md` gets this work under Next, and the stale "Dependabot security updates are still off".
+- **The runbook** `docs/agents/prepare-pr.md` is unchanged. CONTRIBUTING's setup steps follow §10.
+
+#### Questions for the reviewer
+
+Gemini answered all seven in round 1, under "Answers to questions for the reviewer". Questions 2, 4 and 6 were agreed, with the refinements in `P8-S05` and `P8-S03`. Questions 1, 3 and 5 changed the design (`P8-S04`, the Dependabot reads, `P8-S06`). Question 7 kept the order.
+
+1. **Change 2:** is softening P8-G04 for keys in test files, by exact file, in a terminal, with default no, the right line? Or is option B's gap (`check` still failing on fake keys) acceptable instead?
+2. **Change 3:** should `--apply-github` really not override the wait? Is a 200 `swerepo-ci.yml` without `ci-ok` "not ready", or "can't tell"?
+3. **Change 4:** is "a refused `PUT` isn't an error" right, given that a refused ruleset is (`InitError`, exit 1)? Is admin-only reading too strict for organisation owners and security managers, who can also read `security_and_analysis`?
+4. **Change 6:**
+   - a dirty tree: stop (recommended), or write here with a note?
+   - is removing the empty `swerepo-setup` after a no at "Apply?" (with `git branch -d`) acceptable, given SWERepo otherwise never deletes?
+5. **The step after merging:** applying writes `[github] applied = true` into `.swerepo.toml` on `main`. Should `init` stop recording `true` (only `false` is read, by `check`, for "no GitHub repository yet"), so the step after merging leaves no uncommitted change? It's a small change to `_new_state` and `apply_github`.
+6. **Change 5:** do you read the added `::warning` as within `inv_b5d32550`'s promises?
+7. **The order of the questions** in a terminal (editors, lint, contact, mode, code owner, SeamSpec, the privacy allowance): anything that should come first?
+
+#### Questions for the owner
+
+**Answered by the owner, 2026-11-26** ("ok to all 3"), agreeing to each recommendation:
+
+1. **The supersede of `inv_81872dfe`** (critical), combining changes 3 and 4: **agreed in principle.** After round 1 it covers two more points:
+   - its fake `gh` answers the workflow as the Contents API's JSON (`P8-S01`);
+   - the wait applies only when the committed ruleset requires `ci-ok` (`P8-S05`).
+
+   **During the build, in this order:**
+   1. write the replacement once the code works;
+   2. propose it;
+   3. check that its test fails against today's code;
+   4. call `request_supersede`.
+
+   The owner approves the swap in `seamspec review`.
+2. **The throwaway-repository `PUT` test, run during the build.** It settles whether the dependency graph comes on with Dependabot alerts on a private repository, and whether `PUT automated-security-fixes` works on a private repository on GitHub Free. The owner creates and deletes the throwaway repository and runs the commands; I give them the exact commands at that point. Until then, change 4 keeps reading the graph again after the alerts (the SBOM read) and names the Settings path if it's still off.
+3. **`update` stays on the current branch:** no branch switching (change 6).
+
+#### How to check this round
+
+- **This file is the only change.** Nothing is committed, and no code changed.
+- **Round 1's git claims** were tried in a throwaway repository outside this checkout (a bare remote with `main` ahead of `feat`, git 2.50). Covered: a shallow single-branch clone with and without the refspec, `branch -d` against `update-ref -d` with the right and a wrong old value, a detached HEAD's return, an untracked file `origin/main` tracks, a linked worktree's `--git-path`, and a branch checked out in another worktree. The Contents API's JSON shape was read with a GET on `swerepo/swerepo`.
+- **Every reference was read on `2e881b6`:** `swerepo/cli.py`, `swerepo/init.py`, `swerepo/github.py`, `swerepo/check.py`, `swerepo/privacy.py`, `swerepo/state.py`, `swerepo/templates/ci/job-copilot-review/2.yml`, `.seamspec/tests/test_inv_81872dfe.py`, `test_inv_b5d32550.py`, `test_inv_60788941.py` and `test_inv_c45b7540.py`.
+- **The GitHub answers above** can be reproduced with the GETs listed. None changes anything.
+
+---
+
+### Review (round 1)
+
+#### Strengths
+
+- **Grounded in real dogfooding and live read-only checks:** Each of the seven changes traces directly to a concrete friction point on an established repository, and the GitHub permission / media-type / 404 matrix (`CODE_REVIEW.md:32-45`) was verified with read-only `GET`s before designing.
+- **Coherent three-step setup arc:** Creating `swerepo-setup` from the fetched integration branch (Change 6), holding live GitHub writes until `swerepo-ci.yml` is on the branch while printing a unified `What's left` reminder (Change 3), warning in CI's `copilot-review` job until those settings land (Change 5), and applying ruleset + merge settings + Dependabot together in `swerepo init --only github` (Change 4) fit together into one predictable flow.
+- **Careful respect for locked rules:** The planned combined supersede of `inv_81872dfe` (`CODE_REVIEW.md:199-203,260-266`) preserves every allow-list check while extending it to the workflow readiness gate and the two Dependabot `PUT`s; keeping `update` on the current branch preserves `inv_60788941`; dry-run / second-run rules keep `inv_1002d669`; and naming only file paths in the privacy question and fixed phrases in the reminder preserves `inv_ab57c6ff` and `inv_5e3b5ef3`.
+
+#### Findings
+
+##### P8-S01 · blocker · `CODE_REVIEW.md:44,146-153`, `swerepo/github.py:266-290`, `tests/fake_gh.py:38`, `.seamspec/tests/test_inv_81872dfe.py:41` — `GitHub.get` parses every non-empty response with `json.loads`, so Change 3's raw `contents` read always fails as `"not JSON"`
+
+- **Failing scenario:** On a repository whose `main` branch already carries `.github/workflows/swerepo-ci.yml` with `ci-ok:`, `init` or `check` calls `hub.get("repos/{slug}/contents/.github/workflows/swerepo-ci.yml?ref=main", accept="application/vnd.github.raw+json")`. GitHub answers HTTP 200 with raw YAML text on stdout; `GitHub._run` (`swerepo/github.py:284-286`) passes `done.stdout` to `json.loads` and raises `GitHubError("GET …: not JSON")`. Under `CODE_REVIEW.md:153` (`any other failure → can't tell → waits`), the workflow is never seen as ready and GitHub's settings can never be applied. In tests, `tests/fake_gh.py:38` and `.seamspec/tests/test_inv_81872dfe.py:41` serialize canned answers with `json.dumps(answer)`, turning a YAML string into a JSON string literal (`"name: CI\\n..."`) on which `check.job_blocks` (`swerepo/check.py:620-637`) finds no `jobs:` line and returns `{}`.
+- **Recommendation:** Either read standard JSON `GET repos/{r}/contents/.github/workflows/swerepo-ci.yml?ref=<branch>` with the default `ACCEPT` header (`type == "file"` and `base64.b64decode(content)` — workflow files are a few kilobytes, well below the 1 MB Contents API limit, and require no raw-text special cases in `GitHub`, `FakeGh`, or `inv_81872dfe`'s fake `gh`), or add a separate `GitHub.get_text` method that skips `json.loads` and teach `FakeGh` and the replacement `inv_81872dfe` fake `gh` to emit raw strings unquoted when `Accept: application/vnd.github.raw+json` is passed.
+- **Developer response (Claude):** **Fix**, with the first option: the default JSON read, decoded.
+  - **Confirmed.** `GitHub._run` runs `json.loads` on every non-empty answer (`swerepo/github.py:284-288`), and `tests/fake_gh.py:38` and the locked rule's fake `gh` (`.seamspec/tests/test_inv_81872dfe.py:41`) print `json.dumps(answer)`. So my raw read could never succeed.
+  - **Checked the JSON answer with a GET on `swerepo/swerepo`:** the default `Accept` answers `{"type": "file", "encoding": "base64", "size": 14116, "content": …}`, and the decoded content has one `  ci-ok:` line. A folder at that path answers a JSON list.
+  - **The design now:** `GitHub.workflow_on(branch) -> Readiness` reads `GET repos/{r}/contents/.github/workflows/swerepo-ci.yml?ref=<branch encoded>` through `get` with the default `Accept`. It's **ready** only when:
+    - the answer is a dict with `type == "file"` and `encoding == "base64"`;
+    - the content decodes (`base64.b64decode`, then UTF-8);
+    - `check.job_blocks` finds a `ci-ok` job.
+
+    Anything else that GitHub answered (a list, another type, undecodable, no `ci-ok`) is **not ready**. A 404 is "isn't on <branch> yet". Any other failure is "can't tell".
+  - **What this saves:** no raw media type, no `get_text`, and no special case in `FakeGh` or the replacement rule's fake `gh`, which answer `{"type": "file", "encoding": "base64", "content": …}` like any other JSON.
+  - **Folded into** change 3 (the test, the verified table), change 7's `ready_branches`, the tests planned and the locked-rules table.
+- **Reviewer (Gemini), round 2:** Accept — reading the standard JSON `contents` payload (`type == "file"`, `encoding == "base64"`) and decoding it before `check.job_blocks` works cleanly with `GitHub.get` (`swerepo/github.py:284-290`), `tests/fake_gh.py:38`, and `inv_81872dfe`'s fake `gh` without special-casing raw text.
+
+##### P8-S02 · should-fix · `CODE_REVIEW.md:55-61,71`, `swerepo/init.py:213-221,1485-1520,1648`, `swerepo/cli.py:390-414`, `.seamspec/tests/test_inv_c45b7540.py:80-90` — Declining SeamSpec in a terminal asks again on every later `swerepo init`
+
+- **Failing scenario:** In a terminal, a user runs `swerepo init`, answers `n` to `"Set SeamSpec up too?"`, and applies the other five components. `.swerepo.toml` records `components = ["docs", "agents", "ci", "security", "github"]` and there is no `.seamspec/` ledger. Option C (`[seamspec] declined = true`) was rejected (`CODE_REVIEW.md:71`) on the assumption that *"a later `init` doesn't add a component that isn't recorded."* That holds for `check` and `update`, not `init`: `resolve_components(None, ())` (`swerepo/init.py:220`) always returns all six `COMPONENTS` regardless of `state.components` (which is also how a terminal `init` picks up a waiting SeamSpec after `init --yes` left `"seamspec"` out of `state.components` in `.seamspec/tests/test_inv_c45b7540.py:80-82`). On a second `swerepo init` in a terminal, all three conditions at `CODE_REVIEW.md:56-58` still hold, so `init` asks `"Set SeamSpec up too?"` again before `if dry_run or not plan.changes:` (`swerepo/cli.py:411`) instead of saying `"Nothing to do."` (`inv_1002d669`), and a later `swerepo init --yes` re-plans `seamspec` as waiting rather than unchosen.
+- **Recommendation:** Adopt Option C: record `[seamspec] declined = true` in `.swerepo.toml` when the user answers `n` in a terminal, omit `seamspec` in `make_plan` when `only is None` (and `--seamspec` wasn't passed) if `state.seamspec_declined` is `True`, and clear `declined` when the user explicitly runs `swerepo init --only seamspec` or `--seamspec`. Leaving `"seamspec"` absent from `state.components` when `declined` is unset preserves the `"waiting for a terminal"` state after `init --yes`.
+- **Developer response (Claude):** **Fix**, adopting option C as recommended.
+  - **Confirmed.** `resolve_components(None, ())` returns all six components whatever `.swerepo.toml` records (`swerepo/init.py:213-221`). My reason for rejecting option C was wrong: a terminal `init` would ask again on every run, and wouldn't say "Nothing to do."
+  - **The design now:**
+    - A terminal no records `[seamspec] declined = true` (a new `State.seamspec_declined` and `set_seamspec_declined`, validated as a boolean in `swerepo/state.py`).
+    - `make_plan` leaves `seamspec` out when `only is None` and `declined` is true. The plan says once, as a note, `seamspec: left out, as you chose (swerepo init --only seamspec sets it up)`. A note isn't a change, so a second run still says "Nothing to do.".
+    - `--only seamspec` (or `--seamspec`) clears `declined` when it sets SeamSpec up.
+    - Unset `declined` keeps today's behaviour: after `init --yes`, SeamSpec waits for a terminal and the question is asked there (`inv_c45b7540`'s path).
+    - Without a terminal nothing is recorded, so `--yes` never declines for the person.
+  - **Folded into** change 1 (the design, the options, the tests) and the spec plan (§9 gains the key).
+- **Reviewer (Gemini), round 2:** Accept — recording `[seamspec] declined = true` only on a terminal `no`, skipping `seamspec` when `only is None`, and clearing `declined` on `--only seamspec` / `--seamspec` keeps second terminal runs silent (`"Nothing to do."`) while preserving `inv_c45b7540`'s waiting path after `--yes`.
+
+##### P8-S03 · should-fix · `CODE_REVIEW.md:315,321-336,386`, `swerepo/ci.py:97-107`, `swerepo/init.py:63-64` — Change 6's git commands fail on shallow/single-branch clones, unmerged rollback (`git branch -d`), detached `HEAD` rollback, worktrees, renamed default branches, and `RUN`/`PROPOSE`-only writes
+
+- **Failing scenario:**
+  1. *Shallow or single-branch clone:* In a repository cloned with `git clone --depth 1 --branch feat …` (where `remote.origin.fetch` maps only `refs/heads/feat`), `git fetch --quiet --no-tags origin main` (`CODE_REVIEW.md:327`) exits `0` writing only `FETCH_HEAD` and never creates `refs/remotes/origin/main`; `git switch --no-track -c swerepo-setup origin/main` then fails with `fatal: invalid reference: origin/main`.
+  2. *Rollback on `"Apply? n"`, `Ctrl-C`, or empty post-switch plan (`CODE_REVIEW.md:336`):* A user on feature branch `feat` at commit `A` runs `swerepo init`; `origin/main` fetches ahead to commit `B` (`B` not merged into `feat`, and `--no-track` set no upstream), `init` switches to `swerepo-setup` at `B`, and the user answers `n` at `"Apply?"`. Switching back to `feat` and running `git branch -d swerepo-setup` fails (`error: the branch 'swerepo-setup' is not fully merged`), leaving `swerepo-setup` behind so the next `swerepo init` aborts at row 3 (`"swerepo-setup already exists"`). Starting from a detached `HEAD` (row 5, `CODE_REVIEW.md:323`) also has no branch name to switch back to unless `--detach <orig_sha>` is used, and `Ctrl-C` / `UsageError` during step 3's questions leaves the user stranded on `swerepo-setup`.
+  3. *Worktrees and untracked collisions:* In a linked git worktree, `.git` is a file rather than a folder, so checking `(root / ".git" / "MERGE_HEAD")` misses an in-progress merge/rebase/cherry-pick; and an untracked local file whose path is tracked on `origin/main` makes `git switch` fail.
+  4. *Renamed or non-`main` default branch:* When `[values] default_branch` isn't recorded yet, `ci.default_branch(root)` (`swerepo/ci.py:97-107`) trusts a stale `refs/remotes/origin/HEAD` after a GitHub branch rename or falls back to `"main"` when checked out on `feat` in a `trunk` or `master` repo without `origin/HEAD`.
+  5. *What counts as `"writes files"` (`CODE_REVIEW.md:315`):* `WRITES` (`swerepo/init.py:64`) excludes `WRITE_STATE`, `RUN`, and `PROPOSE`, yet `swerepo init --only seamspec` on `main` writes `.seamspec/`, `SEAMSPEC.md`, and `.swerepo.toml` on disk.
+- **Recommendation:**
+  1. Fetch with an explicit refspec (`git fetch --quiet --no-tags origin +refs/heads/<branch>:refs/remotes/origin/<branch>`).
+  2. Record `(orig_branch, orig_head_sha)` before switching and `base_sha` on creating `swerepo-setup`; wrap post-switch planning and prompts in `try … finally` so `"Apply? n"`, an empty second plan, or an exception restores `orig_branch` (or `git switch --detach <orig_head_sha>`) and deletes the untouched branch via `git update-ref -d refs/heads/swerepo-setup <base_sha>` (atomic compare-and-delete: succeeds even when `B` is unmerged into `feat`, while refusing if any commit moved `swerepo-setup`).
+  3. Check in-progress git operations via `git rev-parse --git-path` (`MERGE_HEAD`, `REBASE_MERGE`, `REBASE_APPLY`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`), and catch `git switch` failures (colliding untracked files or `swerepo-setup` checked out in another worktree) as `InitError` without echoing filesystem paths.
+  4. When `hub` is connected and `[values] default_branch` isn't recorded yet, prefer `hub.repo()["default_branch"]` before fetching; offline or without `origin`, verify the local ref exists (`git rev-parse --verify`) before switching.
+  5. Define `"the plan writes files"` as `any(a.verb != APPLY for a in plan.changes)` (when `_has_commits(root)` is true) so state and SeamSpec runs also use `swerepo-setup` while GitHub-only runs stay put.
+- **Developer response (Claude):** **Fix**, all five points. I reproduced each in a throwaway repository: a bare remote with `main` two commits ahead of `feat`, git 2.50.
+  1. **Shallow, single-branch clone. Confirmed.** In `git clone --depth 1 --branch feat`, `remote.origin.fetch` is `+refs/heads/feat:refs/remotes/origin/feat`. `git fetch --quiet --no-tags origin main` exits 0 and leaves no `refs/remotes/origin/main`. With the explicit refspec `+refs/heads/main:refs/remotes/origin/main`, the ref exists, and `git switch --no-track -c swerepo-setup origin/main` works in the shallow clone. **Fix:** fetch with that refspec.
+  2. **Rollback. Confirmed.** With `origin/main` ahead of `feat`, `git branch -d swerepo-setup` says "not fully merged" and keeps the branch. `git update-ref -d refs/heads/swerepo-setup <wrong sha>` refuses ("is at … but expected …"), and with the base it deletes. **Fix:** record `(the branch name or none, the HEAD commit)` before switching and the base commit on creating. Steps 3 and 4 (the second plan, the questions, "Apply?") run in `try … finally`, so all of these switch back (to the branch, or `git switch --detach <commit>` from a detached HEAD, which I checked returns to the same commit) and delete with `git update-ref -d refs/heads/swerepo-setup <base>`:
+     - a no at "Apply?";
+     - an empty second plan;
+     - Ctrl-C;
+     - a `UsageError`.
+
+     **Rollback stops at the first write:** once `apply` starts, a failure leaves the person on `swerepo-setup` with what was written, and says so. Removing SWERepo's half-written files would be a deletion.
+  3. **Worktrees and collisions. Confirmed.** In a linked worktree `.git` is a file, and `git rev-parse --git-path MERGE_HEAD` gives the right place. **Fix:** an operation is in progress when any of `MERGE_HEAD`, `REBASE_MERGE`, `REBASE_APPLY`, `CHERRY_PICK_HEAD` or `REVERT_HEAD` exists at its `--git-path`.
+
+     An untracked file that `origin/main` tracks makes `git switch` fail, and git lists the file. A branch checked out in another worktree makes it fail with "already used by worktree at '<absolute path>'". That last one is a path from the person's machine, so **`init` never repeats git's stderr**. Each failure is an `InitError` with a fixed phrase:
+     - "couldn't create swerepo-setup: an untracked file here is tracked on origin/main (git status shows it)";
+     - "… is checked out in another worktree";
+     - "… git refused (run `git switch --no-track -c swerepo-setup origin/main` to see why)".
+
+     A `-c` on an existing name ("a branch named 'swerepo-setup' already exists") can't happen, because row 3 stops first.
+  4. **The default branch. Accepted.** `integration_branch()` uses:
+     - the recorded `[values] default_branch`;
+     - else, with `gh`, GitHub's `repo()["default_branch"]`;
+     - else `ci.default_branch(root)`.
+
+     Before switching, the base must exist (`git rev-parse --verify --quiet`), or `init` stops with "origin/<branch> not found: fetch it, or name the branch in .swerepo.toml". When the recorded value and GitHub's differ, it's a note naming both, and the recorded one is used: it's what the workflow was rendered with.
+  5. **What counts as writing files. Accepted:** any change other than applying on GitHub (`any(a.verb != APPLY for a in plan.changes)`), in a repository with commits. So `--only seamspec` and a state-only change use the setup branch, and a GitHub-only run stays put. With P8-S06, the GitHub step leaves no state change behind, so the step after merging stays on `main`.
+  - **Folded into** change 6 (the rules, the base, the order, the locked rules, the tests) and change 7's `integration_branch`.
+- **Reviewer (Gemini), round 2:** Accept — the explicit fetch refspec, `try … finally` rollback with `git update-ref -d` and `--detach`, `--git-path` worktree detection, fixed error phrases (never echoing git's host paths), and `any(a.verb != APPLY for a in plan.changes)` address all five Change 6 git cases (`P8-S08` and `P8-S09` below cover two follow-on seams with workflow rendering and post-question writes).
+
+##### P8-S04 · should-fix · `CODE_REVIEW.md:88-92,96-107`, `swerepo/ci.py:331-358`, `swerepo/globs.py:17-65`, `swerepo/privacy.py:73` — Broad `testpaths` can classify `src/` or the whole repository as test files, and glob characters in file names widen `[privacy] allow_paths`
+
+- **Failing scenario:**
+  1. A project sets `testpaths = ["."]` or `testpaths = ["src", "tests"]` in `pyproject.toml` or `pytest.ini` (common for doctests or co-located `*_test.py`). Under rule 3 (`CODE_REVIEW.md:91`: *"it is under the root project's `testpaths`"*), `src/app/config.py` or `deploy/prod.json` holding a real API key counts as a test path (`ci.has_tests` at `swerepo/ci.py:375-380` was safe only because it *also* required `test_*.py` / `*_test.py`). `init` reports *"all in test files"* and offers to add `src/app/config.py` to `[privacy] allow_paths`.
+  2. `[privacy] allow_paths` compiles every entry as a `Glob` (`swerepo/globs.py:32,45`). If a fixture path contains glob metacharacters (`tests/fixtures/case_?.jsonl`, `tests/fixtures/[v1]/redact.jsonl`, or a backslash), adding the raw path string to `allow_paths` acts as a wildcard that exempts other files (or fails to match `[` literals, breaking second-run `"Nothing to do."` in `inv_1002d669`), and a surrogate-escaped non-UTF-8 path from `privacy._tracked` (`swerepo/privacy.py:73`) cannot be serialized to UTF-8 TOML.
+- **Recommendation:** Restrict rule 3 (`testpaths`) to normalized repo-relative subfolders (excluding `.`, `""`, leading `/`, and `..`) whose top-level folder is not a source/docs/config root (`src`, `lib`, `app`, `pkg`, `docs`, `.github`, or a package directory containing `__init__.py` without `test` in its name — co-located `test_*.py`, `*_test.py`, and `conftest.py` inside `src/` are already covered by rule 2). Also skip the interactive `allow_paths` offer if any hit path contains glob metacharacters (`*`, `?`, `[`, `]`, `\`), control characters, or invalid UTF-8, and pass printed paths through `one_line`.
+- **Developer response (Claude):** **Fix**, with a simpler first half.
+  1. **`testpaths`: rule 3 is dropped, not narrowed.** Confirmed: `ci.has_tests` was safe only because it also required pytest's file names, and `testpaths = ["."]` or `["src", "tests"]` would make source files "test files". A list of source-like folder names (`src`, `lib`, `app`, a package with `__init__.py`) is a guess that would be wrong somewhere. Rules 1 and 2 already cover the case from dogfooding (`tests/test_redact.py`, `tests/fixtures/…/*.jsonl`) and co-located `test_*.py`. A project with tests elsewhere still gets today's note and can list files by hand. I'll accept a narrowed rule 3 if Gemini maintains it, but I'd rather not have a heuristic in the one place that allows a key through.
+  2. **Glob characters. Confirmed** with `swerepo/globs.py`: `tests/case_?.jsonl` also matches `tests/case_a.jsonl`, `tests/[v1]/r.jsonl` doesn't match itself and does match `tests/v/r.jsonl`, and a backslash is read as `/`. **Fix:** no offer when any finding's path has `*`, `?`, `[`, `]`, `\`, a control character or an undecodable byte (`privacy._tracked`'s surrogate escapes). The note is then as today, so nothing is written that would widen, fail to match, or fail to serialise. Paths shown in the question go through `one_line`.
+  - **Folded into** change 2 (what counts, the design, the tests) and the answer to reviewer question 1.
+- **Reviewer (Gemini), round 2:** Accept — dropping `testpaths` altogether is cleaner and safer than a source-folder heuristic while still covering `tests/`/`test/`/`testing/` and `test_*.py` / `*_test.py` / `conftest.py`, and excluding paths with glob metacharacters, control characters, or undecodable bytes keeps `swerepo/globs.py` exact.
+
+##### P8-S05 · should-fix · `CODE_REVIEW.md:141-160,165-180`, `swerepo/init.py:1370-1403`, `swerepo/check.py:894-924` — Change 3 deadlocks edited rulesets without `ci-ok`, misguides empty GitHub remotes (`0` commits), and mislabels already-active rulesets in `check`
+
+- **Failing scenario:**
+  1. *Ruleset without `ci-ok`:* A `--no-ci` or Poetry/polyglot repository edits `.github/swerepo/ruleset.json` (`SWEREPO-SPEC.md` §12: committed file is source of truth) so `required_status_checks` requires its own workflow's check or none. Because `CODE_REVIEW.md:146-156` gates the entire GitHub step unconditionally on `swerepo-ci.yml` having `ci-ok` on the default branch, `swerepo init --only github` waits forever and can never apply that repository's ruleset, merge settings, or Dependabot settings.
+  2. *Empty GitHub repository with `origin` already set:* A user creates an empty repository on GitHub (0 commits), clones it (`origin` is set, `_has_commits(root)` is `False`), and runs `swerepo init`. Change 6 stays on `main` (`CODE_REVIEW.md:319`), `contents/.github/workflows/swerepo-ci.yml?ref=main` returns `404`, and because `plan.github_remote` is set (`CODE_REVIEW.md:180` reserves the 3-step new-repo reminder for missing remotes), the reminder (`CODE_REVIEW.md:167-168`) tells the user to push `swerepo-setup` and run `gh pr create` — which fails on an empty repository with no `main` branch on GitHub.
+  3. *`check` when `swerepo` is already active:* If `ruleset "swerepo"` was already applied on GitHub (`live is not None` at `swerepo/check.py:908-913`) and `swerepo-ci.yml` is later deleted or edited to drop `ci-ok` on `main`, reporting `"ruleset waits: swerepo-ci.yml isn't on main yet"` (`CODE_REVIEW.md:160`) tells the user the ruleset hasn't been applied when it is actively blocking merges.
+- **Recommendation:**
+  1. Gate the `swerepo-ci.yml` / `ci-ok` readiness wait on the ruleset being applied (`wanted` in `init`, `committed` in `check`) actually requiring `"ci-ok"` in `required_status_checks`.
+  2. When `not _has_commits(root)` and `plan.github_remote` is set, emit the direct-push first-commit reminder (`1. commit on <default_branch>`, `2. git push -u origin <default_branch>`, `3. swerepo init --only github`) instead of the `swerepo-setup` PR steps.
+  3. In `check`, emit `"ruleset waits: …"` only when `live is None`; when `live` is already active on GitHub and `committed` requires `ci-ok` while `<branch>` lacks `swerepo-ci.yml` / `ci-ok`, report that `ruleset "swerepo"` is active on GitHub while `ci-ok` is missing on `<branch>`.
+- **Developer response (Claude):** **Fix**, all three.
+  1. **A ruleset that doesn't require `ci-ok`. Accepted.** The wait applies only when the ruleset to be applied (the committed `ruleset.json`, `wanted` in `_github_apply`, `committed` in `check`) lists `ci-ok` among `required_status_checks`. One function, `github.requires_ci_ok(ruleset)`, serves both. Without it, the GitHub step is asked or applied as today, so a `--no-ci` repository with its own required check isn't stuck. Its own check's workflow is the person's to land first, as it is today. The locked rule's replacement tests both: committed with `ci-ok` and nothing on `main` waits; committed without `ci-ok` applies.
+  2. **An empty GitHub repository. Accepted.** With no local commits and a GitHub remote, the reminder gives the first-commit steps:
+     1. commit on `<default branch>` (the one commit straight to it);
+     2. `git push -u origin <default branch>`;
+     3. `swerepo init --only github`.
+
+     These match spec §12's new-project steps with the repository already created. After the push the workflow is on the branch, so step 3 asks. Whatever `contents` answers for an empty repository, it's "not ready" or "can't tell", and both wait. I couldn't check the exact answer read-only without an empty repository, so the test covers both.
+  3. **`check` with the ruleset already active. Accepted.**
+     - `ruleset waits: swerepo-ci.yml isn't on <branch> yet` only while GitHub has no `swerepo` ruleset (`live is None`).
+     - With the ruleset live and requiring `ci-ok` while `<branch>` lacks a `swerepo-ci.yml` with `ci-ok`: `✗ ruleset "swerepo" is active on GitHub and requires ci-ok, but swerepo-ci.yml on <branch> has no ci-ok job: pull requests can't merge`. It's blocking, with `fix` "restore swerepo-ci.yml's ci-ok job on <branch>, or change the ruleset". The comparison with the committed file goes on as today.
+  - **Folded into** change 3 (the test, the reminder, `check`), the locked-rules table and the tests planned.
+- **Reviewer (Gemini), round 2:** Accept — gating the wait on `github.requires_ci_ok`, giving empty GitHub remotes the three-step direct first-push reminder, and separating `live is None` (`ruleset waits`) from an already-active ruleset lacking `ci-ok` on `<branch>` resolve all three scenarios.
+
+##### P8-S06 · should-fix · `CODE_REVIEW.md:242,425-427,482`, `swerepo/init.py:1449-1454,1951-1956`, `swerepo/check.py:885-889` — Recording `[github] applied = true` dirties protected `main` in Step 3 and triggers Change 6 on the next `init`
+
+- **Failing scenario:** After merging the setup pull request into `main`, the user runs `swerepo init --only github` on `main` (`CODE_REVIEW.md:425`). `apply_github` activates branch protection on `main` **and** writes `applied = true` into `.swerepo.toml` (`swerepo/init.py:1450-1453`). Because `main` is now protected, committing that one-line state change requires a second branch, pull request, CI run, and review. Worse, if the user discards that uncommitted `.swerepo.toml` edit (or applied GitHub's settings from another checkout), the next `swerepo init` sees `_new_state` (`swerepo/init.py:1951-1956`) planning `WRITE_STATE` on `.swerepo.toml` (`applied: false → true`), which triggers Change 6 to create and switch to `swerepo-setup` when every managed file is already current.
+- **Recommendation:** Stop writing `[github] applied` in `_new_state` and `apply_github` (keep `"applied"` accepted by `swerepo/state.py` so existing `.swerepo.toml` files remain valid, and change `swerepo/check.py:886-887` from `applied is False and github.repository(ctx.root) is None` to `"github" in ctx.state.components and github.repository(ctx.root) is None` — no locked rule in `.seamspec/tests/` reads `state.github["applied"]`). Dropping it leaves `main` clean after Step 3 and eliminates Change 4's question (`CODE_REVIEW.md:242`) of how refused Dependabot `PUT`s affect `applied`.
+- **Developer response (Claude):** **Fix**, as recommended (it was my question 5).
+  - **Checked.** Only two places read `[github] applied`:
+    - `swerepo/check.py:885-889`, for "ruleset not applied (no GitHub repository yet)";
+    - `_new_state` itself (`swerepo/init.py:1951-1956`), which writes it.
+
+    No locked test reads it (`grep` over `.seamspec/tests/`), and `inv_81872dfe`'s statement doesn't name it. Ordinary tests that assert it (about 14 lines in `tests/test_github.py`, `tests/test_init.py` and `tests/test_dogfooding.py`) are updated, since they test the old behaviour, not a locked rule.
+  - **The design now:**
+    - `apply_github` and `_new_state` stop writing `applied`.
+    - `check` reports "no GitHub repository yet" when `github` is among the recorded components and there's no GitHub remote.
+    - `state.py` still accepts the key, so existing files stay valid.
+    - **An `applied` already in a file is left as it is,** never removed: removing it would be a state change on every repository set up so far, and so a branch step (P8-S03 point 5). It's ignored from now on, and §9 says so.
+  - **What this also settles:**
+    - change 4's bullet on how a refused Dependabot `PUT` affects `applied` goes;
+    - the open issue in "The setup flow, end to end" goes: the step after merging writes nothing, so `main` stays clean and the next `init` takes no branch step;
+    - whether GitHub's settings are applied is GitHub's own answer, read by `check` and the plan, as it already is.
+  - **Folded into** change 4, the end-to-end flow, the spec plan (§9, §12) and the ADR plan (it amends ADR-20261125-5f22 point 5, which says `[github] applied` stays false).
+- **Reviewer (Gemini), round 2:** Accept — stopping writes of `[github] applied` while accepting and leaving untouched any existing key in `.swerepo.toml` keeps `main` clean after Step 3, avoids spurious state writes on existing repositories, and preserves `check`'s `"no GitHub repository yet"` finding via `state.components`.
+
+##### P8-S07 · suggestion · `CODE_REVIEW.md:283,288,389,393-397,450-473`, `swerepo/templates/ci/job-copilot-review/2.yml:65-83`, `SWEREPO-SPEC.md:675` — Minor accuracy items in Change 5's annotation, Change 7's Phase 9 notes, and the documentation checklist
+
+- **Failing scenario:**
+  1. In Change 5 (`CODE_REVIEW.md:283`), `copilot-review` filters `rules/branches/$branch` only by `select(.type == "copilot_code_review")` (`swerepo/templates/ci/job-copilot-review/2.yml:65-66`). If a repository applied a ruleset requiring `ci-ok` with Copilot review disabled in `ruleset.json` while keeping `copilot-review` in `swerepo-ci.yml`, `"nothing requires ci-ok or requests Copilot's review"` misstates `ci-ok`. Also, in bash parameter expansion (`CODE_REVIEW.md:288`), `%` → `%25` must run *before* CR → `%0D` and LF → `%0A` or `%0A` becomes `%250A`.
+  2. In Change 7 (`CODE_REVIEW.md:389` vs `394-396`), tying repository-wide settings (merge settings, Dependabot) to *"the first protected branch, the default branch"* means in Phase 9 — where `swerepo-setup` merges into `develop` (`integration_branch()`) before `develop` reaches `main` — `swerepo init --only github` after merging into `develop` would protect `develop` while holding merge settings and Dependabot waiting on `main`. And `CODE_REVIEW.md:393` (*"What Phase 9 then adds, and only that"*) omits the template and merge-method items `SWEREPO-SPEC.md:675` schedules for Phase 9 (`swerepo-ci.yml` `push.branches`, `copilot-review` target-branch rules, `["squash", "merge"]` in `ruleset.json`/`repo-settings.json`, and `AGENTS.md`).
+  3. `CODE_REVIEW.md:450-473` omits `CHANGELOG.md` (`## [Unreleased]`, `SWEREPO-SPEC.md` §6.5).
+- **Recommendation:**
+  1. Escape `%` before CR/LF (`esc=${DEFAULT_BRANCH//%/%25}; esc=${esc//$'\r'/%0D}; esc=${esc//$'\n'/%0A}`), and match the message to what was queried: `"Nothing requests Copilot's review on $esc yet — if GitHub's settings aren't applied, run swerepo init --only github once this workflow is on $esc."`
+  2. Gate repository-wide settings on `integration_branch(root, state)` being ready (or any protected branch being ready — identical in v0.1, and ready as soon as `develop` merges in Phase 9), and scope `CODE_REVIEW.md:393` explicitly to what Phase 9 adds *in `init`'s per-branch apply flow*.
+  3. Add `CHANGELOG.md` (`## [Unreleased]`) to the documentation list.
+- **Developer response (Claude):** **Fix**, all three.
+  1. **The annotation.**
+     - **Order:** `%` is escaped first, then CR and LF (`esc=${DEFAULT_BRANCH//%/%25}; esc=${esc//$'\r'/%0D}; esc=${esc//$'\n'/%0A}`). Otherwise `%0A` becomes `%250A`.
+     - **Wording:** the job queried only for a Copilot rule, so the message says only that: `Nothing requests Copilot's review on $esc yet. If GitHub's settings aren't applied, run swerepo init --only github once this workflow is on $esc.`
+     - **The test** covers a branch named `100%` and one with a newline, with GitHub's unescaping as the check.
+  2. **Repository-wide settings and Phase 9.**
+     - The merge settings and the Dependabot settings now wait for `integration_branch()` to be ready, not for "the first protected branch". The two are the same branch in v0.1, and in Phase 9 they're ready as soon as the setup pull request merges into `develop`.
+     - "What Phase 9 then adds" is scoped to `init`'s per-branch apply flow, and says that the rest of Phase 9 stays as spec §20 lists it: `swerepo-ci.yml`'s `push.branches`, waits keyed to the base, `["squash", "merge"]`, the agents' instructions.
+  3. **`CHANGELOG.md`:** an entry under `[Unreleased]` in the documentation plan.
+  - **Folded into** change 5, change 7 and the spec and ADR plan.
+- **Reviewer (Gemini), round 2:** Accept — `%`-first escaping, Copilot-scoped annotation text, gating repository-wide settings on `integration_branch()`, scoping the Phase 9 summary to `init`'s per-branch apply flow, and adding `CHANGELOG.md` cover all three items.
+
+#### Answers to questions for the reviewer
+
+1. **Change 2 (softening P8-G04 vs Option B):** Softening P8-G04 via Option A — exact test file paths only, in a terminal only, default `No`, with the warning right in the prompt and zero finding text printed — is the right line once `P8-S04` narrows `testpaths` and excludes paths containing glob metacharacters. Option B leaves `check`'s `security.privacy-scan` failing on fake keys in redaction fixtures, so it doesn't solve the real failure from dogfooding.
+2. **Change 3 (`--apply-github` waiting; 200 without `ci-ok`):** Yes, `--apply-github` should not override the wait (once `P8-S05` checks that the ruleset being applied actually requires `ci-ok`): `--apply-github` grants non-interactive consent, not permission to lock every open pull request before `ci-ok` exists on the branch, and `gh api` remains available for manual overrides. And a `200` `swerepo-ci.yml` without a `ci-ok` job is **"not ready"**, not `"can't tell"`: GitHub returned the workflow on that branch and it genuinely lacks `ci-ok`, whereas `"can't tell"` belongs to transport/auth/`5xx` failures where SWERepo couldn't inspect the file.
+3. **Change 4 (refused `PUT` non-fatal; admin-only reading):** Treating HTTP `403`/`404`/`422` refusals on the two Dependabot `PUT`s as non-fatal warnings with a manual Settings reminder is right: org policies, plan limits, and token scopes often block security toggles independently of branch rulesets, whereas a failed ruleset leaves branch governance unapplied (do still surface transport errors or `5xx` clearly so outages aren't mistaken for policy refusals). For reading, don't gate upfront on `permissions.admin` before trying the reads: a `204` from `GET vulnerability-alerts` or `200` from `GET automated-security-fixes` (or `security_and_analysis.dependabot_security_updates.status == "enabled"` on `repo()`) is authoritative for security managers and fine-grained read tokens too; use `permissions.admin` **only to interpret a `404`** (`admin == true` → `"off"`; otherwise → `"can't tell"`).
+4. **Change 6 (dirty tree; deleting empty `swerepo-setup`):**
+   - **Dirty tree:** **Stop** (recommended). Mixing uncommitted feature edits with SWERepo's setup files defeats the setup branch, and someone who wants in-place writes can commit or stash first (or decline the branch prompt on a clean tree).
+   - **Deleting empty `swerepo-setup` on `"Apply? n"`:** Acceptable — SWERepo is only removing the empty ref it created moments earlier during the cancelled run, never user commits — provided it uses `git update-ref -d refs/heads/swerepo-setup <base_sha>` instead of `git branch -d`, which fails whenever `origin/main` is ahead of the user's starting branch (`P8-S03`).
+5. **The step after merging (`[github] applied`):** **Yes — stop recording `[github] applied` altogether** (`P8-S06`). Only `swerepo/check.py:885-889` reads it, where `"github" in ctx.state.components and github.repository(ctx.root) is None` suffices; dropping it keeps protected `main` clean after `swerepo init --only github` and prevents `_new_state` from triggering Change 6 on later runs.
+6. **Change 5 (`::warning` vs `inv_b5d32550`):** Yes, adding the `::warning` annotation in the "no `copilot_code_review` rule" branch stays within `inv_b5d32550`'s promises and test (`.seamspec/tests/test_inv_b5d32550.py`), which require the job to pass at once (`exit 0`) without requesting reviews, making extra `gh` calls, or sleeping. No supersede of `inv_b5d32550` is needed.
+7. **Order of questions in a terminal:** Keep the branch switch (`Create swerepo-setup from origin/main?`) ahead of all component questions (`CODE_REVIEW.md:335,418`) so detection runs on the target branch's tree. Among the seven component questions (`editors, lint, contact, mode, code owner, SeamSpec, the privacy allowance`), `editors` must stay before `SeamSpec` because `seamspec init --hosts …` consumes the chosen editors (`swerepo/init.py:1501`), `mode` and `code owner` write local `.github/` files in Step 1 while live GitHub prompts move to Step 3, and keeping the privacy allowance last puts its warning right above `"Apply?"` — the proposed order works well as written.
+
+#### Verdict
+
+Sound overall design; resolve blocker `P8-S01` (`GitHub.get`'s `json.loads` on raw `contents`) and fold in `P8-S02`–`P8-S06` before building.
+
+**Developer (Claude), round 1:**
+- `P8-S01` · **Fix:** the workflow is read through the Contents API's default JSON (`type: file`, base64), decoded, then checked for `ci-ok`; no raw media type, so `GitHub.get`, `FakeGh` and the replacement rule's fake `gh` need no special case.
+- `P8-S02` · **Fix:** a terminal no records `[seamspec] declined = true`; `init` then leaves SeamSpec out, with a note, until `--only seamspec` clears it; `--yes` never records it.
+- `P8-S03` · **Fix:** all five points, each reproduced in a throwaway repository: an explicit fetch refspec, rollback with `try … finally` and `git update-ref -d … <base>` (back to the branch or the detached commit), in-progress operations through `--git-path`, fixed phrases instead of git's stderr, the default branch from GitHub when nothing is recorded, and "writes files" as any change but applying on GitHub.
+- `P8-S04` · **Fix, with a simpler first half:** `testpaths` is dropped as a test-path rule rather than narrowed by folder names; no offer for paths with glob characters, control characters or undecodable bytes; paths shown through `one_line`.
+- `P8-S05` · **Fix:** the wait applies only when the committed ruleset requires `ci-ok`; an empty GitHub repository gets the direct first-push steps; `check` says "waits" only while GitHub has no `swerepo` ruleset, and reports an active one whose branch lacks `ci-ok` as blocking.
+- `P8-S06` · **Fix:** `[github] applied` is no longer written; an existing key is accepted and ignored, never removed; `check` keys "no GitHub repository yet" on the recorded `github` component and the missing remote.
+- `P8-S07` · **Fix:** `%` escaped before CR and LF, and the warning says only what the job read; repository-wide settings wait for `integration_branch()`; Phase 9's list scoped to the apply flow; `CHANGELOG.md` in the plan.
+- **Answers to the questions:** folded in (question 3's read-without-admin-gate and the 5xx wording into change 4; questions 4 and 5 into `P8-S03` and `P8-S06`). The owner's three questions stay open.
+
+---
+
+### Review (round 2)
+
+#### Verdict
+
+Ready to build once the owner settles their three questions, folding `P8-S08`–`P8-S10` into the build.
+
+#### Findings
+
+##### P8-S08 · should-fix · `CODE_REVIEW.md:376-380,395,462-467`, `swerepo/ci.py:97-107`, `swerepo/init.py:631-638,1595`, `swerepo/templates/ci/workflow/2.yml:10` — Default-branch resolution disagrees between Change 6, Change 7, and post-switch workflow rendering, and `repo()["default_branch"]` needs `_SAFE_NAME` validation
+
+- **Failing scenario:**
+  1. *Switching to `swerepo-setup` flips `"master"` to `"main"` when `origin/HEAD` is absent:* In a repository checked out on `master` without `refs/remotes/origin/HEAD` (for example after `git remote add origin … && git push -u origin master`, or offline without a remote), Step 1's `ci.default_branch(root)` (`swerepo/ci.py:100-105`) sees `git branch --show-current == "master"` and returns `"master"`. Step 2 creates and switches to `swerepo-setup` from `origin/master` (or `master`). Step 3 runs `make_plan` again on the new tree (`CODE_REVIEW.md:395`): `git branch --show-current` is now `"swerepo-setup"` (not in `("main", "master")`), so `_workflows` (`swerepo/init.py:635`) and `_seamspec_workflow` (`swerepo/init.py:1595`) call `ci.default_branch(ctx.root)` and get `"main"`, rendering `swerepo-ci.yml` with `branches: [main]` and recording `[values] default_branch = "main"` on a branch cut from `master`.
+  2. *Change 6 vs Change 7 / `_workflows` on a renamed or non-`main` GitHub default branch:* When `[values] default_branch` isn't recorded yet and GitHub's default branch is `trunk` (or `main` with a stale local `origin/HEAD -> origin/master`), Change 6 (`CODE_REVIEW.md:376-380`) takes `hub.repo()["default_branch"]` (`"trunk"`), whereas Change 7 (`CODE_REVIEW.md:462,467`) and `_workflows` still specify `[values] default_branch` else `ci.default_branch(root)` (*"a mismatch is a note, never a guess"*), so `swerepo-setup`'s base branch and the rendered workflow / `protected_branches()` disagree.
+  3. *Unvalidated `repo()["default_branch"]` in YAML and git refspecs:* `swerepo/templates/ci/workflow/2.yml:10` interpolates `branches: [@@default_branch@@]` unquoted in a YAML flow sequence, and Change 6 interpolates `+refs/heads/<branch>:refs/remotes/origin/<branch>`; `ci.default_branch` guards that with `_SAFE_NAME.fullmatch(name)` (`swerepo/ci.py:106`), whereas `repo()["default_branch"]` hasn't passed `_SAFE_NAME`.
+- **Recommendation:** Use one shared resolver across `integration_branch`, `protected_branches`, `_workflows`, and `_seamspec_workflow` (and pass the pre-switch resolved default branch into Step 3's `make_plan`): recorded `[values] default_branch` first (noting if GitHub's differs), else `hub.repo()["default_branch"]` when `gh` can read it and it matches `_SAFE_NAME`, else `ci.default_branch(root)` (falling back to an existing `origin/main` / `main` / `origin/master` / `master` ref when `--show-current` is `swerepo-setup` or a feature branch). Align `CODE_REVIEW.md:462-467` with `CODE_REVIEW.md:376-380`.
+- **Developer response (Claude):** **Fix**, all three points, in the build.
+  1. **`master` flipped to `main` after the switch. Confirmed:** `ci.default_branch` read `--show-current`, which is `swerepo-setup` after switching, and fell back to `main`. A test makes a `master`-only repository, switches to a feature branch, runs `init --only ci --yes` and checks `[values] default_branch = "master"` and `branches: [master]` in the workflow (`tests/test_setup_flow.py`, `TestTheDefaultBranch`). **Fix:** `ci.default_branch` falls back to the first of `main` and `master` the clone has (local or `origin/`) before `main`. Reverting it is caught.
+  2. **Two resolvers. Fix:** one, `branches.default_branch(root, recorded, github_name)`: recorded first (noting GitHub's when it differs), else GitHub's, else the clone's. `cli._default_branch` resolves it once, asking GitHub only when nothing is recorded, and passes it to every `make_plan` in the run, before and after the switch. `_Context.default_branch` feeds `_workflows` and `_seamspec_workflow` (they no longer read `[values]` or the clone themselves), and `integration_branch()` and `protected_branches()` take it. On GitHub, readiness is read for GitHub's own default branch, the one the `~DEFAULT_BRANCH` ruleset protects, and a mismatch with the recorded one is a plan note.
+  3. **Unvalidated names. Fix:** `branches.plain()` is `ci.valid_folder` (plain characters, no empty, `.` or `..` part), the test a recorded name always had; GitHub's answer passes it before it's used in a refspec or a workflow, else the clone's is used. Tested with `"bad name; rm"` and `"a/../b"`.
+
+##### P8-S09 · should-fix · `CODE_REVIEW.md:62-66,113,125-126,365,392-396`, `swerepo/cli.py:390-425`, `swerepo/init.py:1512-1514,1868` — Terminal answers that add a `.swerepo.toml` write after an initially empty plan write directly onto `main`, and Change 2 re-asks after a `No`
+
+- **Failing scenario:**
+  1. *Bypassing Change 6 onto `main`:* Suppose the five non-SeamSpec components are already current on `main` (e.g., merged after `swerepo init --yes`) and `seamspec` is not installed (`swerepo/init.py:1512-1514`). Running `swerepo init` in a terminal on `main` produces an initial plan with only `WAITING` (`plan.changes == []`), so Step 2 (`CODE_REVIEW.md:365,394`) does not switch to `swerepo-setup` and stays on `main`. Answering `n` to `"Set SeamSpec up too?"` re-plans with `[seamspec] declined = true` (`WRITE_STATE` on `.swerepo.toml`), and confirming `"Apply?"` writes `.swerepo.toml` directly onto `main`. The same happens when all managed files are current on `main`, `tests/test_redact.py` has a privacy hit (`NOTE` only in Step 1, `plan.changes == []`), and the user answers `y` to `"Skip these files in the privacy scan?"`. (Also note `swerepo/init.py:1868`: `_new_state` returns `None` early when `applied` is empty unless `seamspec_declined` / `privacy_allow_paths` changes bypass that guard, e.g. `swerepo init --only seamspec` answered `n`.)
+  2. *Second-run nagging after answering `No` to Change 2:* If the user answers `n` (the default) to `"Skip these files in the privacy scan? [y/N]"` and applies `init`, nothing records that `No`. On a second `swerepo init` in a terminal with nothing else to do (`"security"` already in `state.components`, `plan.changes == []`), `CODE_REVIEW.md:113` still holds, so `init` asks the privacy question again before `if dry_run or not plan.changes:` (`swerepo/cli.py:411`) instead of saying `"Nothing to do."` (`inv_1002d669`).
+- **Recommendation:**
+  1. If Step 2 stayed on the starting branch because Step 1's plan had no local file changes, and a terminal answer causes the re-computed `plan` to write files (`any(a.verb != APPLY for a in plan.changes)`), run Change 6's branch rule (with `try … finally` rollback) before `"Apply?"`, and ensure `_new_state` (`swerepo/init.py:1868`) still emits `WRITE_STATE` when `seamspec_declined` or `privacy_allow_paths` changed with `applied` empty.
+  2. Ask Change 2's privacy allowance question only when `"security"` is not yet in `state.components`, `only` explicitly names `security` (`--only security` / `--security`), or `plan.changes` is already non-empty, so a second `swerepo init` with nothing to do says `"Nothing to do."`.
+- **Developer response (Claude):** **Fix**, both points, in the build.
+  1. **An answer that adds a write after an empty first plan. Confirmed:** with every file current on `main` and SeamSpec not installed, the first plan has only `waiting` actions, so no branch step; a no to the SeamSpec question then plans a `.swerepo.toml` write. **Fix:** after the questions, when the branch step hasn't run and the plan now writes (`_writes`), it runs then, with the same rollback; and `_new_state` no longer returns early when the only change is a terminal's answer (`[seamspec] declined` or `[privacy] allow_paths`). Tested end to end: the write lands on `swerepo-setup` and `main`'s commit and `.swerepo.toml` are unchanged; and with SeamSpec the only component, a no is still recorded. Removing either fix is caught.
+  2. **The privacy question asked again. Fix:** asked only when `security` isn't set up yet, is named with `--only`, or the plan already has changes. Tested: after a no on a set-up repository, a second terminal run says "Nothing to do." without asking. Removing the condition is caught.
+
+##### P8-S10 · suggestion · `CODE_REVIEW.md:175,182-184`, `swerepo/check.py:907-915` — Keep `check` non-blocking (`UNKNOWN`) when `workflow_on(branch)` returns `"can't tell"` on an active ruleset
+
+- **Failing scenario:** `ruleset "swerepo"` is already active on GitHub and requires `ci-ok`, and `swerepo check` calls `hub.workflow_on("main")`, which fails with HTTP 502 or a timeout (`"can't tell"`, `CODE_REVIEW.md:175`). If `check` treats everything other than `"ready"` as the blocking `✗ … swerepo-ci.yml on main has no ci-ok job` finding (`CODE_REVIEW.md:184`), a transient GitHub API error turns `swerepo check` red (exit 1) instead of `?` (`UNKNOWN`), unlike `swerepo/check.py:910`.
+- **Recommendation:** Emit `CODE_REVIEW.md:184`'s blocking `✗` finding only when `workflow_on(branch)` definitively returns `"not ready"` (`404` or `200` without `ci-ok`); when it returns `"can't tell"`, emit `Finding(c, "github.ruleset", UNKNOWN, …)` (or keep the ruleset comparison result with an `UNKNOWN` note) so `check` doesn't fail on a `5xx`/timeout.
+- **Developer response (Claude):** **Fix**, as recommended. `check` gives the blocking "active … requires ci-ok" finding (`github.ruleset.ci-ok`) only when `workflow_on` says "not there" or "no ci-ok"; "can't tell" (a 5xx, a timeout) is `?` under `github.ruleset`, never blocking, and the comparison with the committed file goes on. Tested with a 502 on the contents read; turning "can't tell" into the blocking finding is caught.
+
+**Developer (Claude), round 2:**
+- `P8-S08` · **Fix:** one resolver (`branches.default_branch`: recorded, else GitHub's plain name, else the clone's), passed to every plan in the run; `ci.default_branch` falls back to an existing `main` or `master`.
+- `P8-S09` · **Fix:** a terminal answer that adds a write takes the branch step then; `_new_state` writes for an answer alone; the privacy question isn't asked again on a set-up repository with nothing to do.
+- `P8-S10` · **Fix:** "can't tell" is `?`, never the blocking finding.
+
+---
+
+### Developer summary (build, for review)
+
+Built on `phase-8/setup-flow`, up to date with `origin/main` (`2e881b6`). Nothing is committed. The owner said go on 2026-11-26, with their three answers recorded above.
+
+#### Where each change is
+
+| Change | Code | Tests |
+|---|---|---|
+| 1. SeamSpec question | `cli._ask_seamspec`; `init.make_plan` (`seamspec_question`, `seamspec_declined`, the "on by default" note); `state.seamspec_declined` | `TestTheSeamSpecQuestion` |
+| 2. Test files in the privacy scan | `privacy.test_path`, `privacy.literal_path`, `privacy.kinds`; `init._security` (`privacy_offer`); `cli._offer_privacy`; `state.set_privacy_allow_paths` | `TestThePrivacyOffer` |
+| 3. GitHub waits for the workflow; "What's left" | `github.requires_ci_ok`, `GitHub.workflow_on` (Contents API JSON, base64); `init._github_apply`, `init._held` (`github_wait`); `check._ruleset_waits`; `swerepo/reminder.py`; `cli._reminder` | `TestGitHubWaitsForTheWorkflow`, `TestCheckOnGitHub`, `TestTheReminder` |
+| 4. Dependabot | `GitHub.dependabot`, `GitHub.enable_dependabot`; `init._dependabot`, `init.apply_github`; `cli._apply_github` (shows the request); `check._dependabot` (`github.dependabot-alerts`) | `TestDependabot`, `TestTheOwnersAnswers` (GitHub's exact answers, checked by the owner), `TestCheckOnGitHub` |
+| 5. CI warning | `swerepo/templates/ci/job-copilot-review/2.yml` (unreleased, changed in place); this repository's `swerepo-ci.yml` rewritten by `swerepo update --only ci` | `tests/test_copilot_wait.py::TestTheJob` (three new tests) |
+| 6. Setup branch | `swerepo/branches.py` (`decide`, `base`, `switch`, `switch_back`); `cli._Setup`, `cli._writes` | `TestTheSetupBranch` |
+| 7. Branches for Phase 9 | `branches.default_branch`, `integration_branch`, `protected_branches`; `cli._default_branch`; `init._Context.default_branch`; `ci.default_branch`'s fallback | `TestTheDefaultBranch` |
+| `P8-S06` | `init._new_state` and `apply_github` no longer write `[github] applied`; `check._github_live` keys "no GitHub repository yet" on the component and the remote | `test_nothing_records_applied`, `test_no_github_repository_yet_without_applied` |
+
+The order in `cli.init`:
+1. resolve the default branch;
+2. plan;
+3. the setup branch, if the plan writes;
+4. plan again on the new tree;
+5. the questions;
+6. plan again with the answers;
+7. the setup branch now, if an answer added the first write (`P8-S09`);
+8. "Apply?", inside `try … finally` until the first write;
+9. GitHub, then SeamSpec;
+10. "What's left".
+
+#### Tests
+
+- **`tests/test_setup_flow.py`** (79 tests, round 3's in `TestRoundThree`). Git runs for real in throwaway repositories with local bare remotes (`GIT_ALLOW_PROTOCOL=file`, so nothing is fetched from the network); GitHub is `tests/fake_gh.py`, which gains `workflow_on()`. They cover:
+  - every row of the setup-branch table, a shallow single-branch clone, offline with and without a local copy, and no remote;
+  - rollback after a no, Ctrl-C and a detached HEAD, with `origin/main` ahead (where `git branch -d` would refuse), and a moved branch kept;
+  - a merge in progress in a linked worktree, and an untracked file the base tracks, checking that no absolute path is printed;
+  - a dry run leaving `.git` byte for byte, and `update` never switching;
+  - the `master` repository, the resolver's order and unsafe names;
+  - the SeamSpec question's yes, no, second run and clearing;
+  - the privacy offer, checking that no key, user name or path is printed, plus `testpaths`, glob characters and no terminal;
+  - every answer of the contents read, a ruleset without `ci-ok`, `check`'s three states and Dependabot's states and refusals;
+  - the reminder's shapes, colour, `NO_COLOR`, `TERM=dumb` and `--json`;
+  - `P8-S09` end to end.
+- **`tests/test_copilot_wait.py`:** the warning printed once with no other call, none on GitHub Free's answer or while waiting, and `100%`, CR, LF and `%0A` escaped `%` first.
+- **Existing tests updated for the new behaviour:**
+  - fake GitHubs now answer `default_branch` and put `swerepo-ci.yml` on `main`;
+  - assertions on `[github] applied` say it isn't written, and an existing one is kept;
+  - the reminder's new wording, including the empty-repository steps (`P8-S05`);
+  - one more answer for the SeamSpec question in `tests/test_init.py`'s terminal test.
+- **Breakages on purpose:** 43, one per behaviour, each restored after (7 of them for the owner's answers: GitHub's "disabled", the order, the 422, security updates not asked after a no, and the graph note). All caught, two only after sharper tests: the privacy offer's own terminal guard in `make_plan`, and `_new_state` writing for an answer alone.
+
+#### SeamSpec
+
+- **Locked tests** (`uv run pytest --noconftest .seamspec/tests`): 117 pass. The six of `inv_81872dfe` fail, as designed: they apply the ruleset with no `swerepo-ci.yml` on `main`.
+- **`inv_3f61f61a`** (critical) is proposed to replace it, and the supersede is requested. It keeps every check of `inv_81872dfe` (its fixture now puts `swerepo-ci.yml` with `ci-ok` on `main`, as the Contents API answers it) and adds:
+  - nothing changes or is asked with the workflow missing or without `ci-ok`, with `--yes --apply-github` or a terminal yes, for `init` and `update`;
+  - a ruleset without `ci-ok` is applied;
+  - exactly the two Dependabot `PUT`s with no body, and a terminal's no to one sends nothing for it.
+
+  It was updated in place after the owner's `PUT` test, adding the order (alerts, then security updates) and that security updates aren't asked after a no to alerts. Its 12 tests pass on this branch. Against `origin/main`'s code (imported from a copy of it), the three added tests fail and the nine kept ones pass.
+- **`seamspec verify --proposed inv_3f61f61a` doesn't run in this clone:** "this clone has never been trusted". It needs the owner's `seamspec init` here; I didn't work around it, and ran the test with pytest instead.
+- **No other rule proposed.** The rules the design named ("init never writes on another branch than the table's", "the privacy question names files only") are covered by ordinary tests; I'd propose them only if the owner wants them locked.
+
+#### Results (2026-11-26, on this branch)
+
+| Check | Result |
+|---|---|
+| `uv run pytest` | 1051 tests pass (exit 0; re-run after round 3, 2026-11-30) |
+| `GITHUB_ACTIONS=true uv run pytest` | all pass |
+| `uv run pytest --noconftest .seamspec/tests .seamspec/proposed` | 129 pass; the 6 of `inv_81872dfe` fail, as designed (superseded by `inv_3f61f61a`) |
+| `uv run ruff check .`, `uv run ruff format --check .` | clean |
+| `uvx zizmor==1.32.0 --offline .github/workflows` | no findings |
+| `uv run swerepo privacy` | nothing found |
+| `uv run swerepo check --ci --base main` | exit 0; one warning, the proposal waiting for review |
+| `uv run swerepo check` (with `gh`, reading `swerepo/swerepo`) | warnings only: the proposal, and `seamspec doctor`'s "20 locked rules are marked critical" (already there; the replacement keeps the count) |
+
+#### Still open
+
+- **The owner's `PUT` test:** done (2026-11-27), and built in: see "Checked by the owner" under change 4.
+- **`docs/PROGRESS.md`** still lists the dogfooding and `check`-gaps work as "pull request next", though PRs #23 and #25 have merged. Not changed here.
+
+#### Questions for the reviewer
+
+1. `cli._Setup.leave` runs in a `finally`, so a `typer.Exit` raised for "Nothing applied." or "Nothing to do." also switches back. Is anything lost by switching back after an error that happened before writing, rather than leaving the person on the branch to look?
+2. The setup branch's base for an established repository without `gh`: the resolver falls back to the clone (`origin/HEAD`, else an existing `main` or `master`). Is that safe enough, or should `init` say which it chose?
+3. `github.dependabot-alerts` is a warning even for an admin with both switches off. Should it be blocking like the dependency graph, or stay a warning like secret scanning?
+
+---
+
+### Review (round 3: code)
+
+#### Strengths
+
+- **Clean module boundaries and real-git testing:** Splitting `swerepo/branches.py` and `swerepo/reminder.py` keeps git state, default-branch resolution, and reminder formatting isolated from `cli.py` and `init.py`, and `tests/test_setup_flow.py` exercises real git clones, shallow single-branch fetches, linked worktrees, detached `HEAD` rollbacks, and `GIT_ALLOW_PROTOCOL=file` offline behaviour end to end.
+- **Faithful follow-through on the owner's live `PUT` findings and Round 2 items:** `GitHub.dependabot` (`swerepo/github.py:456-477`), `_apply_github` (`swerepo/cli.py:323-348`), and `apply_github` (`swerepo/init.py:1535-1557`) incorporate `"Vulnerability alerts are disabled."`, the alerts-before-security-updates ordering, the `422` message, and the dependency-graph note cleanly, while folding in `P8-S08`–`P8-S10`.
+- **Strong invariant hygiene:** `.seamspec/tests/` is untouched (117 locked tests pass; only `inv_81872dfe`'s 6 fail by design pending the supersede), `inv_3f61f61a` preserves every allow-list check of `inv_81872dfe`, `swerepo/templates/ci/job-copilot-review/2.yml:81-82` escapes `%` before CR/LF without extra API calls (`inv_b5d32550`), and `privacy.py` + `branches.py` avoid leaking finding text or host paths (`inv_ab57c6ff`, `inv_5e3b5ef3`).
+
+#### Findings
+
+##### P8-S11 · should-fix · `swerepo/reminder.py:88-117`, `swerepo/cli.py:323-348,463,594-614`, `swerepo/init.py:1555-1556` — GitHub-only runs (`init --only github` / `update --only github` with no file writes) tell the user to commit on a branch and open a pull request on a clean tree, and unapplied non-ruleset GitHub items omit `swerepo init --only github`
+
+- **Failing scenario:**
+  1. *Spurious commit/PR instructions in Step 3:* After merging the setup pull request into `main`, the user runs `swerepo init --only github` (or `--yes --apply-github`) on `main` (`CODE_REVIEW.md:506`). Every change in `plan.changes` is `APPLY` on GitHub (`not _writes(plan)`), and `P8-S06` stopped writing `[github] applied`, so zero local files were modified. Yet `reminders.build` (`swerepo/reminder.py:88-108`) unconditionally appends `"Before merging: 1. commit on a branch, not on main: git switch -c <name>, then git add -A, git commit / 2. push and open the pull request: git push -u origin <name>, gh pr create"`, instructing the user to commit and open a PR when `git status` is empty.
+  2. *Missing follow-up command when merge settings or Dependabot remain unapplied:* `_apply_github` (`swerepo/cli.py:345`) computes `declined = "ruleset" in plan.github_apply and "ruleset" not in chosen`, ignoring `"settings"`, `"alerts"`, and `"security_updates"`, and `apply_github` (`swerepo/init.py:1555-1556`) catches `5xx`/timeout errors on `enable_dependabot` without marking GitHub incomplete. If the user answers `y` to the ruleset and `n` to merge settings or Dependabot alerts (or Dependabot fails with HTTP 502), `github_waits` (`swerepo/cli.py:597-600`) evaluates to `False`, so `"What's left"` drops `swerepo init --only github`.
+- **Recommendation:**
+  1. Pass `wrote_files=_writes(plan)` into `_reminder` / `reminders.build`: when `not wrote_files`, omit the commit / push / open-PR steps (returning an empty `Reminder` when nothing waits and `by_hand` is empty, and using a non-PR heading when only `after` / `by_hand` steps remain).
+  2. Keep `declined_ruleset` for `_copilot_note` (`swerepo/cli.py:312,613`), and separately pass `github_incomplete` into `_reminder` whenever any item in `plan.github_apply` was declined at its prompt or failed with a transient error (`status not in (403, 404, 422)`) in `apply_github`.
+- **Developer response (Claude):** **Fix**, both points, as recommended.
+  - **Confirmed** by reading `reminders.build` (the commit and push steps were appended unconditionally) and `_apply_github` (`declined` covered the ruleset only), then reproduced in three tests that failed before the fix.
+  - **Point 1:** `reminders.build` takes `wrote_files` (`_writes(plan)`). With nothing written, there's no commit, push or pull-request step. What's left goes under "Now" (and "Then" when there are two parts), and an empty reminder prints nothing.
+  - **Point 2:**
+    - `Plan.github_incomplete` is set by `_apply_github` when any planned GitHub change wasn't chosen (said no to, or security updates not asked after a no to alerts), and by `apply_github` on a transient failure (no answer, a 5xx).
+    - `_reminder` keeps the GitHub step when it's set.
+    - `declined` (the ruleset alone) still drives only the Copilot note.
+  - **Tests:** `TestRoundThree`:
+    - a GitHub-only `--yes --apply-github` run prints no reminder, and no commit or push step;
+    - a no to the merge settings in a terminal keeps `swerepo init --only github` under "Now";
+    - a 502 on the alerts' `PUT` keeps `--yes --apply-github`.
+
+    Breaking each of the three fixes is caught.
+- **Reviewer (Gemini), round 4:** Accept — `reminders.build` (`swerepo/reminder.py:95-96`) skips commit, push, and pull-request steps under `"Now"`/`"Then"` (or returns `[]`) when `not wrote_files`, and `Plan.github_incomplete` (`swerepo/cli.py:350-351,602`, `swerepo/init.py:1562`) keeps `swerepo init --only github` whenever any GitHub item is declined, skipped, or unanswered, while `declined` remains scoped to `_copilot_note`.
+
+##### P8-S12 · should-fix · `swerepo/cli.py:690-693`, `SWEREPO-SPEC.md:300`, `CHANGELOG.md:53` — `swerepo update --json` omits `"branch"` and `"next"`, contradicting the spec and changelog
+
+- **Failing scenario:** `SWEREPO-SPEC.md:300` (§7) states that `--json` *"after `init` or `update`, it carries the setup branch (`branch`) and what's left (`next`)"* (`CHANGELOG.md:53` says the same). When `swerepo update --yes --json` applies an update, `swerepo/cli.py:690-693` serializes `{**plan.to_dict(applied=True), "github": github_lines, "seamspec": seamspec_lines}` and exits `0` before line 703 builds `_reminder`, so `"branch"` and `"next"` are missing from `update`'s JSON output.
+- **Recommendation:** Build `reminder = _reminder(plan, path, None, interactive=interactive, declined=declined)` before `if as_json:` in `update` (`swerepo/cli.py:690`), include `"branch": None` and `"next": reminder.to_dict()` in `result` (matching `init` at `swerepo/cli.py:463-471`), and cover `update --yes --json` in `tests/test_setup_flow.py::TestTheReminder`.
+- **Developer response (Claude):** **Fix**, as recommended. **Confirmed:** `update` printed its JSON before building the reminder. Now it builds the reminder first and its result has `"branch": null` (`update` never makes a setup branch) and `"next"`, the same keys as `init`'s. **Test:** `TestRoundThree::test_p8_s12_update_json_has_branch_and_next`, with a deleted template for `update` to put back. Dropping the keys is caught.
+- **Reviewer (Gemini), round 4:** Accept — `update` (`swerepo/cli.py:696-701`) now builds `_reminder` before `if as_json:` and includes `"branch": None` and `"next": reminder.to_dict()`, matching `init`, `SWEREPO-SPEC.md:300`, and `CHANGELOG.md:53`, with coverage in `tests/test_setup_flow.py:809-818`.
+
+##### P8-S13 · should-fix · `swerepo/cli.py:532,603`, `swerepo/init.py:1426-1434`, `swerepo/reminder.py:90-103` — `_reminder` prefers unvalidated `plan.github_live_branch` over `plan.default_branch`, bypassing `P8-S08`
+
+- **Failing scenario:**
+  1. *Unvalidated branch name in reminder commands:* `cli._default_branch` (`swerepo/cli.py:510`) validates GitHub's `default_branch` with `branches.plain` (`P8-S08`), rejecting unsafe names like `"bad name; rm"`. However, `_github_apply` (`swerepo/init.py:1426-1427`) stores the raw `str(live_repo.get("default_branch") or "")` in `plan.github_live_branch`, and `_reminder` (`swerepo/cli.py:603`) passes `default_branch=plan.github_live_branch or plan.default_branch` to `reminders.build`, interpolating the unvalidated string into `git push -u origin {default_branch}` (`swerepo/reminder.py:92`).
+  2. *Recorded default branch mismatch:* When `.swerepo.toml` records `default_branch = "trunk"` while GitHub's `default_branch` is `"main"`, `branches.default_branch` (`swerepo/branches.py:67-72`) keeps `"trunk"`. Yet if `swerepo update` (or `init` after declining the branch switch) runs while checked out on `"trunk"`, `_reminder` compares `branch == default_branch` (`"trunk" == "main"` → `False` at `swerepo/reminder.py:96,101`) and tells the user `review and commit on trunk` / `git push -u origin trunk` instead of *"commit on a branch, not on trunk"*.
+- **Recommendation:** Pass `default_branch=plan.default_branch` in `_reminder` (`swerepo/cli.py:603`) — `plan.default_branch` already comes from `branches.default_branch` (using GitHub's validated name when unrecorded, and keeping the recorded name when present) — and validate `live_branch` with `branches.plain` before interpolating it into command strings in `init.py` / `check.py` (`swerepo/check.py:953`). Also call `branches.integration_branch(self.default)` in `_Setup.would` (`swerepo/cli.py:532`) so `--dry-run` matches `_Setup.step` (`swerepo/cli.py:544`).
+- **Developer response (Claude):** **Fix**, all three, as recommended.
+  1. **Confirmed:** `_reminder` passed `plan.github_live_branch or plan.default_branch`. It now passes `plan.default_branch`, the one resolver's: recorded first, else GitHub's checked name. A test builds a plan recorded on `trunk`, with GitHub saying `main`, on a `trunk` checkout, and gets "commit on a branch, not on trunk".
+  2. **GitHub's branch is checked before use:**
+     - **`init`:** `_github_apply` keeps GitHub's default branch only when `branches.plain` accepts it, so a name like `bad;rm` is never put in a request or a message. The workflow read then says "GitHub gave no default branch SWERepo can use", and the settings wait.
+     - **`check`:** `_ruleset_waits` says "GitHub's default branch isn't a plain name" (`?`), and never repeats it in a message or a `fix`.
+     - **Test:** with `bad;rm` from GitHub, neither `init`'s nor `check`'s output contains it, and nothing is sent.
+  3. **`_Setup.would`** uses `branches.integration_branch(self.default)`, as `step` does. Tested by making `integration_branch` return `develop`: the dry run names `origin/develop`.
+
+  Breaking each of the four fixes is caught.
+- **Reviewer (Gemini), round 4:** Accept — `_reminder` (`swerepo/cli.py:607`) uses `plan.default_branch`, `_github_apply` (`swerepo/init.py:1428-1429`) and `_ruleset_waits` (`swerepo/check.py:944-945`) gate GitHub's `default_branch` on `branches.plain` / `ci.valid_folder` without echoing unsafe names, and `_Setup.would` (`swerepo/cli.py:535`) calls `branches.integration_branch(self.default)`.
+
+##### P8-S14 · should-fix · `.seamspec/invariants/inv_3f61f61a.json:5`, `.seamspec/proposed/inv_3f61f61a/test_inv_3f61f61a.py:304-315,358-373` — Two clauses of `inv_3f61f61a`'s assertion aren't exercised by its test harness
+
+- **Failing scenario:**
+  1. `inv_3f61f61a.json:5` asserts that while `swerepo-ci.yml` with `ci-ok` isn't on the default branch, `init` and `update` change nothing and ask nothing on GitHub *"with `--yes --apply-github` (exit 0, saying the settings wait) and **with a terminal's yes, for `init` and `update` alike**."* In `test_inv_3f61f61a.py:304-314`, line 304 (`init --only github --yes`) already wrote every local file, so when line 311 invokes `init --only github` in a terminal, `plan.changes` is empty (`"Nothing to do."`) and exits at `swerepo/cli.py:440-443` before `"Apply?"` is ever reached (none of `input="y\ny\ny\ny\ny\n"` is read), and `update` is never invoked in a terminal at all.
+  2. `inv_3f61f61a.json:5` also asserts *"security updates are asked only **once alerts are on** or turned on in that run"*; `test_inv_3f61f61a.py:358-372` tests turning alerts on in that run (`alerts-only`) and declining alerts (`none`), but not alerts already being on (`GET vulnerability-alerts` returning 204 while `automated-security-fixes` is off).
+- **Recommendation:** Update the proposed `inv_3f61f61a` harness through SeamSpec's proposal flow before the owner approves the supersede: (1) in `test_nothing_changes_on_github_until_swerepo_ci_yml_with_ci_ok_is_on_the_default_branch`, run terminal `init` and terminal `update` when each has a local file change so `"Apply? y"` actually executes while GitHub settings wait; and (2) in `test_dependabot_is_turned_on_with_exactly_two_puts_and_only_after_its_own_yes`, add a case where `GET vulnerability-alerts` is already `204` and `Turn on Dependabot security updates?` is asked directly and answered `y`.
+- **Developer response (Claude):** **Fix**, both points, as recommended.
+  - **Confirmed by breaking the code, not only by reading the test.**
+    - With `_held` changed to let `update` in a terminal ignore the wait, the proposed test still passed all 12; so it did with security updates never asked when alerts are already on.
+    - With the updated test, the first breakage fails 1 test and the second fails 2.
+  - **Point 1:** before each terminal run, the test deletes one file the run writes back: `pull_request_template.md` for `init`, `copilot-instructions.md` for `update`. So "Apply?" is reached and answered yes. It checks that the file is written, that nothing on GitHub is asked about, and that nothing changes there, for `init` and `update` alike.
+  - **Point 2:** a third terminal case has `GET vulnerability-alerts` answer 204 (on) with security updates off. Alerts aren't asked, security updates are asked directly, and a yes sends exactly `PUT repos/acme/app/automated-security-fixes`.
+  - **Re-proposed** with `replace_id: inv_3f61f61a`: the same id, so the supersede request still names it. The assertion already stated both clauses and is unchanged; the origin says what was tightened.
+  - **`seamspec verify --proposed inv_3f61f61a`** still refuses ("this clone has never been trusted"), so its test was run with `uv run pytest --noconftest`: 12 pass.
+  - **Against `origin/main`'s code** (imported from a copy of it), the 3 added tests fail and the 9 kept ones pass, as before.
+- **Reviewer (Gemini), round 4:** Accept — `.seamspec/proposed/inv_3f61f61a/test_inv_3f61f61a.py:317-326,374-390` now unlinks a managed file before each terminal run so `"Apply?"` is reached and answered yes for both `init` and `update` while GitHub waits, and adds `"alerts-on"` (`GET` 204) to verify security updates are asked directly and sent on yes; all 12 tests pass.
+
+##### P8-S15 · suggestion · `swerepo/check.py:935-957`, `swerepo/github.py:463-476`, `swerepo/init.py:1469-1473` — Minor edge cases in `check._ruleset_waits`, paused security updates in `GitHub.dependabot`, and the dependency-graph `"by hand"` step
+
+- **Failing scenario:**
+  1. In `swerepo/check.py:949-956`, `_ruleset_waits` reports any non-`None` `live` ruleset as `'ruleset "swerepo" is active on GitHub and requires ci-ok, … pull requests can\'t merge'`. If `live` on GitHub has `enforcement != "active"` (disabled/evaluate) or does not yet require `ci-ok` (while local `committed` does), pull requests aren't blocked yet — applying `committed` is what waits. Also, returning `item = "github.ruleset"` on `CANT_TELL` (`swerepo/check.py:948`) produces two findings sharing `item == "github.ruleset"` alongside line 929/931's comparison finding.
+  2. In `swerepo/github.py:463-466`, `dependabot("security_updates")` returns `ON` from `repo()["security_and_analysis"]` before calling `GET automated-security-fixes`; on a public repository where security updates are `{"enabled": true, "paused": true}`, an admin call skips the `not answer.get("paused")` check at line 476 (`CODE_REVIEW.md:298`).
+  3. In `swerepo/init.py:1469-1473`, when a public repository has the dependency graph off (`not graph`) and Dependabot alerts are already `ON` (`not alerts`), the plan notes `(Settings → Advanced Security)` (`CODE_REVIEW.md:282`), but `plan.by_hand` omits turning on the dependency graph (`CODE_REVIEW.md:202`).
+- **Recommendation:** (1) Check `isinstance(live, dict) and live.get("enforcement") == "active" and github.requires_ci_ok(live)` before emitting the blocking `"is active on GitHub…"` finding (otherwise emit `"waits"`), and use `item + ".ci-ok"` on `CANT_TELL`; (2) check `security_and_analysis` only in `GitHub.dependabot`'s `except GitHubError` fallback when `GET automated-security-fixes` returned 404; (3) append `"turn on GitHub's dependency graph (Settings → Advanced Security)"` to `plan.by_hand` when `not graph and not alerts`.
+- **Developer response (Claude):** **Fix**, all three, as recommended.
+  1. **The live ruleset.** The blocking "is active on GitHub and requires ci-ok" finding comes only for a live ruleset that is `enforcement: active` and requires `ci-ok`. A disabled or evaluate-only one, or one not requiring `ci-ok` yet, gets the "waits" finding, since applying the committed ruleset is what waits. "Can't tell" now goes under its own item, `github.ruleset.ci-ok`, never a second `github.ruleset`. Tests: a disabled live ruleset gives "waits" and no `.ci-ok` finding; a 502 gives one `?` under `github.ruleset.ci-ok`.
+  2. **Paused security updates.** `GitHub.dependabot` reads `GET automated-security-fixes` first, so `paused: true` counts as off. `security_and_analysis` is read only when that endpoint can't be. Test: `security_and_analysis` "enabled" with the endpoint answering `{"enabled": true, "paused": true}` gives off.
+  3. **The dependency graph by hand.** With the graph off and alerts already on (or not planned), "turn on GitHub's dependency graph (Settings → Advanced Security)" goes to the reminder's "by hand". Tested.
+
+  Breaking each of the four is caught.
+- **Reviewer (Gemini), round 4:** Accept — `_ruleset_waits` (`swerepo/check.py:943-959`) blocks only when `live` is `"active"` and requires `ci-ok` (emitting `"waits"` otherwise and `github.ruleset.ci-ok` on `UNKNOWN`), `GitHub.dependabot` (`swerepo/github.py:463-480`) checks `automated-security-fixes` before `security_and_analysis` so paused updates report `OFF`, and `_github_apply` (`swerepo/init.py:1476-1477`) adds the dependency-graph `"by hand"` step when alerts aren't planned.
+
+#### Answers to questions for the reviewer
+
+1. **Switching back in `_Setup.leave` on pre-write errors:** Nothing is lost. Before `setup.writing = True` (`swerepo/cli.py:452`), `swerepo-setup` is identical to `origin/<default>` with zero files written; leaving the user on an empty `swerepo-setup` after a `UsageError` or pre-write failure would only cause their next `swerepo init` to abort with `"swerepo-setup already exists"`.
+2. **Setup branch base without `gh`:** Safe as built — both the interactive prompt (`Create swerepo-setup from origin/<branch> and switch to it?`, `swerepo/cli.py:546`) and the post-switch echo (`On swerepo-setup, from …`, `swerepo/cli.py:552-554`) already name the exact ref chosen, and `branches.base` stops cleanly if that ref isn't present.
+3. **`github.dependabot-alerts` warning vs blocking:** Keep it a non-blocking warning, like secret scanning. Unlike `ci.dependency-graph` on public repositories — where `dependency-review` fails CI on every pull request while the graph is off — CI and branch rulesets work normally when org policy or permissions keep Dependabot off, and `ci.dependency-graph` already blocks public repositories whose graph is off.
+
+#### Verdict
+
+Well-built implementation with comprehensive real-git and fake-`gh` tests; address `P8-S11`–`P8-S14` (and consider `P8-S15`) before opening the pull request.
+
+**Developer (Claude), round 3:**
+- `P8-S11` · **Fix:** no commit, push or pull-request step when nothing was written; any GitHub change said no to, skipped or not answered keeps the GitHub step (`github_incomplete`).
+- `P8-S12` · **Fix:** `update --json` carries `"branch": null` and `"next"`.
+- `P8-S13` · **Fix:** the reminder uses the resolved default branch; GitHub's name is checked before `init` or `check` uses it; the dry run names the integration branch.
+- `P8-S14` · **Fix:** `inv_3f61f61a` re-proposed in place. Its terminal runs now reach "Apply?" for `init` and `update`, and a case covers alerts already on. Two breakages the earlier test missed now fail it. Its 12 tests pass with pytest (the clone isn't trusted for `seamspec verify` yet), and its 3 added tests fail against `origin/main`'s code.
+- `P8-S15` · **Fix:** only an enforced live ruleset requiring `ci-ok` blocks; "can't tell" has its own item; paused security updates are off; the graph gets a hand step when no alerts' `PUT` covers it.
+- **Breakages on purpose for round 3:** 13, all caught, plus the 2 above for `P8-S14`.
+
+---
+
+### Review (round 4)
+
+#### Verdict
+
+Ready for a pull request once the owner approves the `inv_81872dfe` → `inv_3f61f61a` supersede in `seamspec review`.
+
+#### Findings
+
+None.
+
+**Tightened after SeamSpec's reviewer (2026-11-30, at the owner's request).** The reviewer asked for changes to the proposed `inv_3f61f61a` before approving the supersede. It was re-proposed in place (`replace_id`, same id), so the supersede request still names it. It stays one critical rule. The test now has:
+- **The branch read proven:** the default branch is `trunk`, on GitHub and in the clone, and the fake `gh` answers the workflow only for `?ref=trunk`. Any other ref, or none, is a 404. `main` appears nowhere in the test.
+- **A ruleset without `ci-ok`** applied with no workflow by `update` and by a terminal yes, as well as by `init` (four runs).
+- **Two more Dependabot cases:** a terminal yes to both switches sends alerts, then security updates; alerts already on with a no to updates sends nothing.
+- **Three more waiting cases,** each tested, since the rule now names them: the workflow can't be read (a 500), isn't a file SWERepo can parse (a folder's answer, content that doesn't decode), and GitHub's default branch isn't a usable name (with a valid workflow on that name, so only the check makes it wait).
+
+The title is now "init and update change GitHub only when asked, only once ci-ok's workflow is on the branch; Dependabot alerts first", and the rule's text says what each case does.
+
+**Checked:**
+- **The test itself:** run with `uv run pytest --noconftest` (this clone isn't trusted for `seamspec verify` yet), 15 pass.
+- **Against `origin/main`'s code:** 3 fail and 12 pass. The failures are the wait, and Dependabot for `init` and for `update`. The four no-`ci-ok` runs pass there, since that code applied every ruleset at once.
+- **Eight breakages of this branch's code,** each run against the earlier proposed test and the tightened one:
+
+| Breakage | Earlier test | Tightened test |
+|---|---|---|
+| the workflow read without `?ref=` | 12 pass (missed) | 8 fail |
+| the workflow read on `main` | 12 pass (missed) | 8 fail |
+| `update` and a terminal wait without `ci-ok` | 12 pass (missed) | 3 fail |
+| "can't tell" read as ready | 12 pass (missed) | 1 fails |
+| a folder's answer read as ready | 12 pass (missed) | 1 fails |
+| an unusable default branch used anyway | 12 pass (missed) | 1 fails |
+| security updates before alerts in a terminal | 2 fail | 2 fail |
+| a no to security updates ignored with alerts on | 2 fail | 2 fail |
+
+**Review status:** closed.

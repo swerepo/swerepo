@@ -15,12 +15,14 @@ from typing import Annotated, Any
 
 import typer
 
-from swerepo import __version__, github, standard
+from swerepo import __version__, branches, ci, github, standard
+from swerepo import reminder as reminders
 from swerepo import seamspec_component as ssc
 from swerepo.adr import AdrError, new_adr, write_index
 from swerepo.blocks import inside
 from swerepo.check import UsageError, in_github_actions, job_blocks, one_line, run_check
 from swerepo.init import (
+    APPLY,
     CANT_MERGE,
     CHANGED,
     CONFLICT,
@@ -28,7 +30,10 @@ from swerepo.init import (
     HOSTS,
     MERGE,
     MODE_MEANING,
+    NOTE,
     REWRITE,
+    WAITING,
+    Action,
     InitError,
     apply,
     apply_github,
@@ -41,6 +46,7 @@ from swerepo.init import (
     write_earned_spec,
 )
 from swerepo.progress import report
+from swerepo.reminder import colour_ok
 from swerepo.state import COMPONENTS, State, StateError
 
 app = typer.Typer(
@@ -279,10 +285,6 @@ def _seamspec_after(plan, path: Path, interactive: bool) -> list[str]:
     return lines
 
 
-HELD_NEXT = ("Then apply the ruleset and merge settings on GitHub: swerepo init --only github in a terminal (each is "
-             "shown first), or swerepo init --only github --yes --apply-github")  # fmt: skip
-
-
 COPILOT_NOTE = (
     "Until a ruleset requests Copilot's review on the default branch, CI's copilot-review passes without "
     "waiting. To have Copilot review a pull request anyway: gh pr edit <number> --add-reviewer @copilot"
@@ -307,7 +309,7 @@ def _copilot_note(plan, path: Path, declined: bool) -> list[str]:
         return []
     waiting = any(a.verb == "waiting" and a.component == "github" for a in plan.actions)
     logged_out = waiting and plan.github_remote is not None and plan.github_slug is None
-    left = (plan.github_held or declined) and plan.copilot_unrequested
+    left = (plan.github_held or declined or bool(plan.github_wait)) and plan.copilot_unrequested
     if not (left or logged_out):
         return []
     try:
@@ -320,16 +322,33 @@ def _copilot_note(plan, path: Path, declined: bool) -> list[str]:
 
 def _apply_github(plan, path: Path, yes: bool) -> tuple[list[str], bool]:
     """Show each GitHub change as JSON and apply what the person says yes to (all of them with --yes). Also returns
-    whether the person said no to the ruleset."""
-    labels = {"ruleset": 'Apply ruleset "swerepo" on the default branch?', "settings": "Apply merge settings?"}
+    whether the person said no to the ruleset (for the Copilot note). Anything not applied, said no to or skipped,
+    is marked on the plan (`github_incomplete`), so the reminder keeps the GitHub step (review P8-S11)."""
+    labels = {
+        "ruleset": 'Apply ruleset "swerepo" on the default branch?',
+        "settings": "Apply merge settings?",
+        "alerts": "Turn on Dependabot alerts?",
+        "security_updates": "Turn on Dependabot security updates?",
+    }
+    shown = {"alerts": "Dependabot alerts, and the dependency graph with them",
+             "security_updates": "Dependabot opens pull requests that fix vulnerable dependencies"}  # fmt: skip
     chosen = []
     for name, data in plan.github_apply.items():
+        if name == "security_updates" and "alerts" in plan.github_apply and "alerts" not in chosen:
+            # GitHub refuses security updates while alerts are off (422; the owner's check, 2026-11-27): not asked
+            typer.echo("Dependabot security updates need Dependabot alerts on first: not asked")
+            continue
         if not yes:
-            typer.echo(json.dumps(data, indent=2))
+            if name in github.DEPENDABOT:  # change 4: no body, so the request itself is what's shown
+                typer.echo(f"PUT repos/{plan.github_slug}/{github.DEPENDABOT[name]}   ({shown[name]})")
+            else:
+                typer.echo(json.dumps(data, indent=2))
             if not typer.confirm(labels[name], default=False):
                 continue
         chosen.append(name)
     declined = "ruleset" in plan.github_apply and "ruleset" not in chosen
+    if set(plan.github_apply) - set(chosen):
+        plan.github_incomplete = True
     if not chosen:
         return ["GitHub: nothing applied (run `swerepo init --only github` again to apply)"], declined
     return [f"GitHub: {line}" for line in apply_github(plan, path, chosen)], declined
@@ -370,10 +389,12 @@ def init(
     """Set the repository up to the standard: print the plan, then apply it. Never replaces your files.
     The components are `docs`, `agents`, `ci`, `security`, `github` and `seamspec`."""
     interactive = _interactive() and not as_json and not yes
+    acting = (interactive or yes) and not dry_run  # files may be written in this run
+    setup: _Setup | None = None
     try:
         components, skipped = _selection(only, ctx.args)
         listed = [p.strip() for p in projects.split(",") if p.strip()] if projects is not None else None
-        options = {
+        options: dict[str, Any] = {
             "only": components,
             "skip": skipped,
             "with_governance": with_governance,
@@ -385,8 +406,14 @@ def init(
             "terminal": interactive and not dry_run,
             "hosts": _parse_editors(editors, resolve_components(components, skipped)),
             "apply_github": apply_github or interactive,  # a terminal shows each change and asks first
-        }  # a terminal shows each change and asks first
+            "default_branch": _default_branch(path),  # one resolver for every workflow and the setup branch (P8-S08)
+        }
         plan = make_plan(path, **options)
+        setup = _Setup(path, interactive=interactive, as_json=as_json, default=options["default_branch"])
+        if dry_run and _writes(plan):
+            plan.actions.append(Action("repository", NOTE, None, setup.would(plan)))
+        if acting and _writes(plan) and setup.step(plan):  # the setup branch before the questions (change 6)
+            plan = make_plan(path, **options)
         if interactive and not dry_run:
             asked: dict[str, object] = {}
             if "agents" in plan.components and not plan.hosts_recorded:
@@ -398,36 +425,54 @@ def init(
             if plan.github_question:
                 refuse = lambda owner: code_owner_refusal(path, owner)  # noqa: E731
                 asked.update(_ask_github(plan.github_ask, refuse))  # asks only what no flag or record decided
-            if plan.seamspec_ask:
+            declined = plan.seamspec_question and not _ask_seamspec()  # change 1
+            if plan.seamspec_question:
+                asked["seamspec_declined"] = declined
+            if plan.seamspec_ask and not declined:
                 asked["adopt"] = {**options["adopt"], **_ask_adopt(plan.seamspec_ask, plan.seamspec_locked)}
+            if plan.privacy_offer and _offer_privacy(plan, path, components):  # change 2
+                asked["allow_privacy"] = plan.privacy_offer
             if asked:
-                plan = make_plan(path, **{**options, **asked})
+                options = {**options, **asked}
+                plan = make_plan(path, **options)
+            # an answer that adds a write after a plan with nothing to write takes the branch step now (P8-S09)
+            if not setup.decided and _writes(plan) and setup.step(plan):
+                plan = make_plan(path, **options)
+        if not as_json:
+            typer.echo(plan.render_text())
+        if dry_run or not plan.changes:
+            if as_json:
+                typer.echo(json.dumps(plan.to_dict(applied=False), indent=2, ensure_ascii=False))
+            raise typer.Exit(0)
+        if not yes and not interactive:
+            if as_json:
+                typer.echo(json.dumps(plan.to_dict(applied=False), indent=2, ensure_ascii=False))
+            typer.echo("swerepo init: nothing applied: run it in a terminal to answer, or with --yes", err=True)
+            raise typer.Exit(2)
+        if not yes and not typer.confirm("Apply?", default=False):
+            typer.echo("Nothing applied.")
+            raise typer.Exit(0)
+        # from the first write on, nothing is undone (SWERepo never deletes what it wrote); a check that stops before
+        # it still goes back (Copilot on PR #26)
+        apply(plan, path, writing=setup.started_writing)
+        github_lines, declined_github = _apply_github(plan, path, yes) if plan.github_apply else ([], False)
+        seamspec_lines = _seamspec_after(plan, path, interactive)
     except UsageError as error:
         raise _fail(error, 2, "init") from error
-    except InitError as error:
+    except (InitError, branches.BranchError) as error:
         raise _fail(error, 1, "init") from error
-    if not as_json:
-        typer.echo(plan.render_text())
-    if dry_run or not plan.changes:
-        if as_json:
-            typer.echo(json.dumps(plan.to_dict(applied=False), indent=2, ensure_ascii=False))
-        raise typer.Exit(0)
-    if not yes and not interactive:
-        if as_json:
-            typer.echo(json.dumps(plan.to_dict(applied=False), indent=2, ensure_ascii=False))
-        typer.echo("swerepo init: nothing applied: run it in a terminal to answer, or with --yes", err=True)
-        raise typer.Exit(2)
-    if not yes and not typer.confirm("Apply?", default=False):
-        typer.echo("Nothing applied.")
-        raise typer.Exit(0)
-    try:
-        apply(plan, path)
-        github_lines, declined = _apply_github(plan, path, yes) if plan.github_apply else ([], False)
-        seamspec_lines = _seamspec_after(plan, path, interactive)
-    except InitError as error:
-        raise _fail(error, 1, "init") from error
+    finally:
+        if setup is not None:
+            setup.leave()
+    reminder = _reminder(plan, path, setup, interactive=interactive, declined=declined_github)
     if as_json:
-        result = {**plan.to_dict(applied=True), "github": github_lines, "seamspec": seamspec_lines}
+        result = {
+            **plan.to_dict(applied=True),
+            "github": github_lines,
+            "seamspec": seamspec_lines,
+            "branch": setup.switched.to_dict() if setup.switched else None,
+            "next": reminder.to_dict(),
+        }
         typer.echo(json.dumps(result, indent=2, ensure_ascii=False))
         raise typer.Exit(0)
     created = sum(1 for a in plan.changes if a.verb == "create")
@@ -437,26 +482,145 @@ def init(
     typer.echo(f"Applied: {created} file(s) created, {blocks} block(s) added{again}.")
     for line in [*github_lines, *seamspec_lines]:
         typer.echo(one_line(line))
-    github_waits = any(a.verb == "waiting" and a.component == "github" for a in plan.actions)
-    if plan.github_held:  # GitHub differs, and --yes alone never changes it (ADR-20261125-5f22 point 5)
-        typer.echo("Next: review the changes (git status, git diff), commit them on a branch, open a pull request.")
-        typer.echo(HELD_NEXT)
-    elif github_waits and plan.github_remote:  # on GitHub, gh missing or logged out
-        typer.echo("Next: review the changes (git status, git diff), commit them on a branch, open a pull request.")
-        typer.echo("Then, with gh installed and logged in (gh auth login), apply the ruleset and merge settings:")
-        typer.echo("  swerepo init --only github")
-    elif github_waits:
-        typer.echo("Next, as there is no GitHub repository yet (spec §12):")
-        typer.echo("  1. commit these files on the default branch (the one commit straight to it)")
-        typer.echo("  2. create the repository and push: gh repo create --source . --push")
-        typer.echo("  3. apply the ruleset and merge settings: swerepo init --only github")
-    else:
-        typer.echo("Next: review the changes (git status, git diff), commit them on a branch, open a pull request.")
-    for line in _copilot_note(plan, path, declined):
-        typer.echo(line)
+    for line in reminder.render(colour=colour_ok(as_json=as_json)):
+        typer.echo(one_line(line))
     warning = noreply_warning(path.resolve())
     if warning:
         typer.echo(warning)
+
+
+def _writes(plan) -> bool:
+    """The plan writes in the repository: any change but applying on GitHub (review P8-S03 point 5)."""
+    return any(a.verb != APPLY for a in plan.changes)
+
+
+def _default_branch(path: Path) -> str:
+    """The default branch, from the one resolver (review P8-S08): recorded first, else GitHub's when `gh` can read it
+    (asked only then), else the clone's."""
+    try:
+        state = State.load(path.resolve())
+    except StateError:
+        state = None
+    recorded = state.values.get("default_branch") if state else None
+    if branches.plain(recorded):
+        return str(recorded)
+    hub = github.GitHub.connect(path.resolve())
+    name = None
+    if hub is not None:
+        try:
+            name = hub.repo().get("default_branch")
+        except github.GitHubError:
+            name = None
+    return branches.default_branch(path.resolve(), None, name).name
+
+
+class _Setup:
+    """The setup branch for one `init` run (review P8-S, change 6): decided once, before anything is written; left,
+    and removed while still empty, when the run ends before writing (review P8-S03 point 2)."""
+
+    def __init__(self, path: Path, *, interactive: bool, as_json: bool, default: str) -> None:
+        self.root = path.resolve()
+        self.interactive = interactive
+        self.as_json = as_json
+        self.default = default
+        self.decided = False
+        self.writing = False
+        self.switched: branches.Switched | None = None
+
+    def would(self, plan) -> str:
+        """What a dry run says about the branch it would write on."""
+        decision = branches.decide(self.root)
+        if decision.kind == "stop":
+            return f"init would stop: {decision.message}"
+        if decision.kind == "offer":
+            integration = branches.integration_branch(self.default)  # as `step` cuts it (review P8-S13)
+            where = f"origin/{integration}" if branches.has_remote(self.root) else integration
+            return f"would write on {branches.SETUP_BRANCH}, from {where}"
+        return "writes on the branch checked out"
+
+    def step(self, plan) -> bool:
+        """The branch rules, once: True when it switched (the plan is then made again on the new tree)."""
+        self.decided = True
+        decision = branches.decide(self.root)
+        if decision.kind == "stop":
+            raise branches.BranchError(decision.message)
+        if decision.kind != "offer":
+            return False
+        integration = branches.integration_branch(self.default)
+        where = f"origin/{integration}" if branches.has_remote(self.root) else integration
+        question = f"Create {branches.SETUP_BRANCH} from {where} and switch to it?"
+        if self.interactive and not typer.confirm(question, default=True):
+            return False
+        cut_from = branches.base(self.root, integration)
+        self.switched = branches.switch(self.root, cut_from)
+        fetched = " (fetched)" if cut_from.fetched else ""
+        typer.echo(f"On {branches.SETUP_BRANCH}, from {cut_from.ref}{fetched}.", err=self.as_json)
+        if cut_from.note:
+            typer.echo(cut_from.note, err=self.as_json)
+        return True
+
+    def started_writing(self) -> None:
+        self.writing = True
+
+    def leave(self) -> None:
+        """Back where the person was, before anything is written: a no at "Apply?", nothing to do, Ctrl-C, an error."""
+        if self.switched is None or self.writing:
+            return
+        line = branches.switch_back(self.root, self.switched)
+        self.switched = None
+        typer.echo(line, err=self.as_json)
+
+
+def _ask_seamspec() -> bool:
+    """Change 1: SeamSpec in or out, asked once; a no is recorded (`[seamspec] declined`, review P8-S02)."""
+    note = "" if ssc.command() else f" (not installed: uv tool install seamspec=={ci.seamspec_pin(None)} first)"
+    question = ("Set SeamSpec up too? It locks rules you approve with tests that CI runs (seamspec init asks its "
+                f"own questions){note}")  # fmt: skip
+    return typer.confirm(question, default=True)
+
+
+def _offer_privacy(plan, path: Path, only: list[str] | None) -> bool:
+    """Change 2: skip the test files holding every privacy finding? Files and counts by kind only, never what was found
+    (spec §6.4). Asked when security is set up in this run, named, or other changes are there anyway, so a second run
+    with nothing to do still says "Nothing to do." (review P8-S09)."""
+    try:
+        state = State.load(path.resolve())
+    except StateError:
+        state = None
+    first = state is None or "security" not in state.components
+    if not (first or (only is not None and "security" in only) or plan.changes):
+        return False
+    typer.echo(f"The privacy scan found {plan.privacy_kinds}, all in test files:")
+    for path in plan.privacy_offer:
+        typer.echo(f"  {one_line(path)}")
+    typer.echo("If they're fake (test data), SWERepo can skip these files from now on, by listing them under")
+    typer.echo("[privacy] allow_paths in .swerepo.toml. A real key in them would then go unnoticed: if one is real,")
+    typer.echo("say no and revoke it.")
+    return typer.confirm("Skip these files in the privacy scan?", default=False)
+
+
+def _reminder(plan, path: Path, setup: _Setup | None, *, interactive: bool, declined: bool) -> reminders.Reminder:
+    """What's left, before and after merging (review P8-S, change 3)."""
+    root = path.resolve()
+    github_waits = "github" in plan.components and (
+        plan.github_held or declined or plan.github_incomplete or bool(plan.github_wait)
+        or any(a.verb == WAITING and a.component == "github" for a in plan.actions)
+    )  # fmt: skip
+    return reminders.build(
+        command=plan.command,
+        default_branch=plan.default_branch,  # the one resolver's, checked (review P8-S13)
+        wrote_files=_writes(plan),
+        branch=branches.current_branch(root),
+        has_commits=branches.has_commits(root),
+        github_remote=plan.github_remote is not None or github.repository(root) is not None,
+        has_origin=branches.has_remote(root),
+        gh_ready=plan.github_slug is not None or "github" not in plan.components,
+        github_waits=github_waits,
+        interactive=interactive,
+        before_merge=plan.before_merge,
+        by_hand=plan.by_hand,
+        asides=_copilot_note(plan, path, declined),
+    )
 
 
 def _update_plan(
@@ -532,8 +696,11 @@ def update(
         seamspec_lines = _seamspec_after(plan, path, interactive)
     except InitError as error:
         raise _fail(error, 1, "update") from error
-    if as_json:
-        result = {**plan.to_dict(applied=True), "github": github_lines, "seamspec": seamspec_lines}
+    # update stays on the branch checked out (the owner's choice, 2026-11-26); the reminder says to commit on a branch
+    reminder = _reminder(plan, path, None, interactive=interactive, declined=declined)
+    if as_json:  # the same keys as init's (review P8-S12); update never makes a setup branch
+        result = {**plan.to_dict(applied=True), "github": github_lines, "seamspec": seamspec_lines, "branch": None,
+                  "next": reminder.to_dict()}  # fmt: skip
         typer.echo(json.dumps(result, indent=2, ensure_ascii=False))
         raise typer.Exit(0)
     counts = {verb: sum(1 for a in plan.changes if a.verb == verb) for verb in (REWRITE, MERGE, "create", "add block")}
@@ -544,11 +711,8 @@ def update(
     left = sum(1 for a in plan.actions if a.verb in (CONFLICT, CANT_MERGE))
     if left:
         typer.echo(f"{left} file(s) left as they are: swerepo diff shows the change to make by hand.")
-    typer.echo("Next: review the changes (git status, git diff), commit them on a branch, open a pull request.")
-    if plan.github_held:
-        typer.echo(HELD_NEXT)
-    for line in _copilot_note(plan, path, declined):
-        typer.echo(line)
+    for line in reminder.render(colour=colour_ok(as_json=as_json)):
+        typer.echo(one_line(line))
 
 
 @app.command()

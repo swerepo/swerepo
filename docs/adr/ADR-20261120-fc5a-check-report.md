@@ -45,3 +45,4 @@ superseded_by: null
 
 - The report grows phase by phase without its format changing.
 - `swerepo.standard` is the one place the list of standard-1 items lives; Phase 3's `init` uses the same list to know what to create.
+- *Amended by ADR-20261126-df4d:* `init` and `update` colour their closing reminder's headings and commands in a real terminal; never with `NO_COLOR`, `--json`, `TERM=dumb` or without a terminal. Everything else stays plain.
