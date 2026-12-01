@@ -22,9 +22,11 @@ from swerepo import ci
 
 SETUP_BRANCH = "swerepo-setup"
 FETCH_TIMEOUT = 60
-# Files git keeps while an operation is half done, found through `git rev-parse --git-path`, so a linked worktree
-# (where `.git` is a file) is covered too (review P8-S03 point 3)
-IN_PROGRESS = ("MERGE_HEAD", "REBASE_MERGE", "REBASE_APPLY", "CHERRY_PICK_HEAD", "REVERT_HEAD")
+# What git keeps while an operation is half done, found through `git rev-parse --git-path`, so a linked worktree
+# (where `.git` is a file) is covered too (review P8-S03 point 3). A rebase keeps lowercase folders, one per backend:
+# `rebase-merge` (`rebase -i`, the default) and `rebase-apply` (`--apply`, `git am`); names compared exactly, since
+# some disks ignore case (Copilot on PR #26)
+IN_PROGRESS = ("MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "REVERT_HEAD")
 
 
 class BranchError(RuntimeError):
@@ -32,10 +34,12 @@ class BranchError(RuntimeError):
 
 
 def _git(root: Path, *args: str, timeout: int = 60) -> subprocess.CompletedProcess[str] | None:
+    """git with the repository's hooks off: a switch, a fetch or a rollback never runs project code (Copilot on PR
+    #26), and never asks for a password."""
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "SSH_ASKPASS": ""}
     try:
-        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=False,
-                              timeout=timeout, env=env)  # fmt: skip
+        return subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-C", str(root), *args], capture_output=True,
+                              text=True, check=False, timeout=timeout, env=env)  # fmt: skip
     except (OSError, subprocess.TimeoutExpired):
         return None
 
@@ -193,6 +197,23 @@ class Switched:
         return {"name": SETUP_BRANCH, "from": self.base.ref, "fetched": self.base.fetched}
 
 
+def _tracked(root: Path, commit: str) -> set[str] | None:
+    done = _git(root, "ls-tree", "-r", "-z", "--name-only", commit)
+    if done is None or done.returncode != 0:
+        return None
+    return {name for name in done.stdout.split("\0") if name}
+
+
+def overwrites(root: Path, going_to: str) -> bool:
+    """Whether checking out `going_to` would replace a file here that git doesn't track: one `going_to` tracks and the
+    commit checked out doesn't. git refuses that for an untracked file, but replaces an ignored one silently (Copilot
+    on PR #26). Can't tell counts as yes."""
+    there, here = _tracked(root, going_to), _tracked(root, "HEAD")
+    if there is None or here is None:
+        return True
+    return any(os.path.lexists(root / name) for name in there - here)
+
+
 def switch(root: Path, cut_from: Base) -> Switched:
     """Create `swerepo-setup` from `cut_from` and switch to it. Git's own messages are never repeated: one names a
     worktree's absolute path (review P8-S03 point 3)."""
@@ -200,8 +221,15 @@ def switch(root: Path, cut_from: Base) -> Switched:
     target = _out(root, "rev-parse", "--verify", "--quiet", f"{cut_from.ref}^{{commit}}")
     if was_commit is None or target is None:
         raise BranchError(f"{cut_from.ref} not found: nothing written")
+    if overwrites(root, target):  # an ignored file would be replaced without a word (Copilot on PR #26)
+        raise BranchError(f"couldn't create {SETUP_BRANCH}: a file here that git doesn't track is tracked on "
+                          f"{cut_from.ref} (git status --ignored shows it): move it aside first")  # fmt: skip
     was_branch = current_branch(root)
     done = _git(root, "switch", "--quiet", "--no-track", "-c", SETUP_BRANCH, target)
+    if done is not None and done.returncode != 0 and current_branch(root) == SETUP_BRANCH:
+        # git switched, then reported a failure: undone at once, so the person is never left on it (Copilot on PR #26)
+        switch_back(root, Switched(was_branch, was_commit, target, cut_from))
+        raise BranchError(f"couldn't create {SETUP_BRANCH}: git switched, then reported a failure; switched back")
     if done is None or done.returncode != 0:
         stderr = done.stderr if done is not None else ""
         if "untracked working tree files would be overwritten" in stderr:
@@ -217,6 +245,11 @@ def switch(root: Path, cut_from: Base) -> Switched:
 def switch_back(root: Path, switched: Switched) -> str:
     """Before anything is written: back where the person was, and the setup branch removed if nothing moved it
     (`update-ref -d` with its base: a compare-and-delete, review P8-S03 point 2). Returns one line saying so."""
+    where = switched.was_branch or "the commit you were on"
+    if overwrites(root, switched.was_commit):  # a file made while the prompt waited stays (Copilot on PR #26)
+        return (
+            f"kept {SETUP_BRANCH}: going back to {where} would replace a file here that it tracks; nothing was written"
+        )
     if switched.was_branch is not None:
         done = _git(root, "switch", "--quiet", switched.was_branch)
     else:
@@ -224,7 +257,6 @@ def switch_back(root: Path, switched: Switched) -> str:
     if done is None or done.returncode != 0:
         return f"couldn't switch back: you're on {SETUP_BRANCH}; nothing was written"
     removed = _git(root, "update-ref", "-d", f"refs/heads/{SETUP_BRANCH}", switched.base_commit)
-    where = switched.was_branch or "the commit you were on"
     if removed is None or removed.returncode != 0:
         return f"back on {where}; {SETUP_BRANCH} has moved, so it's kept"
     return f"back on {where}; the empty {SETUP_BRANCH} branch removed"

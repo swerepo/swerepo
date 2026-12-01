@@ -452,8 +452,9 @@ def init(
         if not yes and not typer.confirm("Apply?", default=False):
             typer.echo("Nothing applied.")
             raise typer.Exit(0)
-        setup.writing = True  # from here on, nothing is undone: SWERepo never deletes what it wrote
-        apply(plan, path)
+        # from the first write on, nothing is undone (SWERepo never deletes what it wrote); a check that stops before
+        # it still goes back (Copilot on PR #26)
+        apply(plan, path, writing=setup.started_writing)
         github_lines, declined_github = _apply_github(plan, path, yes) if plan.github_apply else ([], False)
         seamspec_lines = _seamspec_after(plan, path, interactive)
     except UsageError as error:
@@ -557,6 +558,9 @@ class _Setup:
         if cut_from.note:
             typer.echo(cut_from.note, err=self.as_json)
         return True
+
+    def started_writing(self) -> None:
+        self.writing = True
 
     def leave(self) -> None:
         """Back where the person was, before anything is written: a no at "Apply?", nothing to do, Ctrl-C, an error."""

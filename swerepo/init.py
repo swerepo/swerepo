@@ -147,6 +147,7 @@ class Plan:
     # what the closing reminder lists (review P8-S, change 3): fixed phrases, never a finding's text
     before_merge: list[str] = field(default_factory=list)
     by_hand: list[str] = field(default_factory=list)
+    dependabot_alerts_on: bool = False  # GitHub said Dependabot alerts are on (only then may updates go without them)
     github_incomplete: bool = False  # a GitHub change said no to, skipped or not answered: the step stays (P8-S11)
 
     @property
@@ -1483,13 +1484,22 @@ def _dependabot(ctx: _Context, plan: Plan, hub: github.GitHub) -> list[Action]:
     and asked like the ruleset. One GitHub can't say about (a 404 to someone who isn't an admin) is a note, and the
     reminder names the Settings path."""
     actions = []
-    for name, label in github.DEPENDABOT_NAMES.items():
+    alerts = github.UNKNOWN
+    for name, label in github.DEPENDABOT_NAMES.items():  # alerts first: security updates need them on
         try:
             now = hub.dependabot(name)
         except github.GitHubError:
             now = github.UNKNOWN
+        if name == "alerts":
+            alerts = now
+            plan.dependabot_alerts_on = now == github.ON
         if now == github.ON:
             actions.append(Action("github", CURRENT, None, f"{label} on GitHub"))
+        elif name == "security_updates" and now == github.OFF and alerts == github.UNKNOWN:
+            # GitHub refuses them while alerts are off, and whether they are on can't be told: they wait for the
+            # alerts, never sent on a guess (Copilot on PR #26)
+            note = f"{label}: waits for Dependabot alerts (can't tell whether they're on)"
+            actions.append(Action("github", WAITING, None, note))
         elif now == github.OFF:
             what = f"{label}: turn on (PUT repos/{hub.slug}/{github.DEPENDABOT[name]})"
             actions.append(_held(ctx, plan, name, {}, what))
@@ -1537,8 +1547,7 @@ def apply_github(plan: Plan, root: Path, which: list[str]) -> list[str]:
         raise InitError(f"GitHub: {error}") from error
     # Alerts first, then security updates: GitHub refuses security updates while alerts are off (422 "Vulnerability
     # alerts must be enabled …"), and turns the dependency graph on with the alerts (the owner's check, 2026-11-27)
-    alerts_off = "alerts" in plan.github_apply  # off when the plan was made, and so not on unless turned on now
-    alerts_on = not alerts_off
+    alerts_on = plan.dependabot_alerts_on  # read as on when the plan was made, or turned on below (Copilot on PR #26)
     for name, label in github.DEPENDABOT_NAMES.items():
         if name not in which or name not in plan.github_apply:
             continue
@@ -2219,11 +2228,14 @@ def _check_targets(plan: Plan, root: Path) -> None:
         raise InitError(f"{FILE_NAME} changed since the plan was made: nothing written; run init again")
 
 
-def apply(plan: Plan, root: Path) -> None:
+def apply(plan: Plan, root: Path, *, writing: Callable[[], None] | None = None) -> None:
     """Write the plan. Every target is checked first, so a conflict writes nothing; each write checks again
-    (exclusive creation, a re-read before a block), so a file that appears even then is never replaced."""
+    (exclusive creation, a re-read before a block), so a file that appears even then is never replaced. `writing` is
+    called once every target passed, just before the first write (Copilot on PR #26)."""
     root = root.resolve()
     _check_targets(plan, root)
+    if writing is not None:
+        writing()
     for action in plan.actions:
         if action.verb == GIT_INIT:
             try:  # the error names neither the folder nor git's output, which hold the absolute path

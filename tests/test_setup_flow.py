@@ -154,7 +154,8 @@ class TestTheSetupBranch:
         (root / "later.txt").write_text("mine\n")
         done = run("init", "--path", str(root), "--only", "docs", "--yes")
         assert done.exit_code == 1, done.output
-        assert "an untracked file here is tracked on origin/main" in done.output
+        # caught before git is asked, for untracked and ignored files alike (Copilot on PR #26)
+        assert "a file here that git doesn't track is tracked on origin/main" in done.output
         assert str(tmp_path) not in done.output and "later.txt" not in done.output  # git's own words never shown
         assert current(root) == "feat" and "swerepo-setup" not in heads(root)
 
@@ -876,3 +877,175 @@ class TestRoundThree:
         fake.save()
         done = run("init", "--path", str(root), "--only", "github", "--code-owner", "@dev", "--yes", "--apply-github")
         assert "by hand: turn on GitHub's dependency graph (Settings → Advanced Security)" in done.output, done.output
+
+
+# --- Copilot's review of PR #26 ---------------------------------------------------------------------------------------
+
+
+def _git_dir_names(root: Path) -> set[str]:
+    """The names in the worktree's git folder exactly as stored (this disk may ignore case: compared as written)."""
+    import os
+
+    git_dir = Path(git(root, "rev-parse", "--absolute-git-dir").strip())
+    return set(os.listdir(git_dir))
+
+
+class TestCopilotPR26:
+    def test_1_an_interactive_rebase_paused_at_edit_stops_it(self, tmp_path: Path):
+        root = with_remote(tmp_path)
+        make(root, {"a.txt": "1\n"})
+        commit(root, "one")
+        make(root, {"a.txt": "2\n"})
+        commit(root, "two")
+        editor = "sed -i.bak '1s/^pick/edit/'"  # the merge backend, paused at the first commit with a clean tree
+        subprocess.run([*GIT, "-c", f"user.email={TEST_EMAIL}", "-c", f"sequence.editor={editor}", "-C", str(root),
+                        "rebase", "-q", "-i", "HEAD~2"], capture_output=True, check=True)  # fmt: skip
+        assert "rebase-merge" in _git_dir_names(root) and git(root, "status", "--porcelain") == ""
+        assert {n for n in _git_dir_names(root) if n in branches.IN_PROGRESS} == {"rebase-merge"}
+        done = run("init", "--path", str(root), "--only", "docs", "--yes")
+        assert done.exit_code == 1 and "in progress" in done.output, done.output
+
+    def test_1_an_apply_backend_rebase_with_a_clean_tree_stops_it(self, tmp_path: Path):
+        root = with_remote(tmp_path)
+        make(root, {"a.txt": "feat\n"})
+        commit(root, "a on feat")
+        git(root, "switch", "-q", "-c", "other", "origin/main")
+        make(root, {"a.txt": "other\n"})
+        commit(root, "a on other")
+        subprocess.run([*GIT, "-c", f"user.email={TEST_EMAIL}", "-C", str(root), "rebase", "-q", "--apply", "feat"],
+                       capture_output=True, check=False)  # fmt: skip
+        git(root, "checkout", "HEAD", "--", "a.txt")  # resolved to HEAD's text: nothing staged, the rebase still open
+        assert "rebase-apply" in _git_dir_names(root) and git(root, "status", "--porcelain", "-uno") == ""
+        assert {n for n in _git_dir_names(root) if n in branches.IN_PROGRESS} == {"rebase-apply"}
+        done = run("init", "--path", str(root), "--only", "docs", "--yes")
+        assert done.exit_code == 1 and "in progress" in done.output, done.output
+
+    def test_2_the_repositorys_hooks_never_run(self, tmp_path: Path):
+        root = with_remote(tmp_path, ahead=True)
+        hooks = tmp_path / "hooks"
+        hooks.mkdir()
+        marker = tmp_path / "ran"
+        for name in ("post-checkout", "reference-transaction"):
+            (hooks / name).write_text(f"#!/bin/sh\necho {name} >> '{marker}'\nexit 1\n")
+            (hooks / name).chmod(0o755)
+        git(root, "config", "core.hooksPath", str(hooks))
+        done = run("init", "--path", str(root), "--only", "docs", "--yes")
+        assert done.exit_code == 0 and current(root) == "swerepo-setup", done.output
+        assert not marker.exists()  # neither the switch nor the fetch ran project code
+
+    def test_2_a_switch_that_fails_after_switching_is_undone(self, tmp_path: Path, monkeypatch):
+        root = with_remote(tmp_path, ahead=True)
+        real = branches._git
+
+        def failing_after(where, *args, **kwargs):
+            done = real(where, *args, **kwargs)
+            if args[:1] == ("switch",) and "-c" in args:  # the switch onto swerepo-setup: done, then reported failed
+                return subprocess.CompletedProcess(done.args, 1, done.stdout, "error: hook failed")
+            return done
+
+        monkeypatch.setattr(branches, "_git", failing_after)
+        with pytest.raises(branches.BranchError):
+            branches.switch(root, branches.base(root, "main"))
+        monkeypatch.setattr(branches, "_git", real)
+        assert current(root) == "feat" and "swerepo-setup" not in heads(root)
+
+    def test_3_an_ignored_file_the_base_tracks_stops_it(self, tmp_path: Path):
+        root = with_remote(tmp_path, ahead=True)
+        make(root, {".gitignore": "config.local\n"})
+        commit(root, "ignore it on feat")
+        source = tmp_path / "source"
+        make(source, {"config.local": "theirs\n"})
+        commit(source, "tracked on main")
+        git(source, "push", "-q", f"file://{tmp_path}/remote.git", "main")
+        (root / "config.local").write_text("mine\n")
+        done = run("init", "--path", str(root), "--only", "docs", "--yes")
+        assert done.exit_code == 1 and "tracked on origin/main" in done.output, done.output
+        assert (root / "config.local").read_text() == "mine\n" and current(root) == "feat"
+        assert "swerepo-setup" not in heads(root)
+
+    def test_3_going_back_never_overwrites_an_ignored_file(self, tmp_path: Path):
+        root = with_remote(tmp_path)
+        source = tmp_path / "source"
+        make(source, {".gitignore": "notes.txt\n"})
+        commit(source, "main ignores notes.txt")
+        git(source, "push", "-q", f"file://{tmp_path}/remote.git", "main")
+        make(root, {"notes.txt": "feat's\n"})
+        git(root, "add", "-f", "notes.txt")
+        commit(root, "feat tracks notes.txt")
+        switched = branches.switch(root, branches.base(root, "main"))
+        (root / "notes.txt").write_text("written while the prompt waited\n")  # ignored on swerepo-setup
+        line = branches.switch_back(root, switched)
+        assert "kept" in line and current(root) == "swerepo-setup", line
+        assert (root / "notes.txt").read_text() == "written while the prompt waited\n"
+
+    @pytest.mark.parametrize(
+        ("workflow", "expected"),
+        [
+            ("jobs:\n  ci-ok:\n    name: aggregate\n    runs-on: x\n", "no ci-ok"),  # reports "aggregate"
+            ("jobs:\n  all:\n    name: ci-ok\n    runs-on: x\n", "ready"),  # reports "ci-ok"
+            ("jobs:\n  ci-ok:\n    name: 'ci-ok'\n    runs-on: x\n", "ready"),
+            ("jobs:\n  ci-ok:\n    name: ${{ inputs.x }}\n    runs-on: x\n", "can't tell"),
+            ("jobs:\n  ci-ok:\n    runs-on: x\n    strategy:\n      matrix:\n        v: [1, 2]\n", "can't tell"),
+            ("jobs:\n  ci-ok:\n    runs-on: x\n", "ready"),
+        ],
+    )
+    def test_4_the_check_name_decides(self, tmp_path: Path, monkeypatch, workflow: str, expected: str):
+        from swerepo import github
+
+        fake = FakeGh(tmp_path / "gh", monkeypatch)
+        fake.workflow_on(SLUG, "name: swerepo-ci\non: [push]\n" + workflow)
+        assert github.GitHub(SLUG).workflow_on("main")[0] == expected
+
+    def test_5_security_updates_wait_until_alerts_are_known_on(self, tmp_path: Path, monkeypatch):
+        root = github_project(tmp_path)
+        fake = _on_github(root, tmp_path, monkeypatch)
+        fake.workflow_on(SLUG)
+        fake.fail(f"GET repos/{SLUG}/vulnerability-alerts", 502, "Bad Gateway")
+        fake.set(f"GET repos/{SLUG}/automated-security-fixes", {"enabled": False, "paused": False})
+        done = run("init", "--path", str(root), "--only", "github", "--code-owner", "@dev", "--yes", "--apply-github")
+        assert done.exit_code == 0, done.output
+        assert not [c for c in _changes(fake) if c.startswith("PUT")], done.output
+        assert "Dependabot security updates: waits for Dependabot alerts" in done.output
+
+    def test_5_apply_never_sends_security_updates_without_alerts_known_on(self, tmp_path: Path, monkeypatch):
+        from swerepo.init import apply_github
+
+        root = github_project(tmp_path)
+        fake = _on_github(root, tmp_path, monkeypatch)
+        plan = Plan("app", ["github"], [], False)
+        plan.github_slug, plan.github_apply = SLUG, {"security_updates": {}}  # alerts neither read as on nor planned
+        done = apply_github(plan, root, ["security_updates"])
+        assert done == ["Dependabot security updates not turned on: Dependabot alerts must be on first"]
+        assert not [c for c in _changes(fake) if c.startswith("PUT")]
+
+    def test_6_a_file_that_appears_while_apply_waits_goes_back_without_losing_it(self, tmp_path: Path, monkeypatch):
+        import typer
+
+        root = with_remote(tmp_path)
+        real = typer.confirm
+
+        def confirm(text, *args, **kwargs):
+            if text == "Apply?":
+                (root / "docs").mkdir(exist_ok=True)
+                (root / "docs/PROGRESS.md").write_text("mine\n")  # one of the files the plan creates
+                return True
+            return real(text, *args, **kwargs)
+
+        monkeypatch.setattr(typer, "confirm", confirm)
+        done = run("init", "--path", str(root), "--only", "docs", terminal=True, monkeypatch=monkeypatch, given="y\n")
+        assert done.exit_code == 1 and "appeared since the plan was made" in done.output, done.output
+        assert current(root) == "feat" and "swerepo-setup" not in heads(root)
+        assert (root / "docs/PROGRESS.md").read_text() == "mine\n"
+
+    def test_7_push_commands_quote_the_branch(self):
+        lines = reminder.build(
+            command="update", default_branch="main", branch="topic;id;#", has_commits=True, github_remote=True,
+            gh_ready=True, github_waits=False, interactive=True, before_merge=[], by_hand=[], asides=[],
+        ).before  # fmt: skip
+        assert lines[0].startswith("review and commit on topic;id;#:")  # shown as it is
+        assert "git push -u origin 'topic;id;#', gh pr create" in lines[1]
+        new = reminder.build(
+            command="init", default_branch="a;b", branch="a;b", has_commits=False, github_remote=True,
+            gh_ready=True, github_waits=False, interactive=True, before_merge=[], by_hand=[], asides=[],
+        ).before  # fmt: skip
+        assert "git push -u origin 'a;b'" in new[1]

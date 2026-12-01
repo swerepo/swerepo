@@ -9,6 +9,7 @@ text, so no address or path found in the repository is repeated here. Colour onl
 from __future__ import annotations
 
 import os
+import shlex
 import sys
 from dataclasses import dataclass, field
 from typing import Any
@@ -98,7 +99,7 @@ def build(
         reminder.new_repository = True
         reminder.before.append(f"commit these files on {default_branch} (the one commit straight to it)")
         if github_remote or has_origin:  # an empty repository already set as origin (review P8-S05)
-            reminder.before.append(f"push it: git push -u origin {default_branch}")
+            reminder.before.append(f"push it: git push -u origin {shlex.quote(default_branch)}")
         else:
             reminder.before.append("create the repository and push: gh repo create --source . --push")
     else:
@@ -108,10 +109,11 @@ def build(
         else:
             reminder.before.append(f"review and commit on {branch}: git status, git diff, git add -A, git commit")
         where = branch if branch and branch != default_branch else "<name>"
+        push = shlex.quote(where) if where != "<name>" else where  # safe to paste (Copilot on PR #26)
         if github_remote:
-            reminder.before.append(f"push and open the pull request: git push -u origin {where}, gh pr create")
+            reminder.before.append(f"push and open the pull request: git push -u origin {push}, gh pr create")
         elif has_origin:
-            reminder.before.append(f"push it and open a pull request: git push -u origin {where}")
+            reminder.before.append(f"push it and open a pull request: git push -u origin {push}")
         else:
             reminder.before.append("push it and open a pull request")
     reminder.before += list(dict.fromkeys(before_merge))

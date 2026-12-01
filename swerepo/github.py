@@ -212,6 +212,30 @@ ALERTS_DISABLED = "Vulnerability alerts are disabled."
 ALERTS_FIRST = "Vulnerability alerts must be enabled to configure automated security fixes."
 
 
+_JOB_NAME = re.compile(r"^    name:[ \t]*(?P<name>.*?)[ \t]*$", re.MULTILINE)  # the job's own `name:`, four spaces in
+_MATRIX = re.compile(r"^    strategy:[ \t]*$\n(?:^      .*$\n?)*?^      matrix:", re.MULTILINE)
+
+
+def ci_ok_check(jobs: dict[str, str]) -> str:
+    """Whether a job reports the check `ci-ok`, from `check.job_blocks`: READY, NO_CI_OK or CANT_TELL. A job reports
+    its `name:` when it has one, else its id, and a matrix job adds its values in brackets, so `jobs.ci-ok` with
+    `name: aggregate` reports `aggregate`. A name with an expression, or a matrix on a job that would be `ci-ok`, can't
+    be told (Copilot on PR #26)."""
+    unsure = False
+    for job_id, block in jobs.items():
+        given = _JOB_NAME.search(block)
+        name = given["name"].strip("'\"") if given else job_id
+        if "${{" in name:
+            unsure = True
+            continue
+        if name == "ci-ok":
+            if _MATRIX.search(block + "\n"):
+                unsure = True
+                continue
+            return READY
+    return CANT_TELL if unsure else NO_CI_OK
+
+
 def ruleset_mode(ruleset: dict[str, Any]) -> str | None:
     """The mode a committed ruleset is in: `team` when it requires an approval, `solo` otherwise; None when it has no
     pull-request rule to tell from (review P5-F14)."""
@@ -449,8 +473,11 @@ class GitHub:
             text = base64.b64decode(str(found.get("content") or ""), validate=False).decode("utf-8")
         except (ValueError, UnicodeDecodeError):
             return NO_CI_OK, f"swerepo-ci.yml on {branch} isn't a file SWERepo can read"
-        if "ci-ok" not in job_blocks(text):
-            return NO_CI_OK, f"swerepo-ci.yml on {branch} has no ci-ok job"
+        found_ci_ok = ci_ok_check(job_blocks(text))
+        if found_ci_ok == CANT_TELL:
+            return CANT_TELL, f"can't tell which check swerepo-ci.yml on {branch} reports as ci-ok"
+        if found_ci_ok != READY:
+            return NO_CI_OK, f"swerepo-ci.yml on {branch} has no job reporting ci-ok"
         return READY, ""
 
     def dependabot(self, name: str) -> str:
