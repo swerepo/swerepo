@@ -12,7 +12,7 @@
     ],
     "tags": []
   },
-  "status": "LOCKED",
+  "status": "SUPERSEDED",
   "origin": {
     "type": "manual",
     "text": "Phase 3 behaviour (SWEREPO-SPEC §5 principles 2 and 3). Strengthened after Gemini's review (P3-F02, P3-F07) and again after SeamSpec's reviewer found that init removed blank lines at the end of a person's file, that the no-final-newline and ADR cases weren't really exercised, and that a failed apply left unrecorded blocks behind; the code now keeps the text exactly and checks every target before writing. Checked to fail when blank lines are stripped, the pre-check is skipped, CRLF is lost on reading, an LF block goes into a CRLF file, or the created ADR index misses existing ADRs. Proposed for the owner to approve.",
@@ -20,7 +20,7 @@
   },
   "verification": {
     "runner": "pytest",
-    "harness_path": ".seamspec/tests/test_inv_8314036c.py",
+    "harness_path": ".seamspec/retired/inv_8314036c/test_inv_8314036c.py",
     "harness_sha256": "5644290d282bce41519d72e0b662e1a1bf8dc6c96ab2971b2d4edac51f1061a1",
     "assertion_sha256": "fe1b505b0ef1604756916adc865ebc499f2a24cfbcbf8800f8e64799574150c2"
   },
@@ -28,8 +28,8 @@
   "created_at": "2026-11-22T05:23:59.690215Z",
   "approved_at": "2026-11-22T06:59:40.227636Z",
   "approved_by": "Vamshidhar Pandrapagada <25401978+vamshidhar-pandrapagada@users.noreply.github.com>",
-  "superseded_by": null,
-  "status_reason": null,
+  "superseded_by": "inv_5201541f",
+  "status_reason": "Review P8-R change 3 option A (owner's decision, 2026-12-01; ADR-20261201-dc05): where SeamSpec is set up, init adds .seamspec to the project's own ruff extend-exclude, one inserted line or array item with every other byte kept, so ruff never touches locked tests. The replacement keeps all four original tests and adds the ruff cases.",
   "decided_via": "terminal",
   "critical": true
 }

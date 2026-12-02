@@ -15,6 +15,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 GITHUB_STEP = "apply GitHub's settings (ruleset, merge settings, Dependabot alerts and security updates)"
+# what each GitHub change is called in a step, in the order they're applied (review P8-R05)
+GITHUB_NAMES = {"ruleset": "the ruleset", "settings": "merge settings", "alerts": "Dependabot alerts",
+                "security_updates": "Dependabot security updates"}  # fmt: skip
 
 
 @dataclass
@@ -23,6 +26,8 @@ class Reminder:
     after: list[str] = field(default_factory=list)
     new_repository: bool = False  # first-commit steps: "First" and "Then", no pull request
     nothing_written: bool = False  # nothing to commit (a GitHub-only run): "Now" and "Then", no pull request (P8-S11)
+    # what's after waits for the setup pull request to merge (the ruleset), whatever was written (review P8-R15)
+    after_merge: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {"before_merge": list(self.before), "after_merge": list(self.after)}
@@ -32,7 +37,7 @@ class Reminder:
             return []
         lines = [_style("What's left", colour, bold=True)]
         if self.nothing_written:
-            headings = ("Now", "Then" if self.before else "Now")
+            headings = ("Now", "After merging" if self.after_merge else ("Then" if self.before else "Now"))
         elif self.new_repository:
             headings = ("First", "Then")
         else:
@@ -86,12 +91,16 @@ def build(
     github_waits: bool,
     interactive: bool,
     before_merge: list[str],
+    github_left: dict[str, str] | None = None,
+    pr_command: str | None = None,
     by_hand: list[str],
     asides: list[str],
 ) -> Reminder:
     """The steps left. `branch`: the branch the files were written on (None: a detached HEAD). `github_waits`:
-    GitHub's settings aren't all applied (waiting, held, declined, or `gh` missing). `asides`: lines shown
-    unnumbered before merging (the Copilot note)."""
+    GitHub's settings aren't all applied (waiting, held, declined, or `gh` missing). `github_left`: each change not
+    applied, "now" or "after" the setup pull request merges; those that can be applied now come first, before the
+    pull request runs CI (`dependency-review` needs Dependabot alerts), and only the waiting ruleset comes after
+    (review P8-R05). `asides`: lines shown unnumbered before merging (the Copilot note)."""
     reminder = Reminder()
     if not wrote_files:  # nothing to commit, so no commit, push or pull request to suggest (review P8-S11)
         reminder.nothing_written = True
@@ -110,7 +119,9 @@ def build(
             reminder.before.append(f"review and commit on {branch}: git status, git diff, git add -A, git commit")
         where = branch if branch and branch != default_branch else "<name>"
         push = shlex.quote(where) if where != "<name>" else where  # safe to paste (Copilot on PR #26)
-        if github_remote:
+        if github_remote and pr_command:  # one ready command, so gh asks nothing (review P8-R, change 7)
+            reminder.before.append(f"push and open the pull request: {pr_command}")
+        elif github_remote:
             reminder.before.append(f"push and open the pull request: git push -u origin {push}, gh pr create")
         elif has_origin:
             reminder.before.append(f"push it and open a pull request: git push -u origin {push}")
@@ -118,12 +129,25 @@ def build(
             reminder.before.append("push it and open a pull request")
     reminder.before += list(dict.fromkeys(before_merge))
     reminder.before += [f"({aside})" for aside in asides]
-    if github_waits:
+    how = "swerepo init --only github" if interactive else "swerepo init --only github --yes --apply-github"
+    left = github_left or {}
+    if github_waits and github_remote and gh_ready and left:
+        now = [label for name, label in GITHUB_NAMES.items() if left.get(name) == "now"]
+        if now:
+            reminder.before.insert(0, f"apply {_listing(now)} on GitHub now: {how}")
+        if left.get("ruleset") == "after":
+            reminder.after.append(f"apply the ruleset: {how}")
+            reminder.after_merge = True
+    elif github_waits:
         if github_remote and not gh_ready:
             reminder.after.append(f"{GITHUB_STEP}, with gh installed and logged in (gh auth login): "
                                   "swerepo init --only github")  # fmt: skip
         else:
-            how = "swerepo init --only github" if interactive else "swerepo init --only github --yes --apply-github"
             reminder.after.append(f"{GITHUB_STEP}: {how}")
     reminder.after += [f"by hand: {step}" for step in dict.fromkeys(by_hand)]
     return reminder
+
+
+def _listing(names: list[str]) -> str:
+    """`a`, `a and b`, `a, b and c`."""
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]

@@ -57,6 +57,8 @@ class Settings:
     copilot_review: bool = True
     extra_checks: tuple[str, ...] = ()
     merge_methods: tuple[str, ...] = ("squash",)
+    # whether merged branches are deleted: the live repository's choice, GitHub's `false` for a new one (P8-R, change 2)
+    delete_branch_on_merge: bool = False
 
 
 # --- builders (named and versioned like templates) ---------------------------------------------------------
@@ -105,9 +107,15 @@ def _repo_settings_v1(settings: Settings) -> dict[str, Any]:
     }
 
 
+def _repo_settings_v2(settings: Settings) -> dict[str, Any]:
+    """As @1, with merged branches kept or deleted as the repository already does (review P8-R, change 2)."""
+    return {**_repo_settings_v1(settings), "delete_branch_on_merge": settings.delete_branch_on_merge}
+
+
 BUILDERS: dict[str, Callable[[Settings], dict[str, Any]]] = {
     "github/ruleset@1": _ruleset_v1,
     "github/repo-settings@1": _repo_settings_v1,
+    "github/repo-settings@2": _repo_settings_v2,
 }
 
 
@@ -361,6 +369,44 @@ class GitHub:
         """(login, "User" or "Organization") of the repository's owner."""
         owner = self.repo().get("owner", {})
         return str(owner.get("login", "")), str(owner.get("type", ""))
+
+    def code_owner_suggestions(self) -> tuple[list[str], str | None]:
+        """For an organisation's repository (review P8-R, change 6; P8-R07): its teams with write access, as
+        `@org/team`, secret teams left out (GitHub ignores them as code owners), read once, 100 at most; and the
+        default to offer: the one team with admin or maintain access, else the `gh` login when GitHub confirms its
+        write access, else None. GET only; a failed read lists nothing. ([], None) for a user's repository."""
+        try:
+            org, kind = self.owner_login()
+        except GitHubError:
+            return [], None
+        if kind != "Organization":
+            return [], None
+        try:
+            teams = self.get(f"repos/{self.slug}/teams?per_page=100")
+        except GitHubError:
+            teams = []
+        teams = teams if isinstance(teams, list) else []
+        writers, leads = [], []
+        for team in teams:
+            if not isinstance(team, dict) or team.get("privacy") == "secret":
+                continue
+            name = f"@{org}/{team.get('slug')}"
+            if not isinstance(team.get("slug"), str) or not valid_owner(name):
+                continue
+            if team.get("permission") in ("push", "maintain", "admin"):
+                writers.append(name)
+            if team.get("permission") in ("maintain", "admin"):
+                leads.append(name)
+        if len(leads) == 1 and len(teams) < 100:  # a full page may hide a second one
+            return sorted(writers), leads[0]
+        try:
+            me = self.get("user")
+        except GitHubError:
+            me = None
+        login = f"@{me.get('login')}" if isinstance(me, dict) and isinstance(me.get("login"), str) else ""
+        if valid_owner(login) and self.owner_verdict(login)[0] == OWNER_OK:  # write access confirmed, not assumed
+            return sorted(writers), login
+        return sorted(writers), None
 
     def owner_verdict(self, owner: str) -> tuple[str, str]:
         """What GitHub says about the code owner `owner` (`@login` or `@org/team`), as (verdict, reason): reads only,

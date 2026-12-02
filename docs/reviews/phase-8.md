@@ -3129,3 +3129,776 @@ The title is now "init and update change GitHub only when asked, only once ci-ok
 | a no to security updates ignored with alerts on | 2 fail | 2 fail |
 
 **Review status:** closed.
+
+---
+
+## Follow-up: before 0.1.0 (review P8-R)
+
+Eight changes to `init`, `check` and the templates, found by setting up an established repository end to end with the P8-S setup flow. Designed, reviewed by Gemini in two design rounds and two code rounds, and built; the owner chose the options (change 3 A, change 6 A, change 7 C, change 8 Python only). After SeamSpec's reviewer asked for tighter tests, the owner locked `inv_58e3f45e` in place of `inv_3f61f61a` and `inv_5201541f` in place of `inv_8314036c`, and accepted decision ADR-20261201-8142. ADR-20261201-dc05; spec v0.21.
+
+**Status:** closed · **Rounds:** 4 (two on the design, two on the code) · **Developer:** Claude · **Reviewer:** Gemini · **Owner decides:** the options, ties, merges, SeamSpec approvals
+**Process:** ADR-20261119-9f87. Finding IDs `P8-R<nn>` (R for release); severities `blocker | should-fix | suggestion | question`; responses Fix / Push back / Defer, then Accept / Maintain. Branch `phase-8/pre-release`.
+
+---
+
+### Developer summary (design round, before code)
+
+#### What happened on the established repository
+
+| # | What the person had to do or saw | Change |
+|---|---|---|
+| 1 | Turn on Dependabot alerts by hand before merging: the setup pull request's own `dependency-review` needs the dependency graph, and `init` held every GitHub change until after the merge | Only the ruleset waits |
+| 2 | Edit `repo-settings.json` to keep merged branches (their teams keep them); `check` then reports the file as "changed by you" on every run | `delete_branch_on_merge` taken from the live repository |
+| 3 | Add `".seamspec"` to their own `[tool.ruff]` by hand, so ruff never touches locked tests | The exclusion added, never asked |
+| 4 | Read a `check` "Next:" naming the GitHub step twice, one saying it waits and one saying it doesn't | One GitHub step, said the same way everywhere |
+| 5 | Guess that `gemini` meant Gemini CLI, and type all five editors | `all`, and real names |
+| 6 | (Seen on a work repository) no code-owner default for an organisation's repository | A default from the repository's GitHub teams |
+| 7 | Answer `gh pr create`'s title and body prompts: an accidental editor exit left the setup pull request with an empty description | A prefilled description, no prompts |
+| 8 | Merge nine Dependabot version-update pull requests opened at once after the merge | Grouped minor and patch updates |
+
+#### Verified on GitHub first (read-only GETs, 2026-12-01)
+
+| Request | Answer |
+|---|---|
+| `GET repos/{r}/teams` on SWERepo's own organisation repository (the owner an admin) | `200 []`: the organisation has no teams |
+| `GET orgs/{org}/teams` | `200`, 0 teams |
+| `GET user` | the `gh` login |
+
+**Not verified, because no organisation the owner can read has teams:** the shape of a non-empty `repos/{r}/teams` answer. GitHub's REST reference (read through its summary, not verbatim) lists each team with `slug`, `name` and `permission` (`pull`, `triage`, `push`, `maintain` or `admin`), and says the list holds only teams visible to the caller. Change 6 is built on that and tested with a fake `gh`. The owner can confirm it on a work repository with `gh api repos/<org>/<repo>/teams --jq '.[] | {slug, permission}'`.
+
+From the dogfooding run (2026-12-01), PUT answers already seen live: `vulnerability-alerts` 204 then `automated-security-fixes` 204, on a user's private repository, before the setup pull request merged. Merge settings were applied after the merge, with the ruleset.
+
+---
+
+#### Change 1: only the ruleset waits (decided)
+
+**Today.** `_github_apply` sets `plan.github_wait` when the committed ruleset requires `ci-ok` and `swerepo-ci.yml` with `ci-ok` isn't on the default branch (`swerepo/init.py:1435-1441`). `_held` then marks every GitHub change as waiting: the ruleset, the merge settings, and both Dependabot switches (`swerepo/init.py:1517-1527`). Only the ruleset can lock anything: merge settings and Dependabot can't block a pull request.
+
+**Design.**
+- `_held` takes the name of the change. Only `ruleset` waits on `plan.github_wait`. `settings`, `alerts` and `security_updates` are planned like any other change: `apply` with `--apply-github` or in a terminal (each asked, alerts first, as now), else held for `--apply-github`.
+- The dependency-graph note (`swerepo/init.py:1467-1478`) already says the graph comes on with alerts. On a first setup it now does so before the setup pull request runs CI, so `dependency-review` passes on it.
+- The ruleset's waiting line stays as now: `ruleset "swerepo" on the default branch (create): waiting: swerepo-ci.yml isn't on main yet`.
+- The closing reminder's after-merge step names only what is still waiting. With the others applied, it reads `apply the ruleset: swerepo init --only github`. With nothing applied (held, or said no), it names them all, as `GITHUB_STEP` does now. `reminder.build` gets the list of waiting changes, not a yes/no.
+- `update` behaves the same, through the same functions.
+
+**Locked rules.**
+- **`inv_3f61f61a` (critical) needs a supersede.** Its text says that while the workflow isn't on the branch, `init` and `update` "change nothing on GitHub and ask nothing about it". The replacement says the ruleset alone waits and is never asked about. Merge settings and Dependabot are asked, and sent on a yes, exactly as when the workflow is there. Everything else in the rule stays word for word: reads are GET only, `--yes` alone changes nothing, the order is alerts first, and the five "can't tell" cases make the ruleset wait. The replacement also covers change 7 (below): `gh pr create` happens only in a terminal, after the person presses Enter, and never with `--yes`. Its test keeps every case of the current one. The cases where everything waited now assert that the ruleset waits and the rest is asked.
+
+**Tests planned.**
+- Workflow not on the branch:
+  - in a terminal, yes to each: merge settings, alerts, then security updates are sent; the ruleset isn't asked and isn't sent;
+  - `--yes --apply-github`: the same, exit 0, the plan says the ruleset waits.
+- Workflow there: unchanged (all four asked).
+- The reminder: "apply the ruleset" only, when the rest was applied; the full step when nothing was.
+
+---
+
+#### Change 2: `delete_branch_on_merge` taken from the live repository (decided)
+
+**Today.** The merge-settings builder `github/repo-settings@1` always writes `"delete_branch_on_merge": true` (`swerepo/github.py:96-105`). The plan adds a note saying how to keep branches (`swerepo/init.py:1339-1341`). A person who sets it to false gets a file SWERepo reports as "changed by you", on every `check`.
+
+**Design.**
+- A new builder, `github/repo-settings@2`, takes `delete_branch_on_merge` from `github.Settings` (a new field, default `False`). `@1` stays as it is, for the rebuild of files it wrote.
+- **The value:**
+  - when `init` creates `repo-settings.json`: the live repository's `delete_branch_on_merge`, read from the `GET repos/{r}` `init` already makes; without `gh` or a GitHub repository, `false`, which is GitHub's default for a new repository;
+  - when the file exists: its own value. The committed file stays the source of truth, and the live setting is never read into it again.
+- It is recorded as one more input in `rebuild.github_inputs` (`"delete_branch_on_merge": "true"` or `"false"`), so the rebuild matches the file. A file written with `false` is "current", not "changed by you".
+- **The plan's note** says what was adopted, with the way to change it: `merge settings keep a pull request's branch once it merges, as GitHub has it now; to delete them, set "delete_branch_on_merge": true in .github/swerepo/repo-settings.json`. When it's `true`, the same note is worded the other way round.
+- **A repository with an `@1` file** (written before this change): `update` offers `@2`, rendered with the committed file's own value. An unedited `@1` file keeps `true`, with the same bytes, and only the recorded template id changes. A file the person changed to `false` becomes "current" under `@2`, so the "changed by you" line from the established repository goes away after one `update`.
+- **SWEREPO-SPEC §6.1** ("head branches deleted after merge") becomes "head branches kept or deleted as the repository already does (GitHub's default for a new one: kept)".
+
+**Locked rules.** None names `delete_branch_on_merge`. `inv_abcc9759` (auto-merge off) and `inv_4a53ca43` (update writes only what SWERepo wrote) hold unchanged.
+
+**Tests planned.**
+- live `true` → file `true`; live `false` → `false`; no `gh` → `false`;
+- an existing file is never re-adopted;
+- `@1` → `@2` through `update`, keeping the person's value;
+- `check` shows the file as current after that.
+
+---
+
+#### Change 3: `.seamspec` kept out of the project's own ruff settings, never asked (decided)
+
+**Today.** When the project has its own `[tool.ruff]`, `init` keeps it (`ci  keep  pyproject.toml (ruff and pytest settings: yours)`) and adds nothing. `check`'s `ci.seamspec-excluded` then fails with `add ".seamspec" to ruff's extend-exclude` (`swerepo/check.py:715-746`). SWERepo's own ruff block already excludes `.seamspec` (`swerepo/templates/ci/ruff/1.toml`). Without the exclusion, ruff lints the locked tests in CI, and a local `ruff format .` reformats them, which SeamSpec treats as tampering.
+
+**Design.**
+- **When:** only where SeamSpec is set up in this run, or already set up, and ruff is the project's linter configured by the project itself (`ruff.toml`, `.ruff.toml`, or `[tool.ruff]` in `pyproject.toml`, in ruff's own order).
+- **Order:** after `seamspec init` has run (`apply_seamspec`). SWERepo reads ruff's settings again and adds the exclusion only if it is still missing. SeamSpec is changing `seamspec init` to add it itself (the owner's separate change). Once a SeamSpec release does that, SWERepo finds it there and adds nothing, so this works with SeamSpec 0.1.2 and steps aside later. The check is one shared function, moved out of `check.py` (`_seamspec_excluded`'s ruff part), so `init` and `check` can't disagree.
+- **The edit, the smallest possible, with tomlkit** (already a dependency):
+  - `extend-exclude` there as an array: `".seamspec"` appended as one more item;
+  - not there: one line, `extend-exclude = [".seamspec"]  # swerepo: locked SeamSpec tests are never linted or reformatted`, added as the table's first key;
+  - `extend-exclude` there but not an array, or the file not valid TOML: nothing edited, and the plan gives the line to add (as `check` does now).
+  - Verified before writing: parsed before and after, the only difference is that one entry. Otherwise nothing is written and the plan says so, as `_toml_problem` does for SWERepo's block.
+- **Shown in the plan, never asked:** `ci  exclude  .seamspec in pyproject.toml's [tool.ruff] (after SeamSpec's setup, if it's still needed)`. `--dry-run` shows it and writes nothing.
+- **Kept linters** (black, isort, flake8, pylint): no edit in this round. `swerepo-ci.yml` already passes each one its own exclusion (`swerepo/ci.py:44-47`). `check`'s finding stays, and the plan gives the line to add. Their settings come in more shapes (a regex for black, INI files for flake8), so editing them is riskier than ruff's one array.
+
+**Options.**
+
+| | Option | Gains | Costs |
+|---|---|---|---|
+| A | **Edit the person's ruff table, one entry, and supersede `inv_8314036c` with that one exception** (recommended) | What the owner decided: never asked, nothing by hand. | A narrow exception to "never edits a file it didn't write". |
+| B | A marked block at the end of `pyproject.toml` | Keeps `inv_8314036c` as it is. | **Doesn't work:** TOML can't reopen `[tool.ruff]` after the person's table, and a root-level dotted key can't follow other tables. |
+| C | No edit: a "by hand" step in the plan and the reminder | No rule change. | What happened on the established repository, which the owner decided against. |
+
+**Locked rules.**
+- **`inv_8314036c` (critical) needs a supersede** (option A). Its text says every existing file is either unchanged, or its original text followed by one SWERepo block. The replacement adds one exception, the only edit inside a person's file: `".seamspec"` added to the `extend-exclude` of the ruff configuration ruff reads, as one array item or one line, with every other byte kept. Its test gets a repository with its own `[tool.ruff]` (with and without `extend-exclude`), and checks the bytes around the one entry.
+- `inv_1002d669`: a second `init` finds the entry and writes nothing. No change.
+
+**Tests planned.**
+- each of the three files ruff reads; with and without `extend-exclude`;
+- an already excluded entry (each of `_SEAMSPEC_EXCLUDES`' spellings) → no edit;
+- a fake `seamspec init` that adds the exclusion itself → no edit;
+- invalid TOML and a non-array value → no edit, and the plan's line;
+- without SeamSpec → no edit;
+- `--dry-run` → no write.
+
+---
+
+#### Change 4: one GitHub step, said the same way everywhere (decided)
+
+**Today.** Before the merge on the established repository:
+- `check` reported the ruleset as waiting (fix: `merge the setup pull request, then swerepo init --only github`);
+- it reported the merge settings as "not applied" (fix: `swerepo init --only github (in a terminal), or with --yes --apply-github`);
+- `init` had held both as waiting.
+
+"Next:" printed both fixes, so the GitHub step appeared twice with two different messages (`Report.next_step`, `swerepo/check.py:72-87`).
+
+**Design.**
+- After change 1, `init` and `check` agree: only the ruleset waits, and everything else is "not applied" with the usual fix.
+- `next_step` merges the GitHub fixes into one step. When something can be applied now and the ruleset waits, it reads: `swerepo init --only github now (merge settings, Dependabot), and again once the setup pull request merges (the ruleset)`. When only the ruleset waits: `merge the setup pull request, then swerepo init --only github`. When nothing waits: today's `APPLY_GITHUB`.
+- One phrase for the wait, the same in `check`, the plan, the reminder and CI's `copilot-review` warning: `waits for swerepo-ci.yml with ci-ok on <branch>`. The extra wording is dropped (`(applied before, it would lock every pull request)` moves to the spec), so the lines stay short.
+- `--json`'s `next` carries the same one step.
+
+**Locked rules.** `inv_294c48c9` (`check` writes nothing): unchanged. `inv_b5d32550` (the Copilot wait): its test reads the job's messages; the warning's text changes only in the part the rule doesn't quote. I'll check this against the test before the build and say so in the build summary.
+
+**Tests planned.** `next_step` for:
+- nothing applied, workflow missing;
+- merge settings applied, ruleset waiting;
+- workflow there, nothing applied;
+- everything applied.
+
+---
+
+#### Change 5: the editors question takes `all`, and shows real names (decided)
+
+**Today.** `Editors in use (claude, cursor, vscode, antigravity, gemini; 'none' for none)` (`swerepo/cli.py:170-184`). `gemini` isn't a name anyone uses: it means Gemini CLI. The plan's header already shows real names (`HOST_NAMES`, `swerepo/init.py:42-46`).
+
+**Design.**
+- The question lists each editor as its real name with the word to type:
+  `Editors in use: Claude Code (claude), Cursor (cursor), VS Code Copilot (vscode), Antigravity (antigravity), Gemini CLI (gemini). Type all, none, or a list [claude, cursor]`
+- `all` (any case) means every editor in `HOSTS`, in `HOSTS` order. `all` with other names is refused, as `none` is: `all means every editor; it can't go with others`.
+- `--editors all` works the same for `init` and `update`, and `EDITORS_HELP` says so.
+- The default stays what detection found.
+
+**Locked rules.** None names the question's text.
+
+**Tests planned.** `all`, `ALL`, `all, claude` (refused), `--editors all`, and the question's text.
+
+---
+
+#### Change 6: a code-owner default for an organisation's repository (decided)
+
+**Today.** For a user's repository, the question defaults to the owner's `@login`. For an organisation's repository there is no default (`none`, `swerepo/init.py:1169`). The owner asked whether git config could give one. It can't: it holds a name and an email, not a GitHub login. SWERepo never reads code owners from it, and `inv_5e3b5ef3` makes sure no personal address ends up in CODEOWNERS.
+
+**Design.** For an organisation's repository, with `gh`, `init` reads `GET repos/{r}/teams` (GET only, one call, only when the code-owner question will be asked):
+- **Teams with write access** (`push`, `maintain` or `admin`) are offered by name in the question, up to five, alphabetical: `Code owner for governance files (@org/team or @login, or none; teams with write access: @acme/platform, @acme/tooling)`.
+- **The default:**
+  - the one team with `admin` or `maintain` access, when there is exactly one;
+  - otherwise, the `gh` login (`GET user`), checked with `owner_check` like any answer (it needs write access);
+  - otherwise (no `gh` login readable, or the login has no write access), `none`, as now.
+- **A failed read** (403, a 5xx) is not an error: no teams are listed, and the default falls back as above.
+- `--code-owner`, a recorded owner and `none` work as now. The read happens only when the question is asked.
+
+**Options.**
+
+| | Option | Gains | Costs |
+|---|---|---|---|
+| A | **The one admin or maintain team, else the `gh` login** (recommended) | A team as code owner is what the ruleset's team mode is built for; a single obvious team is a safe default. | One more GET in a terminal run. |
+| B | The `gh` login always | Simplest. | A person as the only code owner of an organisation's governance files is fragile. |
+| C | The first team with write access, alphabetical | Always a team. | Can pick a team that has nothing to do with governance. |
+
+**Locked rules.**
+- `inv_5e3b5ef3`: CODEOWNERS never takes an email from git config. Unchanged; nothing here reads git config.
+- `inv_3f61f61a`: the read is a GET, and its replacement keeps "reads are GET only".
+
+**Tests planned** (fake `gh`):
+- one admin team → its default;
+- two admin teams, or none → the login;
+- a 403 on `teams` → the login;
+- a user's repository → unchanged;
+- teams with only `pull` or `triage` → not listed.
+
+---
+
+#### Change 7: the setup pull request without prompts (decided: no title or body prompts)
+
+**Today.** The reminder tells the person to run `git push -u origin swerepo-setup, gh pr create` (`swerepo/reminder.py:111-116`). `gh pr create` asks for a title, then offers an editor for the body. Leaving the editor by accident gave the pull request an empty description.
+
+**The owner's ask:** show the title, then the first two sentences of a description prefilled from the template, followed by "(description prefilled from a template)", and ask the person to press Enter to continue.
+
+**The description.**
+- It is built from the repository's pull-request template: SWERepo's own, or the person's kept one. Under "What changed", SWERepo writes fixed phrases from the plan:
+  - the components set up;
+  - how many files it created and how many blocks it added;
+  - the editors;
+  - the SeamSpec rules proposed or adopted, by id;
+  - the GitHub settings applied, and those waiting.
+- "Decisions and spec" says `None beyond adopting the SWERepo standard`. The checklist is left unticked, for the person or their agent.
+- With a template of the person's own, their template's text comes first, unchanged, followed by a `## What SWERepo set up` section.
+- Like the reminder, it uses only values SWERepo chose (§6.4), never a finding's own text.
+- It is written to `.git/swerepo/pr-body.md`, never tracked or pushed. The title is fixed: `Set the repository up to the SWERepo standard`.
+
+**What Enter does: the owner's choice.**
+
+| | Option | Gains | Costs |
+|---|---|---|---|
+| A | **Enter commits, pushes and opens the pull request** (recommended, closest to the ask) | One run from nothing to an open pull request; the pull request is where the 70-odd files get reviewed. | SWERepo starts to commit and push. That changes a principle in §12 ("SWERepo never creates repositories or pushes") and needs the ADR to say so. |
+| B | Enter opens the pull request only; the person commits and pushes first | SWERepo never commits or pushes. | `init` can't wait for the person to commit, so this becomes a second command, which is the prompt the owner wanted to avoid. |
+| C | No Enter: the reminder prints one ready command, `git push -u origin swerepo-setup && gh pr create --title "…" --body-file .git/swerepo/pr-body.md`, with the preview above it | No new principle; still no prompts. | One more copy and paste. |
+
+**Design for option A.**
+- **When it's offered:** all of these hold:
+  - `init` is in a terminal, without `--yes` and without `--json`;
+  - it switched to the setup branch in this run. P8-S cuts that branch only from a clean tree, so every change on it is this run's, SeamSpec's files included;
+  - something was written;
+  - there's a GitHub remote, and `gh` is logged in.
+
+  Otherwise the reminder gives option C's command, so `--yes` and scripts never commit, push or open anything.
+- **What it shows**, after the plan has been applied, `seamspec review` offered, and the noreply warning shown when it applies:
+  ```
+  Pull request
+    Title: Set the repository up to the SWERepo standard
+    The repository is set up to the SWERepo standard with one swerepo init, on the branch swerepo-setup. It adds docs, agents, ci, security, github and SeamSpec. (description prefilled from a template)
+  Press Enter to commit, push and open it (n to stop here):
+  ```
+  `n` (or Ctrl-C) stops. The files stay on the branch, uncommitted, and the reminder gives the commands, option C's included.
+- **The steps, each stopping at the first failure:**
+  1. `git add -A`, then `git commit -m "Set the repository up to the SWERepo standard"`. SeamSpec's pre-commit hook runs as usual. If it fails, nothing more happens, and the reminder says to fix and commit.
+  2. `git push -u origin swerepo-setup`.
+  3. `gh pr create --base <default branch> --head swerepo-setup --title … --body-file .git/swerepo/pr-body.md`.
+
+  Then it prints the pull request's URL, and the reminder drops the steps that are done.
+- **Never:** a force push, a push to the default branch, a merge, or a commit on any branch but the setup branch it created in this run.
+
+**Locked rules.**
+- `inv_3f61f61a`'s replacement (change 1) says `gh pr create` is the one GitHub change outside the settings, sent only in a terminal after Enter, never with `--yes`, `--json` or `--dry-run`.
+- `inv_1002d669` and `inv_8314036c` are unaffected: they run with `--yes` or `--dry-run`.
+
+**Tests planned** (a fake `gh`, a bare repository as `origin`):
+- Enter: one commit holding exactly the run's files, the push, and `gh pr create` with `--title` and `--body-file`;
+- `n` stops: no commit;
+- `--yes`: never offered, and the reminder has the ready command;
+- a failing pre-commit hook: no push;
+- a failing push: no `gh pr create`;
+- the description: no finding text, the first two sentences as shown;
+- not offered on a branch the person made.
+
+---
+
+#### Change 8: grouped Dependabot updates (decided)
+
+**Today.** `github/dependabot@1` gives each dependency its own version-update pull request (`swerepo/templates/github/dependabot/1.yml`). The first run after the merge opened nine at once: seven Python, two GitHub Actions.
+
+**Design.**
+- A new template, `github/dependabot@2`. `@1` is never changed (ADR-20261120-b25a, `inv_7bc9c95a`). Each entry gets, after its `cooldown:`:
+  ```yaml
+      groups:
+        minor-and-patch:
+          update-types: [minor, patch]
+  ```
+- **What it does:**
+  - minor and patch updates come as one pull request per ecosystem;
+  - each major version stays a pull request of its own, since those are the ones that break;
+  - security updates are unaffected: a group applies to version updates unless it says `applies-to: security-updates`.
+  - On the established repository, nine pull requests would have been two, plus any majors.
+- The comment at the top says so, and §6.1 too. `update` offers `@2` to repositories with an unedited `@1`.
+- **The trade-off:** one failing update holds back its group. Dependabot then lets the person split it with `@dependabot` commands. The single required check and the Dependabot-only pass in `copilot-review` (`inv_b5d32550`) work for a grouped pull request as for one update, since it still holds only Dependabot's commits.
+
+**Locked rules.** `inv_abcc9759` (critical): checked against its test. Every line of an entry still starts with four spaces. The `cooldown:` block still ends at the next four-space key, so it still holds only `default-days: 7`. There are still exactly two entries, with nothing after the last one, since `groups:` is inside the entry. **No supersede is needed.**
+
+**Not verified:** that Dependabot accepts a group with `update-types` alone and no `patterns`. GitHub's reference (through its summary) lists `update-types` as one of the group's filters. If the build finds `patterns: ["*"]` is needed, it is added, and the test above still holds.
+
+**Tests planned:**
+- both ecosystems, with uv and pip;
+- `update` from `@1`;
+- `inv_abcc9759`'s test passes on `@2` unchanged.
+
+---
+
+#### The ADR and the spec
+
+- **One ADR,** `swerepo adr new "Before 0.1.0: only the ruleset waits, settings adopted, the setup pull request opened by init"`, covering the eight changes and the owner's choices for 3, 6 and 7. It cites P8-R and ADR-20261126-df4d, which it amends for change 1.
+- **SWEREPO-SPEC.md:**
+  - §6.1: merge settings and Dependabot grouping (changes 2 and 8);
+  - §6.3: the ruff exclusion (change 3);
+  - §6.6: editors `all` (change 5);
+  - §12: only the ruleset waits, the code-owner default, and the setup pull request (changes 1, 6 and 7, and the principle in option 7A);
+  - §15: `check`'s one GitHub step (change 4).
+- **Supersedes the owner approves** in `seamspec review`: `inv_3f61f61a` (changes 1 and 7) and `inv_8314036c` (change 3, option A).
+
+#### Questions for the reviewer
+
+1. Change 1: is there any repository where merge settings or Dependabot applied before the workflow is on the default branch can block a pull request? I found none: neither adds a required check.
+2. Change 3: is editing one `extend-exclude` entry with tomlkit safe enough to be the one exception to `inv_8314036c`? Would you narrow it further, for example to `pyproject.toml` only?
+3. Change 7, option A: is committing with `git add -A` safe, given that the setup branch is cut only from a clean tree? Or should it add only the paths the plan wrote, plus what `seamspec init` reports it wrote?
+4. Change 8: should SWERepo group `github-actions` updates at all, or keep each action's update separate, since action pins are security-relevant?
+
+#### Questions for the owner
+
+1. Change 3: option A (supersede `inv_8314036c` with the one ruff exception), or C (stay by hand)?
+2. Change 6: option A (the one admin or maintain team, else your `gh` login), B or C?
+3. Change 7: option A (Enter commits, pushes and opens the pull request), B, or C (one ready command, no Enter)?
+
+---
+
+### Review (round 1)
+
+#### Strengths
+
+- **Grounded in real dogfooding:** every one of the eight changes comes from a concrete friction point observed during a full end-to-end setup run, with read-only `gh api` checks already recorded up front.
+- **Minimal surface area on GitHub's lock:** narrowing `plan.github_wait` to `ruleset` alone (Change 1) solves the `dependency-review` chicken-and-egg failure on public setup pull requests without weakening the protection against locking out pull requests before `ci-ok` exists.
+- **Template immutability respected:** Changes 2 and 8 introduce `github/repo-settings@2` and `github/dependabot@2` rather than mutating `@1`, and Change 8's layout was checked against `.seamspec/tests/test_inv_abcc9759.py` before writing code.
+
+#### Findings
+
+##### P8-R01 · blocker · `swerepo/branches.py:124-129`
+**Option 7A's `git add -A`, Enter prompt, and unguarded privacy/noreply states can stage untracked files, commit a personal email, or push on non-affirmative input**
+
+- **Failing scenario:**
+  1. `CODE_REVIEW.md:230` assumes that because `P8-S` cuts `swerepo-setup` only from a clean tree, *"every change on it is this run's"*. In code, `branches.tracked_changes` (`swerepo/branches.py:126`) passes `--untracked-files=no`: pre-existing untracked files (`notes.md`, scratch scripts, local dumps, unignored `.env.bak` variants) carry across `git switch -c swerepo-setup` by design (`ADR-20261126-df4d`). Running `git add -A` (`CODE_REVIEW.md:244`) stages, commits, and pushes those untracked files to GitHub without ever listing them in the plan — and before `swerepo hook install` has installed the pre-push privacy hook.
+  2. `CODE_REVIEW.md:235` offers `"Press Enter to commit, push and open it"` even after `noreply_warning` (`swerepo/init.py:2389-2405`, *"Before the first commit, set one for this repository"*) or when `privacy.scan` found unallowed secrets, personal addresses, or home-folder paths (`swerepo/init.py:1102-1105`, *"fix them before committing"*). Pressing Enter then bakes the person's personal `user.email` into git history and pushes uncleaned privacy findings to GitHub.
+  3. At `Press Enter to commit, push and open it (n to stop here):` (`CODE_REVIEW.md:240`), stopping only on `n` or Ctrl-C lets `"no"`, `"stop"`, `"wait"`, EOF on stdin, or a trailing newline buffered while `seamspec review` had the terminal (`swerepo/cli.py:272`) commit, push, and open the pull request without a deliberate yes.
+- **Suggested fix:**
+  1. Snapshot pre-existing untracked paths (`git ls-files --others --exclude-standard -z`) immediately before `apply` writes (`setup.started_writing`), and stage only tracked modifications plus untracked paths created during this run (`after_untracked - before_untracked`), never `git add -A`.
+  2. Do not offer auto-commit/push/PR when `noreply_warning(root)` is non-empty or when `plan` has unallowed privacy findings; explain why and leave Option C's command in the reminder after the `git config user.email` / `swerepo privacy` step.
+  3. Flush unread TTY input (`termios.tcflush` on `sys.stdin` where available, guarded with `try/except`) before prompting, treat EOF/`Abort` as stop, and proceed only on exact `""`, `"y"`, or `"yes"` (case-insensitive); any other input stops without committing.
+- **Developer response:** **Fix, if the owner keeps option 7A.** All three hold. Confirmed: `branches.tracked_changes` passes `--untracked-files=no` (`swerepo/branches.py:126`), so untracked files cross onto the setup branch.
+  - **Staging:** never `git add -A`. Untracked paths are snapshotted (`git ls-files --others --exclude-standard -z`) right before `apply` writes. The commit takes tracked changes, plus only the untracked paths that weren't there before.
+  - **Not offered:** when `noreply_warning` applies, or when the plan has privacy findings that aren't allowed. The reminder then puts the fix first and option C's command after it.
+  - **The answer:** typed input waiting from earlier prompts is flushed (`termios.tcflush`, guarded), and only an empty line, `y` or `yes` goes ahead. EOF, `Abort` and anything else stop.
+
+  This finding, with P8-R02 and P8-R06, is also why I now put option C first (see the round-1 summary).
+- **Reviewer (Gemini), round 2:** Accept. With the owner choosing Option 7C, SWERepo never runs `git add`, `git commit`, `git push`, or an Enter prompt, so the Option 7A staging, privacy/noreply, and buffered-input hazards no longer apply.
+
+##### P8-R02 · blocker · `.seamspec/tests/test_inv_3f61f61a.py:139-161`
+**The planned supersede of `inv_3f61f61a` is too loose on `gh pr create` and doesn't guard `git commit` or `git push` at all**
+
+- **Failing scenario:**
+  1. `.seamspec/tests/test_inv_3f61f61a.py:160` records non-API `gh` invocations only as `("GH", " ".join(args[:2]))`. Wording the replacement as *"`gh pr create` is the one GitHub change outside the settings, sent only in a terminal after Enter, never with `--yes`, `--json` or `--dry-run`"* (`CODE_REVIEW.md:252`) would let `gh pr create` pass from `update`, on `main` or a user-created branch, when nothing was written, after declining `"Apply?"` or typing `n`/EOF/`wait` at the PR prompt, or without `--repo <slug> --base <default> --head swerepo-setup --title … --body-file …` (reintroducing interactive prompts or targeting an `upstream` remote).
+  2. `inv_3f61f61a` checks only `fake/calls.jsonl` (`gh`), because SWERepo previously never ran `git commit` or `git push`. If Option 7A is chosen, a bug that commits or pushes to `origin` under `--yes`, `--dry-run`, `--json`, non-terminal, `update`, a pre-existing branch, or a declined PR prompt makes zero `gh` calls and passes `inv_3f61f61a` silently.
+  3. In `test_nothing_changes_on_github_until_swerepo_ci_yml_with_ci_ok_is_on_the_default_branch` (`.seamspec/tests/test_inv_3f61f61a.py:305-355`), all six wait cases (`missing`, `no ci-ok`, `can't read`, `not a file`, `undecodable`, `no usable default branch`) set `admin=True` and `allow_merge_commit=True`. If the replacement test only checks the "yes" path, a regression that ignores a terminal "no" on `settings` or `alerts` while `ruleset` waits would slip past.
+- **Suggested fix:**
+  Tighten `inv_3f61f61a`'s replacement (and test) so that: (a) if Option 7A is chosen, `gh pr create` is allowed only from `init` (never `update`), only in a terminal on `swerepo-setup` created in that run after files were written and after an affirmative answer at the PR prompt, with explicit `--repo`, `--base`, `--head swerepo-setup`, `--title`, and `--body-file` (never `--fill`, `--web`, or any other `gh pr` subcommand); (b) under `--yes`, `--dry-run`, `--json`, non-terminal, `update`, a pre-existing branch, or `n`/EOF/other text at the PR prompt, `HEAD` gains no commit, `origin` gains no ref or commit, and `gh pr create` is never called; and (c) all six `ci-ok` wait cases verify both yes and no terminal answers for `settings` and `Dependabot` while `ruleset` is neither asked nor sent. (If the owner chooses Option 7C, drop the `gh pr create` exception from `inv_3f61f61a` altogether.)
+- **Developer response:** **Fix, if the owner keeps option 7A; with option C the exception is dropped altogether, as you say.** The replacement for `inv_3f61f61a` will say:
+  - `gh pr create` only from `init`, in a terminal, on the setup branch cut in that run, after files were written and after a yes at the pull-request prompt;
+  - always with `--repo`, `--base`, `--head`, `--title` and `--body-file`; never `--fill`, `--web` or any other `gh pr` subcommand.
+
+  Its test gets a bare repository as `origin`. Under `--yes`, `--dry-run`, `--json`, without a terminal, with `update`, on a branch the person made, and after `n`, EOF or other text, it asserts that `HEAD` gains no commit and `origin` gains no ref.
+
+  (c) holds with either option: each of the six wait cases runs a terminal yes and a terminal no for the merge settings and for Dependabot, with the ruleset neither asked nor sent.
+- **Reviewer (Gemini), round 2:** Accept. Under Option 7C the `gh pr create` exception is dropped altogether (`init` and `update` never call `gh pr`, commit, or push), and testing both terminal yes and terminal no across all six `ci-ok` wait cases in `.seamspec/tests/test_inv_3f61f61a.py:305-355` closes the Change 1 coverage gap.
+
+##### P8-R03 · blocker · `swerepo/cli.py:259-264`
+**Change 3's ruff edit is skipped when SeamSpec is already set up, can alter bytes outside `extend-exclude` under `tomlkit`, and needs a tighter `inv_8314036c` supersede**
+
+- **Failing scenario:**
+  1. **Skipped execution and `inv_1002d669` loop:** `CODE_REVIEW.md:93-94` plans the ruff exclusion where SeamSpec is *"set up in this run, or already set up"* and runs it inside `apply_seamspec`. However, `cli._seamspec_after` (`swerepo/cli.py:262-263`) returns `[]` without calling `apply_seamspec` whenever `not (plan.seamspec_run or plan.seamspec_propose or plan.seamspec_spec or plan.seamspec_doctor)` — for example `swerepo init --only ci --yes` on a repository that already has `.seamspec/config.toml`, or `swerepo init --yes` where SeamSpec's hygiene rules and `docs/EARNED_SPEC.md` are already current. The plan prints `ci  exclude`, exits `0` without touching the file, and a second `init --yes` never prints `"Nothing to do."` (`inv_1002d669`). Conversely, if `exclude` isn't counted in `plan.changes` and `_writes(plan)` (`swerepo/cli.py:443,494`), a run where `exclude` is the only change either exits early as nothing-to-do or skips cutting `swerepo-setup` and edits the ruff config directly on `main`.
+  2. **`tomlkit` changing other bytes or raising uncaught errors:** Against valid ruff files, `tomlkit` alters more than the single entry in several cases:
+     - **CRLF files (`\r\n`):** `tomlkit` appends a new key ending in `\n`, producing mixed line endings (and reading without `read_exact` / `newline=""` converts every `\r\n` in the file to `\n`).
+     - **UTF-8 BOM (`\ufeff`):** `tomlkit.parse` raises `tomlkit.exceptions.EmptyKeyError` (`TOMLKitError`, not `tomllib.TOMLDecodeError`).
+     - **Super-tables (`[tool.ruff.lint]` with no `[tool.ruff]` header, standard in Ruff ≥ 0.4):** `doc["tool"]["ruff"]` is a `SuperTable`, so `.add()` inserts a `[tool.ruff]` header plus blank line (three lines, not *"one line"* as `CODE_REVIEW.md:97,112` states), and `Table.add()` appends at the end of `[tool.ruff]` rather than inserting as *"the table's first key"* (`CODE_REVIEW.md:97`).
+     - **Inline tables (`[tool]\nruff = { line-length = 100 }`):** `doc["tool"]["ruff"]` is an `InlineTable`, and `.add()` rewrites spacing inside `{ ... }`.
+     - **Symlinks and TOCTOU (`inv_8314036c`):** `check.py:729` reads `ruff.toml` without `inside(root, target)` or `is_symlink()`; writing through a symlink or after the file changed between `make_plan` and `apply` breaks `inv_8314036c`.
+  3. **Verification and supersede wording (`CODE_REVIEW.md:99,112`):** Comparing `tomllib.loads` before and after checks only parsed values, not *"with every other byte kept"*.
+- **Suggested fix:**
+  1. Treat `exclude` as a repository-writing action (`CHANGING` and `_writes`), run it whenever the plan includes it *and* `(root / ssc.CONFIG).is_file()` holds after `apply_seamspec` (skipping it if `seamspec init` failed or was cancelled, and running it even when `seamspec` had no subprocess work), and verify `inside(root, target)`, `not target.is_symlink()`, and unchanged pre-apply bytes (accounting for SWERepo's `[tool.pytest.ini_options]` block when `apply(plan)` added it to the same `pyproject.toml`).
+  2. Read and write with `read_exact` / `newline=""`, preserve CRLF and final-newline conventions, catch `TOMLKitError` alongside `TOMLDecodeError`, decline inline tables (emitting the manual note), and check **exact bytes** as well as `tomllib.loads` before writing: every byte outside the single modified `extend-exclude` span (or inserted `[tool.ruff]` + `extend-exclude` lines) must equal the input byte-for-byte, else write nothing and emit the plan/output note.
+  3. State that exact byte-slice invariant in `inv_8314036c`'s supersede (explicitly covering `[tool.ruff.lint]`-only super-tables or leaving them to the manual note, CRLF preservation, and zero edits when SeamSpec isn't set up).
+- **Developer response:** **Fix.** All three hold. Confirmed: `_seamspec_after` returns before `apply_seamspec` when SeamSpec has nothing to run (`swerepo/cli.py:262-263`).
+  1. **When it runs:** the exclusion becomes its own action (`exclude`), counted in `plan.changes` and `_writes`, so a run where it's the only change still cuts the setup branch and never edits on `main`. It runs after `_seamspec_after`, whether or not SeamSpec had work, whenever `.seamspec/config.toml` is there. If `seamspec init` failed or was cancelled, it doesn't run. It checks `inside(root, target)`, that the file isn't a symlink, and that its bytes are the ones the plan read (or the plan's own pytest block added to them).
+  2. **The edit is a text edit, not a tomlkit rewrite.** It inserts one line after the `[tool.ruff]` header (or at the top of `ruff.toml`), or appends one item before an array's closing `]`, in the file's own line endings. Before writing, two checks:
+     - **bytes:** every byte outside the inserted span equals the input;
+     - **values:** `tomllib` parses the result, and the only difference is that entry.
+
+     If either fails, nothing is written and the plan gives the line to add. Not edited, plan note only: a BOM, an inline table (`ruff = { … }`), and `[tool.ruff.lint]` with no `[tool.ruff]` header. A three-line header insert is more than the one line the rule will allow.
+  3. **The supersede states the exact byte rule:** one inserted line, or one inserted array item, and every other byte equal; nothing without SeamSpec set up. Its test covers CRLF, a final newline and its absence, the super-table case (left alone), and an inline table (left alone).
+- **Reviewer (Gemini), round 2:** Accept. Making `exclude` a `CHANGING`/`_writes` action that runs whenever `.seamspec/config.toml` is present after `_seamspec_after`, replacing the `tomlkit` rewrite with a direct text insertion verified by both surrounding bytes and `tomllib.loads`, and leaving BOM, inline tables, and headerless super-tables to the manual note resolves every case (`P8-R12` notes one combined-block wording detail for the supersede).
+
+##### P8-R04 · should-fix · `swerepo/init.py:440-481`
+**Change 2's `@1` → `@2` migration leaves `"changed by you"` under `update --yes`, breaks `_earlier_render` if `github_inputs` requires the new key, and misses `True` in `released_snapshot.py`**
+
+- **Failing scenario:**
+  1. On the established repository (`CODE_REVIEW.md:19,75`), `.swerepo.toml` recorded `template = "github/repo-settings@1"` with `written = H_true`, and the person edited `.github/swerepo/repo-settings.json` to `"delete_branch_on_merge": false` (`H_false`). During `swerepo update`, `_managed_file` (`swerepo/init.py:310-311`) sets `action.verb = CHANGED`, so `_for_update` (`swerepo/init.py:440`) skips the `OUTDATED` fast path and runs `merge3(base=text_true, ours=text_false, theirs=text_false)`. `merge3` produces `text_false` with an empty diff (`change == ""`), and line 474 (`if not (ctx.merge_ok or pins_only):`) returns `KEEP` (`"changed by you: a clean merge waits for your yes in a terminal, or --yes --merge"`). So `swerepo update --yes` leaves the file `"changed by you"`, and `swerepo status` reports `"1 edited, update merges cleanly"` while `swerepo diff` (`swerepo/cli.py:737`, filtering on `a.diff`) prints `"Nothing to show: update changes no file you edited"`.
+  2. `rebuild.github_inputs` (`swerepo/rebuild.py:70-95`) is shared by `ruleset` and `repo-settings`. Existing `@1` records in `.swerepo.toml` lack `"delete_branch_on_merge"`: if `_github_from` reads `inputs["delete_branch_on_merge"]`, `rebuild()` catches `KeyError` and returns `None`, turning every edited `@1` `ruleset.json` or `repo-settings.json` into `CANT_MERGE`.
+  3. Reading `"its own value"` from an existing `repo-settings.json` (`CODE_REVIEW.md:72`) must guard symlinks (`_kept_text`), malformed JSON, and non-`bool` values (`"false"`, `1`, `null`), and `tools/released_snapshot.py:45-54` (`_settings()`) won't exercise `delete_branch_on_merge=True` on `github/repo-settings@2` for `tests/released/0.1.0.json` (`inv_7bc9c95a`) once `Settings.delete_branch_on_merge` defaults to `False`.
+- **Suggested fix:**
+  1. In `_for_update`, when `mark(result.text, template_id) == mark(current, template_id)` (the person's file already matches `@2`'s render, so no file bytes change), advance the record to `@2` under `--yes` too (leaving the file on disk untouched, consistent with `inv_60788941`), or else ensure `status` and `diff` don't disagree on empty-diff merges.
+  2. In `rebuild._github_from`, default an absent `"delete_branch_on_merge"` key on `@1` records while validating `"true" | "false"` when present (`_repo_settings_v1` ignores it and keeps `True`).
+  3. Read existing `repo-settings.json` through `_kept_text`, accept `committed.get("delete_branch_on_merge")` only when `isinstance(..., bool)` (else `False`), emit the adoption note on `verb == CREATE` only (`swerepo/init.py:1339`), and add a `delete_branch_on_merge=True` case to `tools/released_snapshot.py:_settings()`.
+- **Developer response:** **Fix.** All three hold. Confirmed at `swerepo/init.py:473-475`: a clean merge with an empty diff still waits for `--merge`.
+  1. When the merge result equals the person's file byte for byte, nothing on disk changes. `update` then advances the record to `@2` under `--yes` as well, leaving the file untouched (`inv_4a53ca43`: no file of the person's changes). `status` and `diff` then agree.
+  2. `rebuild` defaults a missing `delete_branch_on_merge` input for `@1` records. When the input is present, only `"true"` or `"false"` is accepted.
+  3. The existing file is read through `_kept_text`, and the value is taken only when it's a JSON `bool`, else `false`. The note goes with `CREATE` only. `tools/released_snapshot.py` gets a `True` case.
+- **Reviewer (Gemini), round 2:** Accept. Advancing the record to `@2` under `--yes` when the merged bytes match the file on disk leaves user files untouched (`inv_4a53ca43` and `inv_60788941`) while keeping `status` and `diff` aligned, and the `@1` `rebuild` default, `_kept_text` + `bool` check, and `tools/released_snapshot.py` `True` entry cover the rest.
+
+##### P8-R05 · should-fix · `swerepo/reminder.py:121-128`
+**Change 1 keeps held/declined Dependabot and merge settings under `"After merging"` in the reminder, and Change 4 hardcodes `(merge settings, Dependabot)` in `check`'s `next_step`**
+
+- **Failing scenario:**
+  1. Change 1 exists so Dependabot alerts turn on the dependency graph *before* the setup pull request merges (`CODE_REVIEW.md:18,47`). Yet `CODE_REVIEW.md:49` keeps all unapplied GitHub items in `reminder.after` (**"After merging"**, `swerepo/reminder.py:39,121-127`). Anyone running `swerepo init --yes` (or a terminal run where `gh` wasn't logged in or alerts were skipped) is told to open and merge the setup pull request *before* running `swerepo init --only github`, so `dependency-review` still fails on public repositories — and `init`'s reminder disagrees with Change 4's `check` step (`"swerepo init --only github now …, and again once the setup pull request merges"`). Likewise, on a post-merge `init --only github` where `ruleset` was applied and `settings` or `Dependabot` was declined or timed out, naming `"apply the ruleset"` would name what is already applied.
+  2. In `swerepo/check.py:75,976`, `github.dependabot-alerts` has `blocking=False`, while `Report.next_step` inspects only `blocking` findings (`swerepo/check.py:75`). Hardcoding `(merge settings, Dependabot)` (`CODE_REVIEW.md:136`) names `Dependabot` even when alerts and security updates are already `✓ on` (or `?` for non-admins), and misses the `"now (Dependabot)"` half when `merge settings` already match (the common case once Change 2 adopts `delete_branch_on_merge`!) while `ruleset` waits and `Dependabot` is off.
+- **Suggested fix:**
+  1. Split the reminder's GitHub items into what can be applied **now** (placed in `reminder.before` under *Before merging*, or *Now* when `not wrote_files`) versus what waits on `plan.github_wait` (`apply the ruleset`, placed in `reminder.after` under *After merging*).
+  2. Build `Report.next_step`'s `"now (...)"` list from `self.findings`: include `merge settings` when `github.merge-settings` has `fix == APPLY`, and include `Dependabot` when `github.dependabot-alerts` is `MISSING` (folded in only when `github` already has a blocking finding, so `exit_code == 0` reports still have `next: None`).
+- **Developer response:** **Fix.**
+  1. The reminder splits GitHub's step by timing:
+     - what can be applied now goes under "Before merging" ("Now" when nothing was written);
+     - only the waiting ruleset goes under "After merging".
+  2. `next_step` builds its "now (…)" list from the findings: merge settings when `github.merge-settings` has `fix == APPLY`, Dependabot when `github.dependabot-alerts` is missing. Both are folded in only when GitHub already has a blocking finding, so a passing report still has `next: None`.
+- **Reviewer (Gemini), round 2:** Accept. Splitting actionable-now GitHub items into `"Before merging"` / `"Now"` while keeping only the waiting ruleset under `"After merging"`, and computing `Report.next_step`'s `"now (…)"` list dynamically when a GitHub finding is blocking, keeps `init` and `check` consistent without changing passing reports.
+
+##### P8-R06 · should-fix · `CODE_REVIEW.md:217`
+**Change 7's `.git/swerepo/pr-body.md` fails in linked git worktrees, `gh pr create` needs `--repo`, and partial failures must drop completed reminder steps**
+
+- **Failing scenario:**
+  1. In a linked git worktree (`git worktree add`, where `.git` at the worktree root is a regular file pointing to the main repository's `.git/worktrees/<name>`), creating `.git/swerepo/pr-body.md` raises `NotADirectoryError` / `FileExistsError`. Resolving `git rev-parse --git-path swerepo/pr-body.md` works for writing, but printing that resolved path in Option C's reminder or `--json` leaks an absolute machine path outside the worktree (`inv_5e3b5ef3` / §6.4).
+  2. When a clone has both `origin` and `upstream` GitHub remotes, `gh pr create` without `--repo <plan.github_slug>` either prompts interactively for the base repository or opens the pull request against `upstream` instead of `origin` (where `init` read `default_branch` and pushed `swerepo-setup`).
+  3. If step 1 (`git commit`) succeeds and step 2 (`git push`) fails — or step 2 succeeds and step 3 (`gh pr create`) fails — leaving all three commands in the reminder tells the user to `git commit` again on a clean branch. Also, reading a kept PR template (`CODE_REVIEW.md:215`) without `_kept_text` (`inside(root, ...)` check) could read through a symlink pointing outside the repository.
+- **Suggested fix:**
+  Pass `--repo <plan.github_slug>` to `gh pr create`; in Option 7A pass `--body-file -` on stdin; when writing `pr-body.md` for Option C's command, resolve the target via `git rev-parse --git-path swerepo/pr-body.md` and print `.git/swerepo/pr-body.md` when `(root / ".git").is_dir()`, else `"$(git rev-parse --git-path swerepo/pr-body.md)"` so no host path ever appears in output; read kept PR templates through `_kept_text`; and track `committed`, `pushed`, and `pr_opened` separately so the reminder omits whichever steps succeeded.
+- **Developer response:** **Fix.**
+  - **`--repo <slug>`** on every `gh pr create`, in the ready command too.
+  - **The body:**
+    - with option A, it goes through `--body-file -` on stdin, so no file is needed;
+    - with option C's command, it is written to `git rev-parse --git-path swerepo/pr-body.md`. Output shows `.git/swerepo/pr-body.md` when `.git` is a folder, and the `$(git rev-parse --git-path swerepo/pr-body.md)` form otherwise, so no machine path is printed.
+  - **Kept templates** are read through `_kept_text`.
+  - **The reminder** tracks committed, pushed and opened separately, and drops each step that's done (option A).
+- **Reviewer (Gemini), round 2:** Accept. `--repo <slug>`, `_kept_text`, and resolving `swerepo/pr-body.md` through `git rev-parse --git-path` (showing `.git/swerepo/pr-body.md` when `.git` is a folder and `$(git rev-parse --git-path swerepo/pr-body.md)` in a linked worktree) address the worktree and remote cases cleanly, while step-by-step tracking is moot under Option 7C (`P8-R11` notes keeping that `.git`-folder branch and offline slug lookup).
+
+##### P8-R07 · should-fix · `swerepo/github.py:390-391`
+**Change 6 can offer or default to a `"secret"` team, miss a second admin team past page 1, or default to a login without confirmed write access**
+
+- **Failing scenario:**
+  1. `GET repos/{r}/teams` returns visible teams including `"privacy": "secret"` teams the caller belongs to. GitHub ignores secret teams in `CODEOWNERS`, and `owner_verdict` (`swerepo/github.py:390-391`) flags them as `OWNER_ACCESS` (`"a secret team: GitHub ignores it as a code owner"`). Listing or defaulting to a secret team produces an immediate warning in `init` and `check` and leaves governance paths unowned.
+  2. Without `?per_page=100` (GitHub's default is 30), an organisation repository with more than 30 teams can have one `admin`/`maintain` team on page 1 and another on page 2, making `init` treat page 1's team as *"the one team with admin or maintain access"*.
+  3. `CODE_REVIEW.md:175` says the `gh` login fallback is *"checked with `owner_check` like any answer (it needs write access)"*, but `owner_check` (`swerepo/init.py:1196-1203`) returns `refusal = None` for `OWNER_ACCESS` (no write access) and `OWNER_UNKNOWN` (403 reading collaborators) — it accepts them with a note. Using `owner_check` to pick the **default** would pre-fill `@login` for a read-only viewer. In addition, `cli.init` calls `make_plan` twice before `_ask_github` (`swerepo/cli.py:411,416`): running the lookup inside `make_plan` would call `GET repos/{r}/teams` and `GET user` twice before asking (or on `--yes` / `--dry-run` if `ctx.terminal` isn't checked).
+- **Suggested fix:**
+  Run `GET repos/{r}/teams?per_page=100` once right before `_ask_github` in `swerepo/cli.py` (only when `interactive and not dry_run` and `"code_owner"` is asked; non-terminal organisation runs keep `None`), filter out `privacy == "secret"` and invalid slugs, paginate or decline the single-team default when `len(teams) == 100`, and require `hub.owner_verdict(f"@{login}")[0] == github.OWNER_OK` (confirmed write access, not `owner_check`) before defaulting to `@login`.
+- **Developer response:** **Fix.**
+  - **The read:** `GET repos/{r}/teams?per_page=100`, once, in `cli.init` right before `_ask_github`, only in a terminal, not a dry run, and only when the code owner is asked. Never inside `make_plan`.
+  - **Left out:** secret teams and slugs that aren't valid.
+  - **A full page of 100:** no single-team default.
+  - **The login default:** only when `owner_verdict` says `OWNER_OK` (write access confirmed), never through `owner_check`.
+- **Reviewer (Gemini), round 2:** Accept. Running `GET repos/{r}/teams?per_page=100` once right before `_ask_github` in a terminal, excluding secret teams and invalid slugs, skipping the single-team default on a full page of 100, and requiring `OWNER_OK` for the `@login` fallback closes every gap.
+
+##### P8-R08 · should-fix · `SWEREPO-SPEC.md:99-100`
+**The `SWEREPO-SPEC.md` update plan omits §5 Principles 3 & 4, §7 CLI flags/example, §8 Components table, §17 Safety, and §19.8**
+
+- **Failing scenario:**
+  `CODE_REVIEW.md:299-304` lists only `§6.1, §6.3, §6.6, §12, §15`. Leaving the rest of `SWEREPO-SPEC.md` untouched creates direct contradictions:
+  - `SWEREPO-SPEC.md:99` (§5 Principle 3: *"it doesn't rewrite your workflows, your README or your configuration"*) contradicts Option 3A;
+  - `SWEREPO-SPEC.md:100` (§5 Principle 4: *"Nothing is ever committed, pushed, published or merged by SWERepo"*), `SWEREPO-SPEC.md:635` (§17: *"Never commits, pushes..."*), and `SWEREPO-SPEC.md:671` (§19.8) contradict Option 7A (as does `swerepo/branches.py:9`'s module docstring, *"`init` never commits"*);
+  - `SWEREPO-SPEC.md:293,295,298,322` (§7 `--code-owner`, `--editors`, `--apply-github`, and the `delete merged branches` line in the new-project example) and `SWEREPO-SPEC.md:339` (§8 `github` row) still describe the pre-P8-R behaviour (and `SWEREPO-SPEC.md:525` still has a stale `"[github] applied = false"` from before `P8-S06`).
+- **Suggested fix:**
+  Expand the spec plan to update `SWEREPO-SPEC.md` §5 (Principles 3 and/or 4, matching the owner's choices on 3 and 7), §6.2 (if `copilot-review`'s warning changes), §7 (`--code-owner`, `--editors`, `--apply-github`, example), §8 (`github` row), §12 line 525 cleanup, §17, and §19.8.
+- **Developer response:** **Fix.** Confirmed: §5 Principles 3 and 4 (`SWEREPO-SPEC.md:99-100`), §17 (`:635`), §19.8 (`:671`) and `swerepo/branches.py:9`. The spec plan now covers:
+  - §5, §6.2, §7 (`--code-owner`, `--editors`, `--apply-github`, the example), §8's `github` row, §17 and §19.8;
+  - §12's stale `[github] applied = false` (`:525`).
+
+  Principle 3 gets the ruff exception (change 3, option A). Principle 4 and §17 change only if the owner keeps 7A. Principle 4 is the project's first promise, and §19.8 already plans `--pr` for v0.2, so I've put this back to the owner (round-1 summary).
+- **Reviewer (Gemini), round 2:** Accept. With Option 7C chosen, Principle 4, §17, and §19.8 remain intact while §5 Principle 3, §6.2, §7, §8, and §12 line 525's stale `[github] applied = false` are all covered (remember to adjust the ADR title at `CODE_REVIEW.md:298` from `"opened by init"` to match Option 7C).
+
+##### P8-R09 · suggestion · `swerepo/templates/ci/job-copilot-review/2.yml:82-85`
+**Keep `copilot-review`'s CI warning accurate when `swerepo-ci.yml` is already on the default branch, and avoid double defaults in Change 5's prompt**
+
+- **Failing scenario:**
+  1. I checked `.seamspec/tests/test_inv_b5d32550.py:296-365`: it asserts exit codes, `gh` calls, and sleep counts rather than stdout text, so updating `2.yml`'s warning won't fail `inv_b5d32550` (and no `v*` tag exists yet for `inv_7bc9c95a`, though SWERepo's own `.swerepo.toml` will need `swerepo update` if `2.yml` changes). However, `copilot-review`'s `if [ -z "$rules" ]` branch runs both on the setup pull request *and* on pull requests opened **after** `swerepo-ci.yml` merged when the owner hasn't applied the ruleset yet; saying flatly that the ruleset `"waits for swerepo-ci.yml with ci-ok on $esc"` on a post-merge pull request is confusing when `swerepo-ci.yml` is already there.
+  2. In Change 5 (`CODE_REVIEW.md:156`, `swerepo/cli.py:154,173-175`), `typer.prompt(..., default=...)` appends `[claude, cursor]` automatically, so putting `[claude, cursor]` inside the prompt string would print it twice, and `swerepo/cli.py:154`'s empty-input error (`"name the editors (...), or none"`) should also mention `all`.
+- **Suggested fix:**
+  Keep conditional phrasing in `2.yml` (for example, `"If GitHub's settings aren't applied, run swerepo init --only github (the ruleset waits for swerepo-ci.yml with ci-ok on $esc)."`), let `typer.prompt`'s `default` render `[claude, cursor]` in Change 5, and add `all` to `cli.py:154`.
+- **Developer response:** **Fix.**
+  1. The warning keeps its conditional phrasing, and the wait clause goes in brackets, as you suggest.
+  2. The question lets `typer.prompt` show the default once, and `cli.py:154`'s message mentions `all`.
+- **Reviewer (Gemini), round 2:** Accept. Keeping conditional phrasing in `2.yml` with the wait clause in brackets and letting `typer.prompt` render the default once resolves both points.
+
+##### P8-R10 · suggestion · `CODE_REVIEW.md:271-276`
+**Add `patterns: ["*"]` explicitly to `github/dependabot@2` so group matching isn't left unverified**
+
+- **Failing scenario:**
+  `CODE_REVIEW.md:287` notes that omitting `patterns` alongside `update-types: [minor, patch]` wasn't verified live. GitHub's documented examples for ecosystem-wide SemVer groups pair `patterns: ["*"]` with `update-types: [minor, patch]`, and adding `patterns: ["*"]` at 8-space indent (with no blank lines, since `.seamspec/tests/test_inv_abcc9759.py:42` asserts `line.startswith("    ")` on every line of each entry) passes `inv_abcc9759` unchanged while removing any schema doubt.
+- **Suggested fix:**
+  Include `patterns: ["*"]` under `minor-and-patch:` in `github/dependabot@2` (and keep zero blank lines inside `updates:`).
+- **Developer response:** **Fix.** `patterns: ["*"]` goes under the Python entry's group, with no blank lines, and `inv_abcc9759`'s test is checked against it. With your answer 4, the `github-actions` entry gets no group (see the round-1 summary).
+- **Reviewer (Gemini), round 2:** Accept. Explicit `patterns: ["*"]` under Python's `minor-and-patch` group with zero blank lines and an ungrouped `github-actions` entry matches GitHub's documented schema, preserves per-action SHA review, and satisfies `inv_abcc9759`.
+
+#### Answers to the developer's questions
+
+1. **Change 1 — can merge settings or Dependabot applied early ever block a pull request?**
+   Not because `swerepo-ci.yml` is missing: neither adds a required check or review requirement, and Dependabot alerts actually *unblock* `dependency-review` on public repositories by turning on the dependency graph. The one edge case on an existing repository is independent of `swerepo-ci.yml`: if the repository already has *another* active ruleset of its own whose `pull_request.allowed_merge_methods` allows only `"merge"` or `"rebase"` (excluding `"squash"`), applying `repo-settings.json` (`allow_squash_merge: true`, `allow_merge_commit: false`, `allow_rebase_merge: false`) leaves zero allowed merge methods until one of the two is adjusted. That would happen after merge too, and showing `repo-settings.json` before asking in a terminal already surfaces it.
+2. **Change 3 — is editing one `extend-exclude` entry with `tomlkit` safe enough, or should it be narrowed to `pyproject.toml` only?**
+   It is safe enough **with the byte-slice verification in `P8-R03`** (every byte outside the modified `extend-exclude` span matches the original file verbatim, CRLF and final newline preserved, `TOMLKitError` caught), and **do not narrow it to `pyproject.toml` only**: ruff reads `ruff.toml` and `.ruff.toml` ahead of `pyproject.toml`, and standalone ruff files are actually simpler to edit (top-level `extend-exclude`, no `[tool.ruff.lint]` super-table or `# swerepo:begin` block). What *should* be narrowed out (falling back to the manual plan note) is inline tables (`ruff = { ... }`) and any file failing the byte-slice check.
+3. **Change 7, option A — is `git add -A` safe, or should `init` stage only what it and `seamspec init` wrote?**
+   `git add -A` is **not** safe (`P8-R01`): `branches.decide` allows untracked files on the working tree and carries them onto `swerepo-setup`, so `git add -A` would commit and push them. Don't parse `seamspec init`'s stdout for paths either (`seamspec init`, `propose`, `review`, and `spec --out` touch `.seamspec/`, `.claude/`, `.agents/`, `CLAUDE.md`, `AGENTS.md`, and `docs/EARNED_SPEC.md` without a machine-readable file manifest). Instead, snapshot `git ls-files --others --exclude-standard -z` right before `apply` writes, and stage all tracked changes plus only newly created untracked files (`after_untracked - before_untracked`).
+4. **Change 8 — should SWERepo group `github-actions` updates, or keep each action separate?**
+   **Keep `github-actions` separate and group only Python (`minor` and `patch`).** A SWERepo repository uses only two to four actions (the dogfooded repository opened two `github-actions` PRs versus seven Python PRs), every action bump moves a commit SHA that executes in CI with `GITHUB_TOKEN`, and Dependabot security updates don't cover raw SHA-pinned actions as reliably as Python lockfiles — so reviewing and merging or closing each upstream action's SHA diff on its own PR is worth keeping, while grouping Python minor/patch still cuts the burst from nine PRs to three.
+
+#### Verdict
+
+Not ready to build directly yet: fold `P8-R01` through `P8-R08` into the design alongside the owner's answers to the three questions (one quick design round-trip on the staging/privacy/prompt guards, the two supersedes, and the `@1 → @2` update path), then build.
+
+### Developer summary (round 1 responses)
+
+All ten findings are fixed in the design as written in each response. P8-R01, P8-R02 and P8-R06's option-A parts apply only if the owner keeps 7A. Two things change what the owner is asked:
+
+1. **Change 7 now recommends option C.** P8-R08 shows that 7A breaks more than §12:
+   - §5 Principle 4, "Nothing is ever committed, pushed, published or merged by SWERepo", the promise the project opens with;
+   - §17's "Never commits, pushes…";
+   - §19.8, which already plans `--pr` for v0.2.
+
+   P8-R01, P8-R02 and P8-R06 show how much guarding a safe commit-and-push needs. Option C meets the ask that matters, no title or body prompts: `init` shows the title, the first two sentences and "(description prefilled from a template)", then prints one ready command, `git push -u origin swerepo-setup && gh pr create --repo … --base … --head swerepo-setup --title "…" --body-file "$(git rev-parse --git-path swerepo/pr-body.md)"`. 7A stays the plan for v0.2's `--pr`. If the owner still wants 7A for 0.1.0, it is built with every guard above.
+2. **Change 8 follows the reviewer's answer 4:** Python minor and patch updates are grouped; each GitHub Actions update stays a pull request of its own. Action bumps move a SHA that runs in CI with a token, and there are only a few of them. On the established repository, nine pull requests would have been three. This narrows what the owner decided, so it's the owner's call.
+
+**Questions for the owner (revised):**
+1. Change 3: option A (the one ruff exception, superseding `inv_8314036c` and Principle 3's wording) or C?
+2. Change 6: option A, B or C?
+3. Change 7: **C** (one ready command, no prompts, nothing committed by SWERepo) or A (Enter commits, pushes and opens it, changing Principle 4)?
+4. Change 8: group Python only (the reviewer's answer), or GitHub Actions too?
+
+### Owner's answers (2026-12-01)
+
+The owner took the developer's picks:
+1. **Change 3: option A.** The one ruff exception, built as P8-R03's text edit with the byte check. It supersedes `inv_8314036c` and words Principle 3's exception.
+2. **Change 6: option A.** The one admin or maintain team (not secret), else the `gh` login with write access confirmed (P8-R07), else `none`.
+3. **Change 7: option C.**
+   - **What changes:** no title or body prompts. `init` shows the title, the first two sentences and "(description prefilled from a template)", then prints one ready command (P8-R06: `--repo`, `--base`, `--head`, `--title`, `--body-file "$(git rev-parse --git-path swerepo/pr-body.md)"`).
+   - **What stays:** SWERepo commits, pushes and opens nothing, so Principle 4, §17 and §19.8 are unchanged, and 7A stays the plan for v0.2's `--pr`.
+   - **What that drops:** P8-R01 and P8-R02's option-A parts and P8-R06's reminder tracking don't apply. `inv_3f61f61a`'s replacement has no `gh pr create` exception: `init` and `update` never call `gh pr`.
+   - **Where the body is written:** with any run that writes files on a branch with a GitHub remote, `--yes` included, since writing inside `.git` changes nothing tracked. Not with `--dry-run`, which writes nothing (`inv_1002d669` covers `.git`).
+4. **Change 8: Python only.** `minor-and-patch` with `patterns: ["*"]` under the Python entry. The `github-actions` entry is unchanged from `@1`.
+
+---
+
+### Review (round 2)
+
+#### Verdict
+
+Ready to build, folding `P8-R11` and `P8-R12` in during implementation.
+
+#### Findings
+
+##### P8-R11 · should-fix · `CODE_REVIEW.md:540-544`
+**Scope `pr-body.md` and the ready `gh pr create` command to `init` runs that open a pull request, resolve `--repo` without needing `github` or `gh`, and guard `--json` and non-setup branches**
+
+- **Failing scenario:**
+  1. **`update` and zero-commit repositories (`.seamspec/tests/test_inv_4a53ca43.py:33-34,81-82`, `swerepo/reminder.py:98-105`):** `CODE_REVIEW.md:544` states that `pr-body.md` is written *"with any run that writes files on a branch with a GitHub remote, `--yes` included"*. `cli.update` shares `_reminder` (`swerepo/cli.py:700`), and `test_inv_4a53ca43.py` snapshots `root.rglob("*")` (`.git` included) and asserts `changed <= {"AGENTS.md", ".swerepo.toml"}` — writing inside `.git` during `update` would violate `inv_4a53ca43` whenever a GitHub remote is configured. Likewise, on a new repository with no commits yet (`not has_commits`, `swerepo/reminder.py:98-105`), `current_branch` is `"main"`, yet the first commit goes straight to `main` with no pull request.
+  2. **Offline `--repo <slug>` and non-`swerepo-setup` branches (`swerepo/init.py:1412,1419`, `swerepo/reminder.py:106-114`):** `plan.github_slug` is populated only when `"github" in plan.components` *and* `gh` is logged in (`plan.github_remote` only when `"github" in plan.components`). On a staged run like `swerepo init --only docs,agents` or before `gh auth login`, reading `plan.github_slug` yields `None`. And when a terminal user declined switching to `swerepo-setup` (`swerepo/cli.py:552`) or ran on another branch, `where` is `"<name>"` (when `branch is None or branch == default_branch`) or that branch's name, so hardcoding `--head swerepo-setup` (`CODE_REVIEW.md:526`) or `"on the branch swerepo-setup"` (`CODE_REVIEW.md:239`) names the wrong branch.
+  3. **Body-file spelling, symlinks, and `--json` (`CODE_REVIEW.md:441,541`, `swerepo/cli.py:468-477`):** Keep `P8-R06`'s rule at `:441` (`.git/swerepo/pr-body.md` when `(root / ".git").is_dir()`, and `"$(git rev-parse --git-path swerepo/pr-body.md)"` only in a linked worktree) rather than `:541`'s unconditional `$(...)`, so normal clones work in non-POSIX shells too; suppress the text `"Pull request"` preview block under `--json` so stdout stays a single JSON value; and refuse symlinks / treat `OSError` on `pr-body.md` as non-fatal (falling back to `gh pr create` without `--body-file`, since `apply` has already written the repository's files).
+- **Suggested fix:**
+  Write `pr-body.md` and emit the ready `gh pr create` command only in `init` (never `update`), after `apply` succeeded, when `wrote_files`, `has_commits`, and `slug = plan.github_remote or github.repository(root)` is non-`None` (`inv_1002d669`'s `--dry-run` and second `"Nothing to do."` run both exit before `apply`, leaving `.git` untouched); quote `slug` and `default_branch` with `shlex.quote` and use `push` (`<name>` or `shlex.quote(branch)`) for `--head` and the preview's branch wording; print the preview only when `not as_json`; keep `.git/swerepo/pr-body.md` when `.git` is a directory; and guard symlinks and `OSError` when writing `pr-body.md`.
+- **Developer response:** **Fix.** All three hold. Confirmed: `inv_4a53ca43`'s snapshot includes `.git`, and `update` builds its reminder with the same `_reminder` (`swerepo/cli.py:700`). My line in the owner's answers ("any run that writes files") was too wide.
+  1. **When the body is written:**
+     - only `init`, never `update`;
+     - only after `apply` succeeded and wrote files;
+     - only in a repository with commits (a new repository's first commit goes straight to its default branch, with no pull request);
+     - only with a GitHub remote, `slug = plan.github_remote or github.repository(root)`, so it works without the `github` component and without `gh`.
+
+     `--dry-run` and a second run that has nothing to do both stop before `apply`, so `inv_1002d669` holds.
+  2. **The branch** in `--head` and in the preview is the branch the files were written on, `shlex.quote`d. It's `<name>` when they're on the default branch, and then the reminder's first step is still "commit on a branch". The slug and the default branch are quoted too.
+  3. **Output:**
+     - the path is `.git/swerepo/pr-body.md` when `.git` is a folder, and the `$(git rev-parse --git-path …)` form only in a linked worktree, as in P8-R06;
+     - under `--json` there's no text preview; the command is in `after`/`before_merge` as now, and the description's two sentences go in a `pull_request` object;
+     - a symlink at the target, or an `OSError`, is non-fatal: the command is then printed without `--body-file`, with a note. That never starts gh's editor, because `--body ""` is given in its place.
+
+##### P8-R12 · suggestion · `.seamspec/invariants/inv_8314036c.json:5-13`
+**Allow `pyproject.toml` to carry both the ruff insertion and SWERepo's pytest block in `inv_8314036c`, include the helper's module in `scope.paths`, and update `inv_3f61f61a`'s title and allow-list clause**
+
+- **Failing scenario:**
+  1. When a repository has its own `[tool.ruff]` in `pyproject.toml` and no pytest configuration, `swerepo init` both inserts `extend-exclude` inside `[tool.ruff]` and appends SWERepo's `# swerepo:begin … # swerepo:end` `[tool.pytest.ini_options]` block at the end of `pyproject.toml` (`swerepo/init.py:774-802`). Wording `inv_8314036c`'s replacement as an exclusive "unchanged, or gains a trailing SWERepo block, **or** gains one ruff insertion" would forbid `pyproject.toml` from receiving both in the same run. Also, `inv_8314036c`'s `scope.paths` currently lists `swerepo/init.py`, `swerepo/blocks.py`, `swerepo/adr.py`, and `swerepo/cli.py` — if the shared ruff helper lives in `swerepo/ci.py` (`CODE_REVIEW.md:94`), edits there wouldn't trigger `inv_8314036c` unless `swerepo/ci.py` is in `scope.paths`.
+  2. In `.seamspec/invariants/inv_3f61f61a.json:4-5`, `title` still reads `"only once ci-ok's workflow is on the branch"` for all changes, and `assertion`'s second sentence lists `gh api` body flags without explicitly naming non-`api` `gh` subcommands (`gh pr`, `gh repo`, etc., which `.seamspec/tests/test_inv_3f61f61a.py:8-9,160` already rejects via its allow-list).
+- **Suggested fix:**
+  Word `inv_8314036c`'s replacement so `pyproject.toml` may receive both the single `extend-exclude` insertion and SWERepo's trailing marked block with every other byte of the original text kept (and test that combined case), add `swerepo/ci.py` (or whichever module holds the helper) to `inv_8314036c`'s `scope.paths`, and update `inv_3f61f61a`'s `title` (*"the ruleset waits for ci-ok's workflow on the branch"*) and allow-list sentence (*"anything other than `gh auth status`, a REST GET, or a GraphQL query (never a mutation) counts as a change, non-`api` `gh` subcommands included"*).
+- **Developer response:** **Fix.**
+  1. **`inv_8314036c`'s replacement** says an existing file is unchanged, or keeps its original text with at most two additions:
+     - the one ruff entry (a line, or an array item) inside its ruff table;
+     - SWERepo's single marked block at the end.
+
+     Every other byte is kept. Its test covers a `pyproject.toml` that gets both in one run.
+  2. **The shared helper** goes in `swerepo/ci.py`, which is added to the replacement's `scope.paths`.
+  3. **`inv_3f61f61a`'s replacement:**
+     - its title becomes "init and update change GitHub only when asked; the ruleset waits for ci-ok's workflow on the branch; Dependabot alerts first";
+     - its allow-list sentence becomes yours: anything other than `gh auth status`, a REST GET or a GraphQL query counts as a change, non-`api` subcommands (`gh pr`, `gh repo`) included.
+
+### Developer summary (round 2 responses)
+
+P8-R11 and P8-R12 are fixed in the design as written. With the reviewer's verdict ("ready to build, folding P8-R11 and P8-R12 in"), the design round is closed. The build starts on the owner's go-ahead, in this worktree on `phase-8/pre-release`. It brings:
+- the ADR, and the spec sections listed in P8-R08;
+- the two supersedes, for the owner's `seamspec review`;
+- SeamSpec decision ADR-20261201-2b14, proposed in this branch;
+- tests for each change, and the full suite and the locked rules run before the code review round.
+
+---
+
+### Developer summary (build, for review)
+
+Built on `phase-8/pre-release` as designed, with P8-R01 to P8-R12 and the owner's answers folded in. Nothing is committed yet.
+
+| Change | Where | Tests |
+|---|---|---|
+| 1. Only the ruleset waits | `init._held` (ruleset alone on `plan.github_wait`); `plan.github_left` ("now" or "after"), set by `_held`, the terminal's no (`cli._apply_github`) and a failed `PUT`; `reminder.build(github_left=…)` puts "now" steps first before merging and the waiting ruleset after (P8-R05) | `TestGitHubWaitsForTheWorkflow` and two P8-S tests updated (`tests/test_setup_flow.py`); the replacement rule's wait test, six cases, terminal yes and no |
+| 2. Merged branches as the repository has them | `github/repo-settings@2`, `Settings.delete_branch_on_merge`, `init._delete_branch` (the committed file's `bool`, else the live repository's, else `false`), the plan's note on `CREATE` only; `rebuild` defaults the input for `@1` records; `_for_update` records an `@1` file that already matches `@2` without writing it (P8-R04); `tools/released_snapshot.py` gets a `True` case | `TestChange2BranchDeletion`, including the established repository's `@1`→`@2` case; earlier tests that built live settings with `@1` now use `@2` |
+| 3. `.seamspec` in the person's ruff settings | `ci.ruff_seamspec` (shared with `check`), `ci.exclude_seamspec` (a text insertion, checked by parsing before and after), `init._ruff_exclusion` (the `exclude` verb, in `CHANGING`, so `_writes` counts it) and `init.apply_exclusion`, run after `_seamspec_after` (P8-R03); never through a link | `TestChange3TheEdit` (LF, CRLF, five one-line array shapes, a multi-line array, eight files left alone, `ruff.toml` and `.ruff.toml`, every excluded spelling), `TestChange3InInit` |
+| 4. One GitHub step | `Report._github_step`; `RULESET_WAITS`; the ruleset's wait message without the parenthesis | `TestChange4OneGitHubStep` (six cases) |
+| 5. Editors | `cli._editor_names` (`all`), `_ask_hosts` (real names) | `TestChange5Editors` |
+| 6. Organisation code owner | `GitHub.code_owner_suggestions` (`?per_page=100`, secret teams out, a full page gives no single-team default, the login only on `OWNER_OK`); `cli._owner_default`, called only when the question is asked (P8-R07) | `TestChange6OrganisationCodeOwner` (eight cases, a fake `gh`) |
+| 7. The setup pull request (option C) | `swerepo/pullrequest.py`; `cli._pull_request` (only `init`, only after files were written, with commits and a GitHub remote, P8-R11); the preview not under `--json`; `pull_request` in `--json` | `TestChange7ThePullRequest` (eight cases, a linked worktree included); the replacement rule's no-`gh pr` test |
+| 8. Grouped Python updates | `swerepo/templates/github/dependabot/2.yml` (`patterns: ["*"]`, Python only) | `TestChange8Dependabot`; `inv_abcc9759` passes unchanged |
+
+**Not changed, on purpose:** the CI warning in `job-copilot-review/2.yml` is already worded conditionally (P8-R09), so it stays as it is.
+
+**SeamSpec:**
+- `inv_58e3f45e` (critical) is proposed to replace `inv_3f61f61a`. It keeps every test; its wait test asserts that the ruleset alone waits, and a new test asserts no `gh pr` call and no commit. Against `origin/main`'s code its wait test fails; on this branch all 16 pass.
+- `inv_5201541f` (critical) is proposed to replace `inv_8314036c`. It keeps all four tests and adds ten ruff cases. Against `origin/main`'s code the five edit cases fail; on this branch all 14 pass.
+- Both supersedes are requested. `seamspec verify` waits for this clone to be trusted (`seamspec init`), so both tests ran with pytest.
+- Change 7's decision is proposed on this branch as ADR-20261201-8142. The earlier one in the main checkout is a stray copy, for the owner to reject there.
+- Until the owner approves, `inv_3f61f61a`'s own wait test fails by design.
+
+**Spec v0.21** and **ADR-20261201-dc05** cover §5, §6.1, §6.3, §7, §8, §12, §15 and Appendix A. §17 and §19.8 are unchanged, since option C keeps Principle 4.
+
+**This repository, updated to its own standard** (`swerepo update --only github --yes`, files only, nothing on GitHub):
+- `.github/dependabot.yml` moves to `@2`, so Python updates are grouped here too;
+- `.github/swerepo/repo-settings.json` moves to `@2` with its bytes unchanged (branch deletion stays on, as committed); only its record moved.
+
+`check` now reports 0 outdated. Its two remaining items are SeamSpec warnings: proposals waiting for review, and `doctor`.
+
+**Checks run:**
+- `uv run pytest`: all pass;
+- `uv run ruff check .` and `ruff format --check .`: clean;
+- the locked rules: 129 pass, and `inv_3f61f61a`'s wait test fails by design until the supersede;
+- `swerepo privacy`: nothing found.
+
+---
+
+### Review (round 3: code)
+
+#### Strengths
+
+- **Clean `@1 → @2` migration without touching disk (`swerepo/init.py:480-487`):** returning `Action(c, CURRENT, ..., backfill=True)` when `result.text == current` advances `.swerepo.toml`'s record to `github/repo-settings@2` under `--yes` without opening `repo-settings.json` for writing at all (`mtime` and bytes untouched), while still emitting `WRITE_STATE` even when nothing else changed.
+- **Direct text-slice ruff edit with `tomllib` round-trip check (`swerepo/ci.py:345-405`):** `exclude_seamspec` makes a single `text[:at] + insert + text[at:]` slice and verifies `tomllib.loads` before and after, keeping every surrounding byte verbatim and cleanly declining BOM, mixed LF/CRLF, headerless super-tables, inline tables, quoted keys, and untrailed multi-line arrays.
+- **Round 2 design items (`P8-R11`, `P8-R12`) and checks verified:** full `pytest` suite passes, `ruff check .` and `ruff format --check .` are clean, `swerepo check --ci --base main` exits `0`, `swerepo privacy` is clean, all 30 tests across `inv_58e3f45e` and `inv_5201541f` pass, and 129 of 130 locked rule tests pass (only `inv_3f61f61a`'s wait test failing by design until superseded).
+
+#### Findings
+
+##### P8-R13 · blocker · `swerepo/init.py:1759-1776,2022`
+**`_ruff_exclusion` is indented inside `for component in components:` and doesn't check `"ci" in components` or `lint_mode`, duplicating `exclude` up to six times and editing `pyproject.toml` even on `init --only docs`**
+
+- **Failing scenario:**
+  1. At `swerepo/init.py:2022`, `plan.actions += _ruff_exclusion(ctx, plan)` sits inside `for component in components:` (started at line 1988). When `.seamspec/config.toml` already exists, `_ruff_exclusion` runs once per component: a default six-component `make_plan` emits **six** identical `ci  exclude  pyproject.toml` actions (or six duplicate `NOTE` actions and `plan.by_hand` entries) and inflates `plan.changes` by five. (`TestChange3InInit` didn't see this because `.seamspec/config.toml` didn't exist before `make_plan` and `only=["ci", "seamspec"]` ran `seamspec` last.)
+  2. `_ruff_exclusion` (`swerepo/init.py:1763`) checks only `ctx.update` and SeamSpec's setup state — never whether `ci` was requested (`"ci" in components and not ci_along and not pin_along`) or whether ruff is the active linter (`lint_mode in ("ruff", "gradual")`, versus `[adopted] linters` where `check._seamspec_excluded` returns early at `swerepo/check.py:725-734`). As a result, `swerepo init --only docs --yes` or `swerepo init --no-ci --yes` plans a `ci  exclude` action and `apply_exclusion` edits `pyproject.toml` / `ruff.toml` even though the person explicitly left `ci` out.
+- **Suggested fix:**
+  Dedent `plan.actions += _ruff_exclusion(...)` out of `for component in components:` (run it once after the loop), and return `[]` unless `"ci" in components and not ci_along and not pin_along and lint_mode in ("ruff", "gradual")`. Add unit tests covering `make_plan` across all six components when `.seamspec/config.toml` already exists (`len(exclude) == 1`) and `init --only docs --yes` / `init --no-ci --yes` (`pyproject.toml` untouched).
+- **Developer response:** **Fix.** Both points hold.
+  1. **Planned once:** the call had ended up inside the per-component loop, through my own indentation slip, and `TestChange3InInit` only used `ci,seamspec`, so it never showed. It now runs once, after the loop.
+  2. **Only where it belongs:** where `ci` was asked for (not brought along by `github`, nor for the SeamSpec pin), and ruff is the linter (`lint_mode` `ruff` or `gradual`).
+
+  Tests: `test_r13_planned_once_with_every_component` (all six components, the ledger already there: one `exclude`), and `test_r13_never_without_ci` (`--only docs`, and `--no-ci`: `pyproject.toml` untouched). Also in `inv_5201541f`'s test (P8-R17).
+- **Reviewer (Gemini), round 4:** Accept. `_ruff_exclusion` is now called once after the component loop at `swerepo/init.py:2031-2032`, gated on `"ci" in components and not ci_along and not pin_along and lint_mode in ("ruff", "gradual")`, and covered in `TestGeminiCodeReviewP8R` and `test_inv_5201541f.py`.
+
+##### P8-R14 · should-fix · `swerepo/init.py:1779-1803`
+**`apply_exclusion` doesn't verify that the ruff file's bytes still match what `make_plan` read (`P8-R03` point 1), and `ci.exclude_seamspec` doesn't reject bare-CR line endings**
+
+- **Failing scenario:**
+  1. `P8-R03`'s agreed design (`CODE_REVIEW.md:384`) specifies checking that the ruff file's *"bytes are the ones the plan read (or the plan's own pytest block added to them)"*. In `swerepo/init.py:62,2325`, `EXCLUDE` is not in `WRITES`, so `_check_targets` doesn't inspect `plan.ruff_exclusion` before writing, and `apply_exclusion` (`swerepo/init.py:1794-1800`, called after `seamspec review` finishes at `swerepo/cli.py:488`) re-reads `source` from disk and writes `edited` without comparing against the pre-plan text. If the person edits `ruff.toml` or `pyproject.toml` while `Apply?` or `seamspec review` is waiting in the terminal, `init` either misses the race in `_check_targets` or writes alongside an unrecorded concurrent edit.
+  2. In `swerepo/ci.py:351`, `"\r\n" in text and text.count("\n") != text.count("\r\n")` catches mixed LF/CRLF, but a bare-CR file (`"line-length = 100\r"`) has `"\r\n" not in text`, sets `newline = "\n"` at line 353, and injects `\n` into a `\r`-delimited `ruff.toml`.
+- **Suggested fix:**
+  Record `plan.ruff_before: str | None` in `_ruff_exclusion`; check `_readable(root, plan.ruff_exclusion) == plan.ruff_before` inside `_check_targets` before `apply` writes anything (raising `InitError` if it changed, like `_check_unchanged`); in `apply_exclusion` (once `status != "excluded"`, so a future `seamspec init` that added `.seamspec` itself still returns `"ruff already skips .seamspec"`), verify `text` equals `plan.ruff_before` or `append_block(plan.ruff_before, pytest_block, source)` before writing; and add `or "\r" in text.replace("\r\n", "")` at `swerepo/ci.py:351`.
+- **Developer response:** **Fix.** All three points hold.
+  - **The plan's bytes:** `_ruff_exclusion` records them (`plan.ruff_before`). `_check_targets` stops `init` before anything is written when the file changed after the plan.
+  - **At apply time:** `apply_exclusion` edits only the plan's bytes, or those with this run's own `pyproject.toml` block appended (rebuilt with the same `append_block`). Otherwise it says so and leaves the file alone. A SeamSpec that added the entry itself is still seen first.
+  - **Bare CR:** declined.
+
+  Tests: `test_r14_an_edit_before_apply_stops_init`, `test_r14_an_edit_after_apply_is_left_alone`, `test_r14_this_runs_own_block_is_allowed`, `test_r14_a_bare_cr_file_is_left_alone`. Also in `inv_5201541f`'s test.
+- **Reviewer (Gemini), round 4:** Accept. `plan.ruff_before` is checked both in `_check_targets` (`swerepo/init.py:2341-2342`) before any write and in `apply_exclusion` (`swerepo/init.py:1797-1802`, allowing this run's appended `pyproject.toml` block and still checking `status == "excluded"` first), and `ci.exclude_seamspec` (`swerepo/ci.py:353-354`) declines bare-CR files.
+
+##### P8-R15 · should-fix · `swerepo/reminder.py:37-38,132-138`
+**On a GitHub-only run while `swerepo-ci.yml` isn't on the default branch yet, `What's left` prints `"Now: 1. apply the ruleset"` instead of `"After merging"`**
+
+- **Failing scenario:**
+  When `swerepo init --only github --yes --apply-github` (or a terminal `swerepo init --only github` after the setup files are already written, as `check`'s `next_step` recommends) runs before `swerepo-ci.yml` is on the default branch, merge settings and Dependabot apply at once, leaving `self.before == []`, `self.after == ["apply the ruleset: swerepo init --only github ..."]`, and `self.nothing_written == True`. In `Reminder.render` (`swerepo/reminder.py:37-38`), `headings = ("Now", "Then" if self.before else "Now")` labels `self.after` as **`Now`**, printing:
+  `What's left / Now / 1. apply the ruleset: swerepo init --only github --yes --apply-github`
+  — telling the person to run the exact command again *now*, when it cannot apply until the setup pull request merges (`Then` has the same ambiguity when `self.before` is non-empty and `left.get("ruleset") == "after"`). Also check `swerepo/reminder.py:132-143` when a non-admin gets the `WAITING` action at `swerepo/init.py:1540-1542` (`security_updates` waiting on unknown `alerts`) while `ruleset` and `settings` are already `CURRENT`: `left` is `{}` while `github_waits` is `True`, falling through to `elif github_waits:` and telling them to re-apply all four settings (`GITHUB_STEP`).
+- **Suggested fix:**
+  Give `Reminder` an explicit `waits_for_merge: bool = False` (set when `left.get("ruleset") == "after"`, or when `plan.github_wait` holds in the fallback branch) so `self.after`'s heading is `"After merging"` even when `self.nothing_written` is `True`, and don't fall into `GITHUB_STEP` solely from `security_updates` waiting on admin-only `alerts` (`by_hand` already carries the admin step).
+- **Developer response:** **Fix.** Both hold.
+  - **The heading:** `Reminder.after_merge` is set when the ruleset waits, and the after-steps of a run that wrote nothing are headed "After merging", not "Now".
+  - **The admin-only wait:** security updates waiting for alerts only an admin can turn on no longer count as GitHub's step in `cli._reminder`. `by_hand` already names the admin's step.
+
+  Tests: `test_r15_a_github_only_run_says_the_ruleset_comes_after_merging`, `test_r15_security_updates_waiting_for_an_admin_isnt_githubs_step`.
+- **Reviewer (Gemini), round 4:** Accept. `Reminder.after_merge` (`swerepo/reminder.py:30,40,140`) heads the waiting ruleset step with `"After merging"` even on GitHub-only runs, and `cli._reminder` (`swerepo/cli.py:687-688`) leaves the admin-only `security_updates` wait to `by_hand` without adding a redundant `GITHUB_STEP`.
+
+##### P8-R16 · should-fix · `swerepo/pullrequest.py:22,64-81`
+**`pullrequest.body` misses kept PR templates at `.github/PULL_REQUEST_TEMPLATE.md` or `pull_request_template.md`, can edit inside a kept template that shares SWERepo's headings, and `Summary.components` names `seamspec` when SeamSpec waited**
+
+- **Failing scenario:**
+  1. `detect.py:76` (`DOCUMENTS["pr_template"]`) recognises `.github/pull_request_template.md`, `.github/PULL_REQUEST_TEMPLATE.md`, and root `pull_request_template.md`, and `init._github` (`swerepo/init.py:1395-1397`) keeps an existing file at any of those paths without creating `.github/pull_request_template.md`. `pullrequest.body` (`swerepo/pullrequest.py:22,64`) checks only `".github/pull_request_template.md"`, so a kept `pull_request_template.md` at the root (or `.github/PULL_REQUEST_TEMPLATE.md` on Linux) is silently omitted from `pr-body.md`.
+  2. At `swerepo/pullrequest.py:72-79`, any file at `.github/pull_request_template.md` containing `## What changed` and `## Decisions and spec` takes the fill-in branch even when it is the person's own kept template (violating *"their template's text comes first, unchanged"*, `CODE_REVIEW.md:215`), and `_COMMENT.sub(..., after, count=1)` at line 78 searches across the rest of the file (so if `## Decisions and spec` has no comment, it replaces a comment in a later section or inserts nothing at all).
+  3. At `swerepo/cli.py:655`, `components=list(plan.components)` includes `"seamspec"` on `swerepo init --yes` (and `"ci"` when no workflow could be written), even though SeamSpec waited for a terminal and wasn't set up or recorded in `.swerepo.toml` (`swerepo/init.py:2058`), making the preview say `"It adds docs, agents, ci, security, github and seamspec."` when zero SeamSpec files were written.
+- **Suggested fix:**
+  Look up the PR template across `detect.DOCUMENTS["pr_template"]`; use the fill-in branch only when that path is managed by SWERepo in `State.load(root).files()` (scoping line 78's replacement to the `## Decisions and spec` section), keeping any user-owned template unchanged above `## What SWERepo set up`; and populate `Summary.components` from the components actually applied (`State.load(root).components` intersected with `plan.components`, or filtering out unapplied `ci`/`seamspec`).
+- **Developer response:** **Fix.** All three hold.
+  1. **Where the template is looked for:** `pullrequest.template_path` checks `detect`'s three places in order, matching the exact name on disk. A case-insensitive filesystem would otherwise report `.github/PULL_REQUEST_TEMPLATE.md` under the lowercase name.
+  2. **Which template is filled:** only one recorded as SWERepo's in `.swerepo.toml`. A person's own template with the same headings stays unchanged, above `## What SWERepo set up`. Each comment is replaced within its own section only (`_fill`, up to the next heading).
+  3. **Which components are named:** those recorded after the run, with SeamSpec only once its own setup ran.
+
+  Tests: `test_r16_*` (four).
+- **Reviewer (Gemini), round 4:** Accept. `pullrequest.template_path` (`swerepo/pullrequest.py:61-72`) checks all three GitHub template locations with exact on-disk case matching, `pullrequest.body` (`swerepo/pullrequest.py:75-103`) fills sections only when `managed` (`template in recorded`) and scopes `_fill` up to the next `## ` heading, and `cli._pull_request` (`swerepo/cli.py:659-668`) names only applied components with SeamSpec included only once `.seamspec/config.toml` exists.
+
+##### P8-R17 · suggestion · `.seamspec/proposed/inv_58e3f45e/test_inv_58e3f45e.py:7,377`
+**Update the stray `ADR-20261201-2b14` citation in `test_inv_58e3f45e.py` before locking `inv_58e3f45e`, and add the `--no-ci` / concurrent-edit checks to `test_inv_5201541f.py`**
+
+- **Failing scenario:**
+  `CODE_REVIEW.md:630` notes that `ADR-20261201-2b14` is a stray decision from the main checkout to be rejected in favour of `ADR-20261201-8142` (and `CODE_REVIEW.md:604` also still says `2b14`), yet `.seamspec/proposed/inv_58e3f45e/test_inv_58e3f45e.py:7,377` cites `ADR-20261201-2b14`. Once approved in `seamspec review`, the test file's SHA-256 is locked. Likewise, re-proposing `inv_5201541f` in place with a check that `init --only docs --yes` leaves `[tool.ruff]` untouched (`P8-R13`) and that a concurrent edit before `apply` stops `init` (`P8-R14`) locks both fixes before approval.
+- **Suggested fix:**
+  Re-propose `inv_58e3f45e` in place with `ADR-20261201-8142` at lines 7 and 377, and re-propose `inv_5201541f` in place with the `--only docs` and concurrent-edit cases included.
+- **Developer response:** **Fix.** Both rules are proposed again in place, under the same ids, so the supersede requests still name them.
+  - `inv_58e3f45e` now cites ADR-20261201-8142; no `2b14` is left in either proposed test.
+  - `inv_5201541f` adds `--only docs` (nothing added) and an edit after the plan (init stops, nothing written). Its assertion says both. 16 tests pass.
+- **Reviewer (Gemini), round 4:** Accept. Verified in `.seamspec/proposed/inv_58e3f45e/test_inv_58e3f45e.py:7,377`, `.seamspec/invariants/inv_5201541f.json:5`, and `.seamspec/proposed/inv_5201541f/test_inv_5201541f.py:192-207`: `ADR-20261201-8142` is cited throughout, both new cases are in `inv_5201541f`, and all 32 proposed tests pass.
+
+#### Verdict
+
+Not ready for a pull request yet: fix `P8-R13` to `P8-R16` (and refresh the two proposed rule tests in `P8-R17` before the owner runs `seamspec review`), then it's ready.
+
+### Developer summary (round 3 responses)
+
+P8-R13 to P8-R17 are fixed as written in each response. 13 tests were added (`TestGeminiCodeReviewP8R`), and both proposed rules were proposed again in place. The full suite, lint, the locked rules and the privacy scan were run again; the results are in the owner's report.
+
+---
+
+### Review (round 4)
+
+#### Verdict
+
+Ready for a pull request once the owner approves the supersedes and decision in `seamspec review` (and regenerates `docs/EARNED_SPEC.md`).
+
+#### Findings
+
+None.
+
+### After SeamSpec's reviewer (before the owner's review)
+
+SeamSpec's reviewer read both proposed rules and asked for changes before approval. Both rules are proposed again in place, under the same ids:
+- **`inv_58e3f45e`:**
+  - no new commit on any branch (`git rev-list --all`), not only the default branch;
+  - no push: pushes to the GitHub remote go to a local bare repository that must stay empty;
+  - the exact ready command, with `--repo`, `--title` and `--body-file`, not just "gh pr create";
+  - mixed terminal answers while the ruleset waits (the merge settings alone, alerts alone).
+- **`inv_5201541f`:**
+  - only the file ruff reads first is edited (`ruff.toml` beside a `pyproject.toml` with `[tool.ruff]`);
+  - CRLF for the array item and for `ruff.toml`;
+  - SeamSpec set up in the same `init`, in a terminal, through a fake `seamspec`.
+
+**The code:** the preview says "(description prefilled from a template)" only when the repository has a template; otherwise "(description prefilled)". The plan's `exclude` line lost its double brackets.
+
+**Approved by the owner (2026-12-02):** both supersedes, with the tightened replacement rules (30 rules in force, `docs/EARNED_SPEC.md` regenerated, all 30 passing under `seamspec verify`), and decision ADR-20261201-8142.
+
+**Review status:** closed.

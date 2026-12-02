@@ -294,6 +294,119 @@ def ruff_configured(root: Path, folder: str = ".", *, inherit: bool = True) -> b
     return False
 
 
+# --- keeping ruff off SeamSpec's locked tests (review P8-R, change 3) -------------------------------------------
+
+SEAMSPEC_EXCLUDES = frozenset({".seamspec", ".seamspec/*", ".seamspec/**", "**/.seamspec", "**/.seamspec/**"})
+RUFF_FILES = ("ruff.toml", ".ruff.toml", "pyproject.toml")  # the order ruff reads them in
+SEAMSPEC_ENTRY = '".seamspec"'
+EXCLUDE_LINE = 'extend-exclude = [".seamspec"]  # swerepo: locked SeamSpec tests are never linted or reformatted'
+_HEADER = re.compile(r"^\s*\[")
+_RUFF_HEADER = re.compile(r"^\[tool\.ruff\][ \t]*(#[^\r\n]*)?\r?\n$")
+_KEY = re.compile(r"^[ \t]*extend-exclude[ \t]*=")
+_QUOTED_KEY = re.compile(r"""^[ \t]*["']extend-exclude["'][ \t]*=""")
+_ONE_LINE = re.compile(r"^([ \t]*extend-exclude[ \t]*=[ \t]*\[)([^\[\]#]*)(\][ \t]*(#[^\r\n]*)?\r?\n?)$")
+_OPENING = re.compile(r"^[ \t]*extend-exclude[ \t]*=[ \t]*\[[ \t]*(#[^\r\n]*)?\r?\n$")
+
+
+def _normal_exclude(entry: str) -> str:
+    entry = entry.strip()
+    while entry.startswith("./"):
+        entry = entry[2:]
+    return entry.rstrip("/")
+
+
+def _ruff_table(data: dict[str, Any], source: str) -> Any:
+    if source != "pyproject.toml":
+        return data
+    tool = data.get("tool")
+    return tool.get("ruff") if isinstance(tool, dict) else None
+
+
+def ruff_seamspec(read: Any) -> tuple[str, str | None]:
+    """Whether ruff skips `.seamspec`, from the first of ruff's files that configures it, `read(path)` giving its
+    text or None: ("excluded", file), ("missing", file), or ("unknown", None) when no file configures ruff. One
+    function for `init` and `check`, so they never disagree (review P8-R03)."""
+    for source in RUFF_FILES:
+        text = read(source)
+        if text is None:
+            continue
+        try:
+            config = _ruff_table(tomllib.loads(text), source)
+        except tomllib.TOMLDecodeError:
+            continue
+        if not isinstance(config, dict):
+            continue
+        entries = [str(v) for key in ("exclude", "extend-exclude") if isinstance(config.get(key), list)
+                   for v in config[key]]  # fmt: skip
+        return ("excluded" if any(_normal_exclude(e) in SEAMSPEC_EXCLUDES for e in entries) else "missing"), source
+    return "unknown", None
+
+
+def exclude_seamspec(text: str, source: str) -> str | None:
+    """`text` with `".seamspec"` added to ruff's `extend-exclude`, by inserting one line (`EXCLUDE_LINE`, first in
+    the table) or one array item, every other byte kept; None when that can't be done that way, and the person adds
+    it (review P8-R03). Never edited: a byte-order mark, mixed line endings, a quoted key, an inline table, a
+    `[tool.ruff.lint]` with no `[tool.ruff]` header, or an array not written one way this knows. The result must
+    parse to exactly the same settings plus that one entry."""
+    if text.startswith("\ufeff") or ("\r\n" in text and text.count("\n") != text.count("\r\n")):
+        return None
+    if "\r" in text.replace("\r\n", ""):  # a bare CR: line endings this doesn't write (review P8-R14)
+        return None
+    newline = "\r\n" if "\r\n" in text else "\n"
+    lines = text.splitlines(keepends=True)
+    if source == "pyproject.toml":
+        headers = [i for i, line in enumerate(lines) if _RUFF_HEADER.match(line)]
+        if len(headers) != 1:
+            return None
+        start = headers[0] + 1
+    else:
+        start = 0
+    end = next((j for j in range(start, len(lines)) if _HEADER.match(lines[j])), len(lines))
+    region = range(start, end)
+    if any(_QUOTED_KEY.match(lines[i]) for i in region):
+        return None
+    keys = [i for i in region if _KEY.match(lines[i])]
+    offset = sum(len(line) for line in lines[:start])
+    if not keys:
+        insert, at = EXCLUDE_LINE + newline, offset
+    elif len(keys) == 1:
+        k = keys[0]
+        before = sum(len(line) for line in lines[:k])
+        if one := _ONE_LINE.match(lines[k]):
+            inner = one.group(2)
+            kept = inner.rstrip()
+            item = SEAMSPEC_ENTRY if not kept.strip() else (" " if kept.endswith(",") else ", ") + SEAMSPEC_ENTRY
+            if not kept.strip():
+                kept = ""
+            insert, at = item, before + len(one.group(1)) + len(kept)
+        elif _OPENING.match(lines[k]):
+            closing = next((j for j in range(k + 1, end) if lines[j].strip().startswith("]")), None)
+            if closing is None:
+                return None
+            items = [j for j in range(k + 1, closing) if lines[j].strip() and not lines[j].strip().startswith("#")]
+            if items and not lines[items[-1]].split("#", 1)[0].rstrip().endswith(","):
+                return None
+            indent = re.match(r"[ \t]*", lines[items[-1]]).group(0) if items else "    "  # type: ignore[union-attr]
+            insert, at = f"{indent}{SEAMSPEC_ENTRY},{newline}", sum(len(line) for line in lines[:closing])
+        else:
+            return None
+    else:
+        return None
+    result = text[:at] + insert + text[at:]
+    try:
+        before_data, after_data = tomllib.loads(text), tomllib.loads(result)
+    except tomllib.TOMLDecodeError:
+        return None
+    wanted = _ruff_table(before_data, source)
+    if not isinstance(wanted, dict):
+        return None
+    existing = wanted.get("extend-exclude", [])
+    if not isinstance(existing, list):
+        return None
+    wanted["extend-exclude"] = [*existing, ".seamspec"]
+    return result if after_data == before_data else None
+
+
 def pytest_configured(root: Path, folder: str = ".") -> bool:
     """Whether the project in `folder` configures pytest itself (outside SWERepo's block), spec §6.3."""
     base = root / folder

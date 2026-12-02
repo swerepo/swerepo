@@ -95,8 +95,15 @@ class TestRuleset:
     def test_merge_settings(self):
         settings = github.BUILDERS["github/repo-settings@1"](github.Settings("solo", None))
         assert settings["allow_squash_merge"] and not settings["allow_merge_commit"]
-        assert not settings["allow_rebase_merge"] and settings["delete_branch_on_merge"]
+        assert not settings["allow_rebase_merge"] and settings["delete_branch_on_merge"]  # @1: always deleted
         assert settings["allow_auto_merge"] is False
+        for delete in (True, False):  # @2: as the repository already does (review P8-R, change 2)
+            chosen = github.Settings("solo", None, delete_branch_on_merge=delete)
+            built = github.BUILDERS["github/repo-settings@2"](chosen)
+            assert built["delete_branch_on_merge"] is delete
+            assert {k: v for k, v in built.items() if k != "delete_branch_on_merge"} == {
+                k: v for k, v in settings.items() if k != "delete_branch_on_merge"
+            }
 
     def test_differences_ignore_what_github_adds(self):
         committed = github.BUILDERS["github/ruleset@1"](github.Settings("solo", "@dev"))
@@ -215,7 +222,7 @@ class TestInitWithGitHub:
         gh.set(f"GET repos/{SLUG}/rulesets", [{"id": 7, "name": "swerepo"}])
         gh.set(f"GET repos/{SLUG}/rulesets/7", {"id": 7, **github.BUILDERS["github/ruleset@1"](settings)})
         gh.set(f"GET repos/{SLUG}", {"owner": {"login": "dev", "type": "User"},
-                                     **github.BUILDERS["github/repo-settings@1"](settings)})  # fmt: skip
+                                     **github.BUILDERS["github/repo-settings@2"](settings)})  # fmt: skip
         plan = plan_for(project)
         assert not plan.github_apply and {a.verb for a in plan.actions if a.path is None and a.verb != "note"} == {
             CURRENT
@@ -233,7 +240,7 @@ class TestCheckAgainstGitHub:
         settings = github.Settings("solo", "@dev")
         gh.set(f"GET repos/{SLUG}/rulesets", [{"id": 7, "name": "swerepo"}])
         gh.set(f"GET repos/{SLUG}/rulesets/7", {"id": 7, **github.BUILDERS["github/ruleset@1"](settings)})
-        repo = {"owner": {"login": "dev", "type": "User"}, **github.BUILDERS["github/repo-settings@1"](settings),
+        repo = {"owner": {"login": "dev", "type": "User"}, **github.BUILDERS["github/repo-settings@2"](settings),
                 "security_and_analysis": {"secret_scanning": {"status": "enabled"},
                                           "secret_scanning_push_protection": {"status": "enabled"}}}  # fmt: skip
         gh.set(f"GET repos/{SLUG}", repo)
@@ -391,7 +398,7 @@ class TestGeminiReviewRound1:
         gh.set(f"GET repos/{SLUG}/rulesets", [{"id": 7, "name": "swerepo"}])
         gh.set(f"GET repos/{SLUG}/rulesets/7", {"id": 7, **github.BUILDERS["github/ruleset@1"](settings)})
         gh.set(f"GET repos/{SLUG}", {"owner": {"login": "dev", "type": "User"},
-                                     **github.BUILDERS["github/repo-settings@1"](settings)})  # fmt: skip
+                                     **github.BUILDERS["github/repo-settings@2"](settings)})  # fmt: skip
         plan = plan_for(project)
         assert not plan.github_apply
         apply(plan, project)
@@ -679,7 +686,7 @@ class TestCopilotReviewPR10:
         assert not [c for c in gh.calls() if c["args"][2:3] == ["PATCH"]]
         # every field the builders write is a merge setting
         for mode in ("solo", "team"):
-            built = github.BUILDERS["github/repo-settings@1"](
+            built = github.BUILDERS["github/repo-settings@2"](
                 github.Settings(mode, "@dev", merge_methods=("squash", "merge"))
             )
             assert github.not_applicable("repo-settings", built) is None
@@ -705,7 +712,7 @@ class TestCopilotReviewPR10:
         gh.set(f"GET repos/{SLUG}/rulesets", [{"id": 7, "name": "swerepo"}])
         gh.set(f"GET repos/{SLUG}/rulesets/7", {"id": 7, **github.BUILDERS["github/ruleset@1"](settings)})
         gh.set(f"GET repos/{SLUG}", {"owner": {"login": "dev", "type": "User"},
-                                     **github.BUILDERS["github/repo-settings@1"](settings)})  # fmt: skip
+                                     **github.BUILDERS["github/repo-settings@2"](settings)})  # fmt: skip
         apply(plan_for(project, code_owner="@dev"), project)
         assert "applied" not in State.load(project).github  # no longer recorded (review P8-S06)
         state = State.load(project)
@@ -721,14 +728,14 @@ class TestCopilotReviewPR10:
     def test_applied_needs_both_files_compared(self, project: Path, gh: FakeGh):
         settings = github.Settings("solo", "@dev")
         gh.set(f"GET repos/{SLUG}", {"owner": {"login": "dev", "type": "User"},
-                                     **github.BUILDERS["github/repo-settings@1"](settings)})  # fmt: skip
+                                     **github.BUILDERS["github/repo-settings@2"](settings)})  # fmt: skip
         make(project, {github.RULESET_FILE: "[not an object]"})
         plan = plan_for(project, code_owner="@dev")
         assert plan.github_compared is False and not plan.github_apply  # the settings already match
         apply(plan, project)
         assert "applied" not in State.load(project).github  # no longer recorded (review P8-S06)
         # and apply_github doesn't record it either, even when what it was asked to apply went through
-        plan.github_apply["settings"] = github.BUILDERS["github/repo-settings@1"](settings)
+        plan.github_apply["settings"] = github.BUILDERS["github/repo-settings@2"](settings)
         apply_github(plan, project, ["ruleset", "settings"])
         assert "applied" not in State.load(project).github  # no longer recorded (review P8-S06)
 
@@ -866,7 +873,7 @@ class TestRulesetPages:
         assert hub.find_ruleset() is None and len([p for p in asked if "page=" in p]) == 2  # stops on a short page
 
 
-def test_the_plan_says_merged_branches_are_deleted_and_how_to_keep_them(project: Path):
-    notes_text = " ".join(notes(plan_for(project, code_owner="@dev")))
-    assert "delete a pull request's branch once it merges" in notes_text
-    assert '"delete_branch_on_merge": false' in notes_text
+def test_the_plan_says_merged_branches_are_kept_and_how_to_delete_them(project: Path):
+    notes_text = " ".join(notes(plan_for(project, code_owner="@dev")))  # no GitHub repository yet
+    assert "keep a pull request's branch once it merges, GitHub's default for a new repository" in notes_text
+    assert '"delete_branch_on_merge": true' in notes_text
