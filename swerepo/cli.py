@@ -670,13 +670,22 @@ def _pull_request(plan, path: Path) -> dict[str, Any] | None:
         blocks=sum(1 for a in plan.changes if a.verb == "add block"),
         editors=[HOST_NAMES.get(h, h) for h in plan.hosts] if "agents" in applied else [],
         seamspec="seamspec" in applied,
-        github_applied=[labels[n] for n in plan.github_apply if n in labels and n not in plan.github_left],
-        github_left=[labels[n] for n in labels if n in plan.github_left],
+        # what GitHub accepted, not what was planned: a refusal or a skip is still to do (Copilot on PR #27)
+        github_applied=[labels[n] for n in labels if n in plan.github_done],
+        github_left=[
+            labels[n] for n in labels if n not in plan.github_done and (n in plan.github_left or n in plan.github_apply)
+        ],  # fmt: skip
     )
     template = pullrequest.template_path(root)
     written = pullrequest.write_body(root, pullrequest.body(root, summary, template, template in recorded))
     body_file = pullrequest.body_path(root) if written else None
-    ready = pullrequest.command(slug=slug, default_branch=plan.default_branch, branch=on_branch, body_file=body_file)
+    try:  # --path elsewhere: the command goes there first, named as the person gave it (Copilot on PR #27)
+        elsewhere = root != Path.cwd().resolve()
+    except OSError:
+        elsewhere = True
+    folder = str(path) if elsewhere else None
+    ready = pullrequest.command(slug=slug, default_branch=plan.default_branch, branch=on_branch, body_file=body_file,
+                                folder=folder)  # fmt: skip
     return {"title": pullrequest.TITLE, "summary": summary.sentences(), "body_file": body_file, "command": ready,
             "template": template}  # fmt: skip
 

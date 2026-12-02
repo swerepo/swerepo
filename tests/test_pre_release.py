@@ -412,6 +412,7 @@ class TestChange7ThePullRequest:
         git(root, "remote", "add", "origin", f"https://github.com/{SLUG}.git")
         fake = FakeGh(tmp_path / "fake-gh", monkeypatch)
         fake.set("logged_in", False)  # no gh: the remote alone names the repository
+        monkeypatch.chdir(root)  # init run from inside the repository, so the ready command needs no `cd`
         return root, fake
 
     def test_one_ready_command_and_the_description_prefilled(self, tmp_path: Path, monkeypatch):
@@ -614,3 +615,48 @@ class TestGeminiCodeReviewP8R:
         done = run("init", "--path", str(root), "--only", "docs", "--yes")  # docs writes no PR template
         assert done.exit_code == 0, done.output
         assert "It adds docs. (description prefilled)\n" in done.output and "from a template" not in done.output
+
+
+class TestCopilotOnPR27:
+    def test_dot_ruff_toml_comes_first_as_in_ruff(self):
+        from swerepo import ci
+
+        files = {".ruff.toml": "line-length = 100\n", "ruff.toml": "line-length = 90\n"}
+        assert ci.ruff_seamspec(files.get) == ("missing", ".ruff.toml")
+
+    def test_the_ready_command_goes_to_the_repository_path_names_first(self, tmp_path: Path, monkeypatch):
+        from swerepo import pullrequest
+
+        assert pullrequest.command(
+            slug=SLUG, default_branch="main", branch="swerepo-setup", body_file=BODY, folder="../my app"
+        ).startswith("cd '../my app' && git push -u origin swerepo-setup")
+        root, _ = TestChange7ThePullRequest().on_github(tmp_path, monkeypatch)
+        monkeypatch.chdir(tmp_path)  # init run from outside the repository
+        done = run("init", "--path", "app", "--only", "docs", "--yes")
+        assert done.exit_code == 0, done.output
+        assert "push and open the pull request: cd app && git push -u origin swerepo-setup" in done.output
+        monkeypatch.chdir(root)  # and from inside it: no cd
+        (root / BODY).unlink()
+        (root / "docs/adr/TEMPLATE.md").unlink()
+        git(root, "switch", "-q", "main")
+        git(root, "branch", "-q", "-D", "swerepo-setup")
+        git(root, "clean", "-qfdx", "-e", ".git")
+        again = run("init", "--path", ".", "--only", "docs", "--yes")
+        assert again.exit_code == 0 and f"push and open the pull request: {READY}" in again.output, again.output
+
+    def test_the_description_names_only_what_github_accepted(self, tmp_path: Path, monkeypatch):
+        root, fake = TestChange7ThePullRequest().on_github(tmp_path, monkeypatch)
+        fake.set("logged_in", True)
+        fake.set(f"GET repos/{SLUG}", {"owner": {"login": "dev", "type": "User"}, "default_branch": "main",
+                                       "allow_merge_commit": True, "permissions": {"admin": True}})  # fmt: skip
+        fake.set(f"GET repos/{SLUG}/rulesets", [])
+        fake.set(f"GET repos/{SLUG}/dependency-graph/sbom", {"sbom": {}})
+        fake.set(f"GET repos/{SLUG}/rules/branches/main", [])
+        fake.set(f"PATCH repos/{SLUG}", {})
+        fake.fail(f"PUT repos/{SLUG}/vulnerability-alerts", 403, "Forbidden by an organisation policy")
+        done = run("init", "--path", str(root), "--only", "docs,github", "--code-owner", "@dev", "--yes",
+                   "--apply-github")  # fmt: skip
+        assert done.exit_code == 0, done.output
+        text = (root / BODY).read_text()
+        assert "- GitHub: merge settings applied." in text  # the ruleset waits; alerts were refused
+        assert "still to apply: the ruleset, Dependabot alerts, Dependabot security updates" in text, text

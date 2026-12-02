@@ -22,6 +22,7 @@
   - `inv_5201541f` replaces `inv_8314036c`, and checks that only the file ruff reads first is edited, CRLF throughout, and SeamSpec set up in the same run.
 
   Decision ADR-20261201-8142 is accepted.
+- **Copilot on PR #27:** the ready command goes to the repository `--path` names first; ruff's files are read in ruff's own order (`.ruff.toml` before `ruff.toml`); the description names only what GitHub accepted.
 - **This repository** moved to `github/dependabot@2` and `github/repo-settings@2` (`swerepo update --only github`, files only).
 
 ## Next

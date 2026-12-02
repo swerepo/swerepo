@@ -154,6 +154,7 @@ class Plan:
     # (the ruleset alone, while swerepo-ci.yml isn't on the branch); the reminder places them (review P8-R05)
     github_left: dict[str, str] = field(default_factory=dict)
     # change 3 (review P8-R): the ruff file to add `.seamspec` to after SeamSpec's setup, if still needed, or None
+    github_done: list[str] = field(default_factory=list)  # GitHub changes GitHub accepted in this run (PR #27)
     ruff_exclusion: str | None = None
     ruff_before: str | None = None  # that file as the plan read it: applied only to these bytes (review P8-R14)
 
@@ -1584,9 +1585,11 @@ def apply_github(plan: Plan, root: Path, which: list[str]) -> list[str]:
         if "ruleset" in which and "ruleset" in plan.github_apply:
             how = hub.apply_ruleset(plan.github_apply["ruleset"])
             done.append(f'ruleset "{github.RULESET_NAME}" {how}')
+            plan.github_done.append("ruleset")
         if "settings" in which and "settings" in plan.github_apply:
             hub.apply_settings(plan.github_apply["settings"])
             done.append("merge settings applied")
+            plan.github_done.append("settings")
     except github.GitHubError as error:
         raise InitError(f"GitHub: {error}") from error
     # Alerts first, then security updates: GitHub refuses security updates while alerts are off (422 "Vulnerability
@@ -1602,6 +1605,7 @@ def apply_github(plan: Plan, root: Path, which: list[str]) -> list[str]:
         try:
             hub.enable_dependabot(name)
             done.append(f"{label} turned on" + (", and the dependency graph with them" if name == "alerts" else ""))
+            plan.github_done.append(name)
             alerts_on = alerts_on or name == "alerts"
         except github.GitHubError as error:
             if error.status == 422 and github.ALERTS_FIRST in str(error):  # alerts first, not a refusal

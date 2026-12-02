@@ -297,7 +297,8 @@ def ruff_configured(root: Path, folder: str = ".", *, inherit: bool = True) -> b
 # --- keeping ruff off SeamSpec's locked tests (review P8-R, change 3) -------------------------------------------
 
 SEAMSPEC_EXCLUDES = frozenset({".seamspec", ".seamspec/*", ".seamspec/**", "**/.seamspec", "**/.seamspec/**"})
-RUFF_FILES = ("ruff.toml", ".ruff.toml", "pyproject.toml")  # the order ruff reads them in
+# the order ruff takes them in: `.ruff.toml` over `ruff.toml` over `pyproject.toml` (Copilot on PR #27)
+RUFF_FILES = (".ruff.toml", "ruff.toml", "pyproject.toml")
 SEAMSPEC_ENTRY = '".seamspec"'
 EXCLUDE_LINE = 'extend-exclude = [".seamspec"]  # swerepo: locked SeamSpec tests are never linted or reformatted'
 _HEADER = re.compile(r"^\s*\[")
