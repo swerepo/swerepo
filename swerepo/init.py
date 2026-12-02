@@ -60,7 +60,8 @@ KEEP, CURRENT, CHANGED, OUTDATED = "keep", "current", "changed", "outdated"
 ADOPT, NOTE = "adopt", "note"
 MERGE, CONFLICT, CANT_MERGE = "merge", "conflict", "can't merge"  # update (ADR-20261124-7afa)
 RUN, PROPOSE = "run", "propose"  # SeamSpec's own commands, after the files (ADR-20261124-cd64)
-CHANGING = (CREATE, ADD_BLOCK, GIT_INIT, WRITE_STATE, REWRITE, APPLY, MERGE, RUN, PROPOSE)
+EXCLUDE = "exclude"  # `.seamspec` added to the project's own ruff settings, after SeamSpec's setup (review P8-R)
+CHANGING = (CREATE, ADD_BLOCK, GIT_INIT, WRITE_STATE, REWRITE, APPLY, MERGE, RUN, PROPOSE, EXCLUDE)
 WRITES = (CREATE, ADD_BLOCK, REWRITE, MERGE)  # verbs that write a file and record it
 
 
@@ -149,6 +150,13 @@ class Plan:
     by_hand: list[str] = field(default_factory=list)
     dependabot_alerts_on: bool = False  # GitHub said Dependabot alerts are on (only then may updates go without them)
     github_incomplete: bool = False  # a GitHub change said no to, skipped or not answered: the step stays (P8-S11)
+    # each GitHub change not applied by this run, and when it can be: "now", or "after" the setup pull request merges
+    # (the ruleset alone, while swerepo-ci.yml isn't on the branch); the reminder places them (review P8-R05)
+    github_left: dict[str, str] = field(default_factory=dict)
+    # change 3 (review P8-R): the ruff file to add `.seamspec` to after SeamSpec's setup, if still needed, or None
+    github_done: list[str] = field(default_factory=list)  # GitHub changes GitHub accepted in this run (PR #27)
+    ruff_exclusion: str | None = None
+    ruff_before: str | None = None  # that file as the plan read it: applied only to these bytes (review P8-R14)
 
     @property
     def changes(self) -> list[Action]:
@@ -471,6 +479,13 @@ def _for_update(
         return Action(c, CONFLICT, path, note, record=kept, kind=kind, inputs=inputs, backfill=backfill,
                       diff=template_change)  # fmt: skip
     change = _diff(current, result.text, path)
+    if result.text == current:
+        # the person's file already is the update (an edit the new template now makes itself, P8-R04): no file
+        # changes, so nothing needs their yes; only the record moves to the new template
+        rendered = mark(text, template_id)
+        record = Record(template_id, rendered, mark(current, template_id), inputs)
+        return Action(c, CURRENT, path, f"already matches {template_id}: recorded", record=record, kind=kind,
+                      inputs=inputs, backfill=True)  # fmt: skip
     if not (ctx.merge_ok or pins_only):
         note = "changed by you: a clean merge waits for your yes in a terminal, or --yes --merge"
         return Action(c, KEEP, path, note, record=kept, kind=kind, inputs=inputs, backfill=backfill, diff=change)
@@ -1174,10 +1189,31 @@ def _github_choice(
     extra = tuple(str(c) for c in (state.github.get("extra_required_checks") or [])) if state else ()
     ask_mode = mode is None and recorded_mode is None
     ask_owner = code_owner is None and (recorded_owner is None or owner_example)  # an example is asked again (P8-K05)
-    settings = github.Settings(chosen, owner, copilot, extra)
+    settings = github.Settings(chosen, owner, copilot, extra, delete_branch_on_merge=_delete_branch(ctx, hub))
     default = (proposed or github.NO_OWNER) if owner_example else (settings.code_owner or github.NO_OWNER)
     return _GitHubChoice(settings, hub, ask_mode, ask_owner, owner_none, code_owner is not None, default, owner_note,
                          owner_example)  # fmt: skip
+
+
+def _delete_branch(ctx: _Context, hub: github.GitHub | None) -> bool:
+    """Whether merged branches are deleted (review P8-R, change 2): the committed repo-settings.json's own value when
+    it has one, else the live repository's, else GitHub's `false` for a new repository. The committed file stays the
+    source of truth: the live setting is never read into it again (P8-R04)."""
+    text = _kept_text(ctx, github.SETTINGS_FILE)
+    if text is not None:
+        try:
+            committed = json.loads(text)
+        except json.JSONDecodeError:
+            committed = None
+        value = committed.get("delete_branch_on_merge") if isinstance(committed, dict) else None
+        return value if isinstance(value, bool) else False
+    if hub is None:
+        return False
+    try:
+        live = hub.repo().get("delete_branch_on_merge")
+    except github.GitHubError:
+        return False
+    return live if isinstance(live, bool) else False
 
 
 def owner_check(hub: github.GitHub | None, owner: str) -> tuple[str | None, str]:
@@ -1336,9 +1372,14 @@ def _github(ctx: _Context, choice: _GitHubChoice, plan: Plan, files: _SettingsFi
     note = f"mode: {shown} ({MODE_MEANING[shown]}){source}"
     actions = [Action(c, NOTE, None, note), *files.actions]
     settings_file = next((a for a in files.actions if a.path == github.SETTINGS_FILE), None)
-    if settings_file is not None and settings_file.verb == CREATE:  # teams that keep merged branches (Phase 6 note)
-        why = "merge settings delete a pull request's branch once it merges; to keep branches, set "
-        actions.append(Action(c, NOTE, None, why + f'"delete_branch_on_merge": false in {github.SETTINGS_FILE}'))
+    if settings_file is not None and settings_file.verb == CREATE:  # adopted from GitHub (review P8-R, change 2)
+        source = "as GitHub has it now" if choice.hub is not None else "GitHub's default for a new repository"
+        if settings.delete_branch_on_merge:
+            why = f"merge settings delete a pull request's branch once it merges, {source}; to keep them"
+        else:
+            why = f"merge settings keep a pull request's branch once it merges, {source}; to delete them"
+        value = "false" if settings.delete_branch_on_merge else "true"
+        actions.append(Action(c, NOTE, None, f'{why}, set "delete_branch_on_merge": {value} in {github.SETTINGS_FILE}'))
     rendered = files.applicable
     instructions = ".github/copilot-instructions.md"
     if ctx.exists(instructions) and not (ctx.state and instructions in ctx.state.files()):
@@ -1406,8 +1447,9 @@ def _github_apply(
     ctx: _Context, choice: _GitHubChoice, rendered: dict[str, dict[str, Any] | None], plan: Plan
 ) -> list[Action]:
     """The ruleset, merge settings and Dependabot's switches to apply through gh, compared with what GitHub has now
-    (read-only). They all wait while the ruleset requires `ci-ok` and `swerepo-ci.yml` with its `ci-ok` job isn't on
-    the branch yet: applied before, the ruleset would lock every pull request (review P8-S, changes 3 and 7)."""
+    (read-only). The ruleset alone waits while it requires `ci-ok` and `swerepo-ci.yml` with its `ci-ok` job isn't on
+    the branch yet: applied before, it would lock every pull request (review P8-S, changes 3 and 7). Merge settings
+    and Dependabot can't block a pull request, so they are offered in the same run (review P8-R, change 1)."""
     c, hub = "github", choice.hub
     plan.github_remote = hub.slug if hub is not None else github.repository(ctx.root)
     if hub is None:
@@ -1515,15 +1557,18 @@ HELD = "needs --apply-github, or a terminal: swerepo init --only github"
 
 
 def _held(ctx: _Context, plan: Plan, name: str, data: dict[str, Any], what: str) -> Action:
-    """A GitHub change: waiting while `swerepo-ci.yml` isn't on the branch (`--apply-github` included, change 3);
-    otherwise planned for applying when asked for (`--apply-github`, or a terminal that shows it and asks first),
-    else held, so `--yes` alone never changes GitHub (ADR-20261125-5f22 point 5)."""
-    if plan.github_wait:
+    """A GitHub change: the ruleset waits while `swerepo-ci.yml` isn't on the branch (`--apply-github` included,
+    review P8-S change 3; only the ruleset, review P8-R change 1); otherwise planned for applying when asked for
+    (`--apply-github`, or a terminal that shows it and asks first), else held, so `--yes` alone never changes GitHub
+    (ADR-20261125-5f22 point 5)."""
+    if plan.github_wait and name == "ruleset":
+        plan.github_left[name] = "after"
         return Action("github", WAITING, None, f"{what}: waiting: {plan.github_wait}")
     if ctx.apply_github:
         plan.github_apply[name] = data
         return Action("github", APPLY, None, what)
     plan.github_held = True
+    plan.github_left[name] = "now"
     return Action("github", WAITING, None, f"{what}: {HELD}")
 
 
@@ -1540,9 +1585,11 @@ def apply_github(plan: Plan, root: Path, which: list[str]) -> list[str]:
         if "ruleset" in which and "ruleset" in plan.github_apply:
             how = hub.apply_ruleset(plan.github_apply["ruleset"])
             done.append(f'ruleset "{github.RULESET_NAME}" {how}')
+            plan.github_done.append("ruleset")
         if "settings" in which and "settings" in plan.github_apply:
             hub.apply_settings(plan.github_apply["settings"])
             done.append("merge settings applied")
+            plan.github_done.append("settings")
     except github.GitHubError as error:
         raise InitError(f"GitHub: {error}") from error
     # Alerts first, then security updates: GitHub refuses security updates while alerts are off (422 "Vulnerability
@@ -1558,6 +1605,7 @@ def apply_github(plan: Plan, root: Path, which: list[str]) -> list[str]:
         try:
             hub.enable_dependabot(name)
             done.append(f"{label} turned on" + (", and the dependency graph with them" if name == "alerts" else ""))
+            plan.github_done.append(name)
             alerts_on = alerts_on or name == "alerts"
         except github.GitHubError as error:
             if error.status == 422 and github.ALERTS_FIRST in str(error):  # alerts first, not a refusal
@@ -1569,6 +1617,7 @@ def apply_github(plan: Plan, root: Path, which: list[str]) -> list[str]:
             else:  # no answer, or a 5xx: not a refusal (review P8-S, Gemini's answer 3)
                 done.append(f"GitHub didn't answer turning on {label} ({error}): run swerepo init --only github again")
                 plan.github_incomplete = True  # the reminder keeps the GitHub step (review P8-S11)
+                plan.github_left[name] = "now"
     return done
 
 
@@ -1698,6 +1747,72 @@ def _seamspec(
                                              "uv tool upgrade seamspec"))  # fmt: skip
         plan.seamspec_doctor = True
     return actions
+
+
+def _readable(root: Path, path: str) -> str | None:
+    """A file of the person's, as written (line endings kept), or None: missing, a link, out of the repository, or
+    unreadable. Never read through a link (review P8-R03)."""
+    target = root / path
+    if target.is_symlink() or not inside(root, target) or not target.is_file():
+        return None
+    try:
+        return read_exact(target, errors="surrogateescape")
+    except OSError:
+        return None
+
+
+def _ruff_exclusion(ctx: _Context, plan: Plan) -> list[Action]:
+    """Change 3 (review P8-R, P8-R03): where SeamSpec is set up, or is set up in this run, and the project's own ruff
+    settings don't skip `.seamspec`, the exclusion is planned, never asked; it runs after SeamSpec's setup, only if
+    still needed (`apply_exclusion`). One that can't be added by one inserted line or item is the person's to add."""
+    if ctx.update or not ((ctx.root / ssc.CONFIG).is_file() or plan.seamspec_run is not None):
+        return []
+    status, source = ci.ruff_seamspec(lambda path: _readable(ctx.root, path))
+    if status != "missing" or source is None:
+        return []
+    text = _readable(ctx.root, source)
+    where = "[tool.ruff]" if source == "pyproject.toml" else source
+    if text is None or ci.exclude_seamspec(text, source) is None:
+        note = f"{source}: ruff would touch locked SeamSpec tests: add {ci.SEAMSPEC_ENTRY} to extend-exclude in {where}"
+        plan.by_hand.append(f"add {ci.SEAMSPEC_ENTRY} to ruff's extend-exclude ({source})")
+        return [Action("ci", NOTE, None, note)]
+    plan.ruff_exclusion, plan.ruff_before = source, text
+    note = f".seamspec added to {where}'s extend-exclude after SeamSpec's setup, if it's still needed"
+    return [Action("ci", EXCLUDE, source, note)]
+
+
+def apply_exclusion(plan: Plan, root: Path) -> list[str]:
+    """Change 3: after SeamSpec's setup, `.seamspec` added to the project's own ruff settings by one inserted line or
+    item, every other byte kept (review P8-R03), only where SeamSpec is set up and ruff still doesn't skip it
+    (SeamSpec may add it itself). Read again here: SWERepo's own block may have been added to the same file."""
+    if plan.ruff_exclusion is None:
+        return []
+    root, source = root.resolve(), plan.ruff_exclusion
+    entry = f"add {ci.SEAMSPEC_ENTRY} to ruff's extend-exclude ({source}) yourself"
+    if not (root / ssc.CONFIG).is_file():
+        return ["ruff: .seamspec not excluded, since SeamSpec isn't set up (swerepo init again once it is)"]
+    status, found = ci.ruff_seamspec(lambda path: _readable(root, path))
+    if status == "excluded":
+        return [f"ruff already skips .seamspec ({found})"]
+    if status != "missing" or found != source:
+        return [f"ruff: {entry}"]
+    text = _readable(root, source)
+    # only the bytes the plan read, or those with this run's own block appended at the end (review P8-R14)
+    block = next((a for a in plan.actions if a.path == source and a.verb == ADD_BLOCK and a.content), None)
+    expected = {plan.ruff_before}
+    if plan.ruff_before is not None and block is not None:
+        expected.add(append_block(plan.ruff_before, block.content or "", source))
+    if text is None or text not in expected:
+        return [f"ruff: {source} changed while init ran: {entry}"]
+    edited = ci.exclude_seamspec(text, source)
+    if edited is None:
+        return [f"ruff: {entry}"]
+    try:
+        with (root / source).open("w", encoding="utf-8", errors="surrogateescape", newline="") as handle:
+            handle.write(edited)
+    except OSError as error:
+        return [f"ruff: {source} not written ({error.strerror or type(error).__name__}): {entry}"]
+    return [f"ruff now skips .seamspec ({source}, extend-exclude)"]
 
 
 def _hygiene_applies(ctx: _Context, plan: Plan, name: str, adr_dir: str) -> bool:
@@ -1916,6 +2031,9 @@ def make_plan(
                 plan.actions.append(Action("agents", NOTE, None, note))
         elif component == "seamspec":
             plan.actions += _seamspec(ctx, plan, components, shared, chosen_hosts, adr_dir)
+    # once per run, only where ci was asked for and ruff is the linter (review P8-R13)
+    if "ci" in components and not ci_along and not pin_along and lint_mode in ("ruff", "gradual"):
+        plan.actions += _ruff_exclusion(ctx, plan)
 
     if ctx.seamspec_pin is not None:
         # the pin moves only when every workflow pinning SeamSpec takes it; otherwise it stays everywhere (P7-F01)
@@ -2224,6 +2342,8 @@ def _check_targets(plan: Plan, root: Path) -> None:
     for action in plan.actions:
         if action.path is not None and action.verb in WRITES:
             _check_target(action, root)
+    if plan.ruff_exclusion is not None and _readable(root, plan.ruff_exclusion) != plan.ruff_before:
+        raise InitError(f"{plan.ruff_exclusion} changed since the plan was made: nothing written; run init again")
     if _state_text(root) != plan.state_before:
         raise InitError(f"{FILE_NAME} changed since the plan was made: nothing written; run init again")
 

@@ -457,18 +457,23 @@ def github_project(tmp_path: Path) -> Path:
     return root
 
 
+# everything but the ruleset: merge settings and Dependabot can't block a pull request (review P8-R, change 1)
+NOT_THE_RULESET = sorted([f"PATCH repos/{SLUG}", f"PUT repos/{SLUG}/vulnerability-alerts",
+                          f"PUT repos/{SLUG}/automated-security-fixes"])  # fmt: skip
+
+
 class TestGitHubWaitsForTheWorkflow:
     APPLY = ("init", "--only", "github", "--code-owner", "@dev", "--yes", "--apply-github")
 
-    def test_nothing_on_main_waits_also_with_apply_github(self, tmp_path: Path, monkeypatch):
+    def test_only_the_ruleset_waits_also_with_apply_github(self, tmp_path: Path, monkeypatch):
         root = github_project(tmp_path)
         fake = _on_github(root, tmp_path, monkeypatch)
         done = run(*self.APPLY, "--path", str(root))
         assert done.exit_code == 0, done.output
-        assert "waiting: swerepo-ci.yml isn't on main yet" in done.output and _changes(fake) == []
-        assert "swerepo init --only github --yes --apply-github" in done.output  # the step after merging
+        assert "waiting: swerepo-ci.yml isn't on main yet" in done.output and _changes(fake) == NOT_THE_RULESET
+        assert "apply the ruleset: swerepo init --only github --yes --apply-github" in done.output  # after merging
         again = run("init", "--path", str(root), "--only", "github", "--yes")
-        assert "Nothing to do." in again.output and _changes(fake) == []
+        assert "Nothing to do." in again.output and _changes(fake) == NOT_THE_RULESET
 
     def test_with_ci_ok_on_main_it_applies(self, tmp_path: Path, monkeypatch):
         root = github_project(tmp_path)
@@ -492,7 +497,7 @@ class TestGitHubWaitsForTheWorkflow:
         else:
             fake.fail(key, 500, "Server Error")
         done = run(*self.APPLY, "--path", str(root))
-        assert done.exit_code == 0 and "waiting:" in done.output and _changes(fake) == [], done.output
+        assert done.exit_code == 0 and "waiting:" in done.output and _changes(fake) == NOT_THE_RULESET, done.output
 
     def test_a_ruleset_without_ci_ok_applies_with_nothing_on_main(self, tmp_path: Path, monkeypatch):
         root = github_project(tmp_path)
@@ -800,7 +805,8 @@ class TestRoundThree:
         done = run("init", "--path", str(root), "--only", "github", terminal=True, monkeypatch=monkeypatch,
                    given="y\ny\nn\ny\ny\n")  # fmt: skip
         assert done.exit_code == 0, done.output
-        assert "  Now" in done.output and "settings (ruleset, merge settings" in done.output, done.output
+        # the merge settings, said no to, can be applied now: the step names them alone (review P8-R05)
+        assert "  Now" in done.output and "apply merge settings on GitHub now" in done.output, done.output
         assert done.output.rstrip().endswith("swerepo init --only github")
         assert "git add -A" not in done.output and "gh pr create" not in done.output
 
@@ -837,7 +843,8 @@ class TestRoundThree:
         fake.set(f"GET repos/{SLUG}", {"owner": {"login": "dev", "type": "User"}, "allow_merge_commit": True,
                                        "default_branch": unsafe, "permissions": {"admin": True}})  # fmt: skip
         done = run("init", "--path", str(root), "--only", "github", "--code-owner", "@dev", "--yes", "--apply-github")
-        assert done.exit_code == 0 and unsafe not in done.output and _changes(fake) == [], done.output
+        # the ruleset waits, never sent; what can't block a pull request is applied (review P8-R, change 1)
+        assert done.exit_code == 0 and unsafe not in done.output and _changes(fake) == NOT_THE_RULESET, done.output
         report = run("check", "--path", str(root), "--only", "github", "--json")
         assert unsafe not in report.output
 

@@ -15,7 +15,7 @@ from typing import Annotated, Any
 
 import typer
 
-from swerepo import __version__, branches, ci, github, standard
+from swerepo import __version__, branches, ci, github, pullrequest, standard
 from swerepo import reminder as reminders
 from swerepo import seamspec_component as ssc
 from swerepo.adr import AdrError, new_adr, write_index
@@ -27,6 +27,7 @@ from swerepo.init import (
     CHANGED,
     CONFLICT,
     CURRENT,
+    HOST_NAMES,
     HOSTS,
     MERGE,
     MODE_MEANING,
@@ -36,6 +37,7 @@ from swerepo.init import (
     Action,
     InitError,
     apply,
+    apply_exclusion,
     apply_github,
     apply_seamspec,
     code_owner_refusal,
@@ -132,7 +134,7 @@ def check(
 
 
 EDITORS_HELP = (
-    "agents: the editors in use, comma-separated (claude, cursor, vscode, antigravity, gemini), or none; "
+    "agents: the editors in use, comma-separated (claude, cursor, vscode, antigravity, gemini), all, or none; "
     "replaces the recorded ones"
 )
 
@@ -148,12 +150,16 @@ def _interactive() -> bool:
 
 
 def _editor_names(text: str, given: str) -> list[str]:
-    """Editor names from a comma- or space-separated list, without repeats; [] for `none` (review P8-A01)."""
+    """Editor names from a comma- or space-separated list, without repeats; [] for `none` (review P8-A01), every
+    editor for `all` (review P8-R, change 5)."""
     names = list(dict.fromkeys(h.strip().lower() for h in text.replace(" ", ",").split(",") if h.strip()))
     if not names:
-        raise UsageError(f"{given}: name the editors ({', '.join(HOSTS)}), or none")
-    if "none" in names and len(names) > 1:
-        raise UsageError(f"{given}: none means no editor; it can't go with others")
+        raise UsageError(f"{given}: name the editors ({', '.join(HOSTS)}), all, or none")
+    for word, meaning in (("none", "no editor"), ("all", "every editor")):
+        if word in names and len(names) > 1:
+            raise UsageError(f"{given}: {word} means {meaning}; it can't go with others")
+    if names == ["all"]:
+        return list(HOSTS)
     return [] if names == ["none"] else names
 
 
@@ -168,10 +174,12 @@ def _parse_editors(text: str | None, components: list[str]) -> list[str] | None:
 
 
 def _ask_hosts(detected: list[str]) -> list[str]:
-    """Which editors the project uses (spec §6.6), pre-filled from what detection found."""
+    """Which editors the project uses (spec §6.6), pre-filled from what detection found; each shown by its real name
+    with the word to type (review P8-R, change 5)."""
+    listed = ", ".join(f"{HOST_NAMES[h]} ({h})" for h in HOSTS)
     while True:
         answer = typer.prompt(
-            f"Editors in use ({', '.join(HOSTS)}; 'none' for none)", default=", ".join(detected) or "none"
+            f"Editors in use: {listed}. Type all, none, or a list", default=", ".join(detected) or "none"
         )
         try:
             names = _editor_names(answer, "editors")
@@ -204,9 +212,12 @@ def _ask_contact(root: Path) -> str:
     return typer.prompt("Security contact", default=default).strip()
 
 
-def _ask_github(ask: dict[str, str], refuse_owner: Callable[[str], str | None] | None = None) -> dict[str, object]:
+def _ask_github(
+    ask: dict[str, str], refuse_owner: Callable[[str], str | None] | None = None, teams: list[str] | None = None
+) -> dict[str, object]:
     """The mode and the code owner (spec §12), each only when neither given nor recorded, with the default init
-    detected (`team` for an organisation's repository, the owner's login for a user's; review P5-F04)."""
+    detected (`team` for an organisation's repository, the owner's login for a user's; review P5-F04). `teams`: an
+    organisation's teams with write access, named in the question (review P8-R, change 6)."""
     answers: dict[str, object] = {}
     if "mode" in ask:
         typer.echo("Mode for the ruleset:")
@@ -215,7 +226,8 @@ def _ask_github(ask: dict[str, str], refuse_owner: Callable[[str], str | None] |
         typer.echo("Nobody can approve their own pull request, so team mode needs a second person or identity.")
         answers["mode"] = typer.prompt("Mode (solo, team)", default=ask["mode"]).strip().lower()
     if "code_owner" in ask:
-        prompt = f"Code owner for governance files ({' or '.join(github.OWNER_EXAMPLES)}, or none)"
+        listed = f"; teams with write access: {', '.join(teams[:5])}" if teams else ""
+        prompt = f"Code owner for governance files ({' or '.join(github.OWNER_EXAMPLES)}, or none{listed})"
         while True:  # asked again until GitHub doesn't refuse it; offline, any well-formed owner (review P8-K)
             answer = typer.prompt(prompt, default=ask["code_owner"]).strip()
             refusal = refuse_owner(answer) if refuse_owner is not None else None
@@ -224,6 +236,19 @@ def _ask_github(ask: dict[str, str], refuse_owner: Callable[[str], str | None] |
             typer.echo(f"{answer}: {refusal}")
         answers["code_owner"] = answer
     return answers
+
+
+def _owner_default(path: Path, ask: dict[str, str]) -> tuple[dict[str, str], list[str]]:
+    """The code-owner question's default for an organisation's repository, where init has none to propose: its one
+    admin or maintain team, else the `gh` login with write access (review P8-R, change 6). Read here, once, only
+    when the question is asked in a terminal, never while planning (P8-R07)."""
+    if ask.get("code_owner") != github.NO_OWNER:
+        return ask, []
+    hub = github.GitHub.connect(path.resolve())
+    if hub is None:
+        return ask, []
+    teams, default = hub.code_owner_suggestions()
+    return ({**ask, "code_owner": default} if default else ask), teams
 
 
 def _ask_adopt(names: list[str], locked: list[tuple[str, str]]) -> dict[str, str]:
@@ -349,6 +374,8 @@ def _apply_github(plan, path: Path, yes: bool) -> tuple[list[str], bool]:
     declined = "ruleset" in plan.github_apply and "ruleset" not in chosen
     if set(plan.github_apply) - set(chosen):
         plan.github_incomplete = True
+    for name in set(plan.github_apply) - set(chosen):  # said no to or not asked: can be applied now (P8-R05)
+        plan.github_left[name] = "now"
     if not chosen:
         return ["GitHub: nothing applied (run `swerepo init --only github` again to apply)"], declined
     return [f"GitHub: {line}" for line in apply_github(plan, path, chosen)], declined
@@ -424,7 +451,8 @@ def init(
                 asked["contact"] = _ask_contact(path.resolve())
             if plan.github_question:
                 refuse = lambda owner: code_owner_refusal(path, owner)  # noqa: E731
-                asked.update(_ask_github(plan.github_ask, refuse))  # asks only what no flag or record decided
+                ask, teams = _owner_default(path, plan.github_ask)
+                asked.update(_ask_github(ask, refuse, teams))  # asks only what no flag or record decided
             declined = plan.seamspec_question and not _ask_seamspec()  # change 1
             if plan.seamspec_question:
                 asked["seamspec_declined"] = declined
@@ -457,6 +485,7 @@ def init(
         apply(plan, path, writing=setup.started_writing)
         github_lines, declined_github = _apply_github(plan, path, yes) if plan.github_apply else ([], False)
         seamspec_lines = _seamspec_after(plan, path, interactive)
+        seamspec_lines += apply_exclusion(plan, path)  # after SeamSpec's setup, only if still needed (P8-R03)
     except UsageError as error:
         raise _fail(error, 2, "init") from error
     except (InitError, branches.BranchError) as error:
@@ -464,13 +493,16 @@ def init(
     finally:
         if setup is not None:
             setup.leave()
-    reminder = _reminder(plan, path, setup, interactive=interactive, declined=declined_github)
+    pull = _pull_request(plan, path)
+    reminder = _reminder(plan, path, setup, interactive=interactive, declined=declined_github,
+                         pr_command=pull["command"] if pull else None)  # fmt: skip
     if as_json:
         result = {
             **plan.to_dict(applied=True),
             "github": github_lines,
             "seamspec": seamspec_lines,
             "branch": setup.switched.to_dict() if setup.switched else None,
+            "pull_request": pull,
             "next": reminder.to_dict(),
         }
         typer.echo(json.dumps(result, indent=2, ensure_ascii=False))
@@ -482,6 +514,16 @@ def init(
     typer.echo(f"Applied: {created} file(s) created, {blocks} block(s) added{again}.")
     for line in [*github_lines, *seamspec_lines]:
         typer.echo(one_line(line))
+    if pull:  # the title and the description's start, never asked for (review P8-R, change 7)
+        if not pull["body_file"]:
+            prefilled = "(the description couldn't be written: the pull request opens without one)"
+        elif pull["template"]:
+            prefilled = "(description prefilled from a template)"
+        else:  # no template in the repository: SWERepo's own section alone (SeamSpec's reviewer)
+            prefilled = "(description prefilled)"
+        typer.echo("Pull request")
+        typer.echo(f"  Title: {pull['title']}")
+        typer.echo(f"  {pull['summary']} {prefilled}")
     for line in reminder.render(colour=colour_ok(as_json=as_json)):
         typer.echo(one_line(line))
     warning = noreply_warning(path.resolve())
@@ -599,12 +641,65 @@ def _offer_privacy(plan, path: Path, only: list[str] | None) -> bool:
     return typer.confirm("Skip these files in the privacy scan?", default=False)
 
 
-def _reminder(plan, path: Path, setup: _Setup | None, *, interactive: bool, declined: bool) -> reminders.Reminder:
+def _pull_request(plan, path: Path) -> dict[str, Any] | None:
+    """Change 7 (review P8-R, option C; P8-R11): after `init` wrote files in a repository with commits and a GitHub
+    remote, the pull request's description is written into git's own folder and one ready command opens it, so `gh`
+    asks nothing. SWERepo never commits, pushes or opens it itself (ADR-20261201-8142)."""
+    root = path.resolve()
+    if plan.command != "init" or not _writes(plan) or not branches.has_commits(root):
+        return None
+    slug = plan.github_remote or github.repository(root)
+    if slug is None or not plan.default_branch:
+        return None
+    branch = branches.current_branch(root)
+    on_branch = branch if branch and branch != plan.default_branch else None
+    labels = reminders.GITHUB_NAMES
+    try:
+        state = State.load(root)
+    except StateError:
+        state = None
+    recorded = state.files() if state else {}
+    # the components this run set up: recorded now, and SeamSpec only once its own setup ran (review P8-R16)
+    applied = [c for c in plan.components if state is not None and c in state.components]
+    if "seamspec" in applied and not (root / ".seamspec/config.toml").is_file():
+        applied.remove("seamspec")
+    summary = pullrequest.Summary(
+        branch=on_branch,
+        components=applied,
+        created=sum(1 for a in plan.changes if a.verb == "create"),
+        blocks=sum(1 for a in plan.changes if a.verb == "add block"),
+        editors=[HOST_NAMES.get(h, h) for h in plan.hosts] if "agents" in applied else [],
+        seamspec="seamspec" in applied,
+        # what GitHub accepted, not what was planned: a refusal or a skip is still to do (Copilot on PR #27)
+        github_applied=[labels[n] for n in labels if n in plan.github_done],
+        github_left=[
+            labels[n] for n in labels if n not in plan.github_done and (n in plan.github_left or n in plan.github_apply)
+        ],  # fmt: skip
+    )
+    template = pullrequest.template_path(root)
+    written = pullrequest.write_body(root, pullrequest.body(root, summary, template, template in recorded))
+    body_file = pullrequest.body_path(root) if written else None
+    try:  # --path elsewhere: the command goes there first, named as the person gave it (Copilot on PR #27)
+        elsewhere = root != Path.cwd().resolve()
+    except OSError:
+        elsewhere = True
+    folder = str(path) if elsewhere else None
+    ready = pullrequest.command(slug=slug, default_branch=plan.default_branch, branch=on_branch, body_file=body_file,
+                                folder=folder)  # fmt: skip
+    return {"title": pullrequest.TITLE, "summary": summary.sentences(), "body_file": body_file, "command": ready,
+            "template": template}  # fmt: skip
+
+
+def _reminder(
+    plan, path: Path, setup: _Setup | None, *, interactive: bool, declined: bool, pr_command: str | None = None
+) -> reminders.Reminder:
     """What's left, before and after merging (review P8-S, change 3)."""
     root = path.resolve()
     github_waits = "github" in plan.components and (
         plan.github_held or declined or plan.github_incomplete or bool(plan.github_wait)
-        or any(a.verb == WAITING and a.component == "github" for a in plan.actions)
+        # security updates waiting on alerts an admin turns on are a step by hand already, not GitHub's step (P8-R15)
+        or any(a.verb == WAITING and a.component == "github" and "waits for Dependabot alerts" not in a.note
+               for a in plan.actions)
     )  # fmt: skip
     return reminders.build(
         command=plan.command,
@@ -616,6 +711,8 @@ def _reminder(plan, path: Path, setup: _Setup | None, *, interactive: bool, decl
         has_origin=branches.has_remote(root),
         gh_ready=plan.github_slug is not None or "github" not in plan.components,
         github_waits=github_waits,
+        github_left=plan.github_left,
+        pr_command=pr_command,
         interactive=interactive,
         before_merge=plan.before_merge,
         by_hand=plan.by_hand,

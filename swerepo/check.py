@@ -80,11 +80,31 @@ class Report:
             if chosen:
                 steps.append(f"swerepo init --only {','.join(chosen)}")
                 break
+        github_step = self._github_step(blocking)
         for finding in blocking:
-            step = APPLY_GITHUB if finding.fix == APPLY else finding.fix
-            if finding.fix != INIT and step not in steps:
+            # GitHub's settings: one step, said once (review P8-R, change 4)
+            step = github_step if finding.fix in (APPLY, RULESET_WAITS) else finding.fix
+            if finding.fix != INIT and step and step not in steps:
                 steps.append(step)
         return "; ".join(steps) or None
+
+    def _github_step(self, blocking: list[Finding]) -> str | None:
+        """The one step for GitHub's settings: what can be applied now, and the ruleset once the setup pull request
+        merges when it waits for swerepo-ci.yml (review P8-R04, P8-R05). Dependabot is named only beside a blocking
+        GitHub finding, so a passing report still has no next step."""
+        waits = any(f.fix == RULESET_WAITS for f in blocking)
+        applies = any(f.fix == APPLY for f in blocking)
+        now = [label for item, label in (("github.ruleset", "the ruleset"), ("github.merge-settings", "merge settings"))
+               if any(f.item == item and f.fix == APPLY for f in blocking)]  # fmt: skip
+        if waits and any(f.item == "github.dependabot-alerts" and f.status == MISSING for f in self.findings):
+            now.append("Dependabot")
+        if waits and (now or applies):
+            named = ", ".join(now) or "GitHub's settings"
+            again = "and again once the setup pull request merges (the ruleset)"
+            return f"swerepo init --only github now ({named}), {again}"
+        if waits:
+            return RULESET_WAITS
+        return APPLY_GITHUB if applies else None
 
     def summary(self) -> str:
         parts = [
@@ -467,6 +487,7 @@ def _agents_tools(ctx: Context) -> list[Finding]:
 
 # How GitHub's settings get applied: in a terminal, shown and asked first; otherwise by name (ADR-20261125-5f22)
 APPLY_GITHUB = "swerepo init --only github (in a terminal), or with --yes --apply-github"
+RULESET_WAITS = "merge the setup pull request, then swerepo init --only github"
 
 
 def _ci_fix(ctx: Context) -> str:
@@ -699,20 +720,6 @@ def _projects_covered(ctx: Context, text: str) -> list[Finding]:
     return found
 
 
-_SEAMSPEC_EXCLUDES = frozenset({".seamspec", ".seamspec/*", ".seamspec/**", "**/.seamspec", "**/.seamspec/**"})
-
-
-def _strings(value: Any) -> list[str]:
-    return [str(v) for v in value] if isinstance(value, list) else []
-
-
-def _normal_exclude(entry: str) -> str:
-    entry = entry.strip()
-    while entry.startswith("./"):
-        entry = entry[2:]
-    return entry.rstrip("/")
-
-
 def _seamspec_excluded(ctx: Context, linters: set[str]) -> Finding:
     """Locked SeamSpec tests must never be reformatted (SeamSpec ADR-20261013-c3f7, spec §6.3)."""
     c, item = "ci", "ci.seamspec-excluded"
@@ -726,21 +733,10 @@ def _seamspec_excluded(ctx: Context, linters: set[str]) -> Finding:
         message = (f"{', '.join(touching)} would touch locked SeamSpec tests when run locally: exclude .seamspec in "
                    "their settings (swerepo-ci.yml's lint job already does)")  # fmt: skip
         return Finding(c, item, CHANGED, message)
-    for source in ("ruff.toml", ".ruff.toml", "pyproject.toml"):
-        text = ctx.read(source)
-        if text is None:
-            continue
-        try:
-            data = tomllib.loads(text)
-        except tomllib.TOMLDecodeError:
-            continue
-        tool = data.get("tool", {})
-        config = data if source != "pyproject.toml" else (tool.get("ruff") if isinstance(tool, dict) else None)
-        if not isinstance(config, dict):
-            continue
-        excluded = [entry for key in ("exclude", "extend-exclude") for entry in _strings(config.get(key))]
-        if any(_normal_exclude(entry) in _SEAMSPEC_EXCLUDES for entry in excluded):
-            return _ok(c, item, f"ruff skips .seamspec ({source})", source)
+    status, source = ci.ruff_seamspec(ctx.read)  # the same reading as init's (review P8-R03)
+    if status == "excluded":
+        return _ok(c, item, f"ruff skips .seamspec ({source})", source)
+    if status == "missing":
         message = f'ruff would lint and reformat locked SeamSpec tests: add ".seamspec" to extend-exclude in {source}'
         return _missing(c, item, message, source, fix='add ".seamspec" to ruff\'s extend-exclude')
     return Finding(c, item, UNKNOWN, "can't find ruff's configuration to see whether it skips .seamspec")
@@ -950,9 +946,8 @@ def _ruleset_waits(ctx: Context, item: str, path: str, live: object) -> Finding 
         return Finding("github", item + ".ci-ok", UNKNOWN, f"ruleset and ci-ok: {why}", path)
     blocking = isinstance(live, dict) and live.get("enforcement") == "active" and github.requires_ci_ok(live)
     if not blocking:  # not applied, not enforced, or not requiring ci-ok yet: applying the committed one waits (P8-S15)
-        fix = "merge the setup pull request, then swerepo init --only github"
-        message = f'ruleset "{github.RULESET_NAME}" waits: {why} (applied before, it would lock every pull request)'
-        return _missing("github", item, message, path, fix=fix)
+        message = f'ruleset "{github.RULESET_NAME}" waits: {why}'  # the same words as init's plan (P8-R, change 4)
+        return _missing("github", item, message, path, fix=RULESET_WAITS)
     fix = f"restore swerepo-ci.yml's ci-ok job on {branch}, or change the ruleset"
     message = (f'ruleset "{github.RULESET_NAME}" is active on GitHub and requires ci-ok, but {why}: pull requests '
                "can't merge")  # fmt: skip

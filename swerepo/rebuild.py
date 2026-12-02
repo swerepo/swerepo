@@ -75,6 +75,7 @@ def github_inputs(settings: github.Settings) -> dict[str, str]:
         "copilot_review": _flag(settings.copilot_review),
         "extra_checks": json.dumps(list(settings.extra_checks), separators=(",", ":")),  # names hold commas (P6-F05)
         "merge_methods": ",".join(settings.merge_methods),
+        "delete_branch_on_merge": _flag(settings.delete_branch_on_merge),
     }
 
 
@@ -89,9 +90,13 @@ def _checks(text: str) -> list[str]:
 
 
 def _github_from(inputs: Mapping[str, str]) -> github.Settings:
+    # recorded before review P8-R (change 2): absent, and `@1` builds `true` whatever it is (P8-R04)
+    delete = inputs.get("delete_branch_on_merge", "false")
+    if delete not in ("true", "false"):
+        raise ValueError("delete_branch_on_merge is true or false")
     return github.Settings(
         inputs["mode"], inputs["code_owner"] or None, inputs["copilot_review"] == "true",
-        tuple(_checks(inputs["extra_checks"])), tuple(_listed(inputs["merge_methods"])),
+        tuple(_checks(inputs["extra_checks"])), tuple(_listed(inputs["merge_methods"])), delete == "true",
     )  # fmt: skip
 
 

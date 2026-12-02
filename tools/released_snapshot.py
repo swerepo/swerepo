@@ -51,6 +51,7 @@ def _settings() -> list[github.Settings]:
     ] + [
         github.Settings("team", "@owner", True, ("lint (web)", "test, macOS"), ("squash", "merge")),
         github.Settings("solo", None, False, (), ("merge", "rebase")),  # no squash, and rebase (review P8-F03)
+        github.Settings("solo", "@owner", True, delete_branch_on_merge=True),  # branches deleted (review P8-R04)
     ]
 
 

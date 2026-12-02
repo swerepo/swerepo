@@ -340,12 +340,12 @@ class TestReviewP6:
         fake.set(f"GET repos/{slug}/rulesets", [])
         fake.set(f"GET repos/{slug}/dependency-graph/sbom", {"sbom": {}})
         fake.workflow_on(slug)
-        mine = '"delete_branch_on_merge": false'
-        older_settings(repo, lambda text: text.replace('"delete_branch_on_merge": true', mine))
+        mine = '"delete_branch_on_merge": true'  # repo-settings@2 kept branches, as GitHub had it (P8-R, change 2)
+        older_settings(repo, lambda text: text.replace('"delete_branch_on_merge": false', mine))
         found = plan(repo, merge=True, only=["github"], apply_github=True)
         assert action(found, SETTINGS).verb == MERGE and mine in (action(found, SETTINGS).content or "")
         applied = found.github_apply["settings"]
-        assert applied["delete_branch_on_merge"] is False  # the person's edit
+        assert applied["delete_branch_on_merge"] is True  # the person's edit
         assert applied["allow_merge_commit"] is False  # the update's
 
     def test_p6_f02_update_keeps_the_adr_index(self, repo: Path):
