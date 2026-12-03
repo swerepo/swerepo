@@ -232,7 +232,9 @@ def runner_found(root: Path) -> bool:
     if "/" in exe or os.sep in exe:
         target = Path(exe) if Path(exe).is_absolute() else root / exe
         return target.is_file() and shutil.which(str(target)) is not None
-    activated = bool(env.get("VIRTUAL_ENV") or os.environ.get("VIRTUAL_ENV"))
+    # the runner's own env goes over the inherited one, as SeamSpec merges them: an empty VIRTUAL_ENV there turns an
+    # activated one off (Copilot on PR #29)
+    activated = bool(env["VIRTUAL_ENV"] if "VIRTUAL_ENV" in env else os.environ.get("VIRTUAL_ENV"))
     local = [str(root / rel) for rel in RUNNER_DIRS
              if not (activated and rel.split("/")[0] in (".venv", "venv")) and (root / rel).is_dir()]  # fmt: skip
     path = str(env.get("PATH", os.environ.get("PATH", "")))

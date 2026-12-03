@@ -59,6 +59,13 @@ class TestChange1TheRunner:
         executable(root / ".venv/bin/pytest")
         assert not ssc.runner_found(root)  # as SeamSpec 0.1.2 looks: the activated one's PATH, not .venv
 
+    def test_an_empty_virtual_env_in_the_runners_env_turns_an_activated_one_off(self, tmp_path: Path, monkeypatch):
+        monkeypatch.setenv("PATH", "")
+        monkeypatch.setenv("VIRTUAL_ENV", str(tmp_path / "elsewhere"))  # inherited, as SeamSpec would see it
+        root = self.seamspec(tmp_path / "app", RUNNER + '[runners.pytest.env]\nVIRTUAL_ENV = ""\n')
+        executable(root / ".venv/bin/pytest")
+        assert ssc.runner_found(root)  # SeamSpec merges the runner's env over the inherited one (Copilot on PR #29)
+
     def test_on_path(self, tmp_path: Path, monkeypatch):
         executable(tmp_path / "bin/pytest")
         monkeypatch.setenv("PATH", str(tmp_path / "bin"))
@@ -88,6 +95,10 @@ class TestChange1TheRunner:
                 "uv add --dev pytest, then uv sync",
             ),
             ({"setup.py": "\n"}, "install the project's dev dependencies (with pytest)"),
+            (  # uv sync leaves the dev group out (Copilot on PR #29)
+                {"pyproject.toml": PYPROJECT + "[tool.uv]\ndefault-groups = []\n", "uv.lock": "version = 1\n"},
+                'uv add --dev pytest, add "dev" to [tool.uv] default-groups, then uv sync',
+            ),
         ],
     )
     def test_what_installs_pytest(self, tmp_path: Path, files: dict[str, str], said: str):

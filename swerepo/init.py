@@ -2547,8 +2547,10 @@ def install_runner(root: Path) -> str:
     command, _ = ci.install_command(root)
     if command is None:
         return "install the project's dev dependencies (with pytest)"
+    # `[tool.uv] default-groups = []` leaves the dev group out of uv sync: said as check says it (Copilot on PR #29)
+    groups = ', add "dev" to [tool.uv] default-groups' if ci.install_group(root, ".") is None else ""
     if ci.missing_tools(root, ".", ["pytest"]):
-        return f"{ci.tools_fix(root, '.', ['pytest'])}, then uv sync"
+        return f"{ci.tools_fix(root, '.', ['pytest'])}{groups}, then uv sync"
     return "uv sync"
 
 
