@@ -656,7 +656,10 @@ class TestTheOwnersAnswers:
         assert done.exit_code == 0, done.output
         assert self.puts(fake) == [f"repos/{SLUG}/vulnerability-alerts", f"repos/{SLUG}/automated-security-fixes"]
         assert "Dependabot alerts turned on, and the dependency graph with them" in done.output
-        assert "dependency graph is off: dependency-review needs it (it comes on with Dependabot alerts" in done.output
+        assert (
+            "dependency graph is off: dependency-review needs it; it comes on with the Dependabot alerts planned"
+            in done.output
+        )
         assert "turn on the dependency graph" not in done.output  # no hand step: the alerts' PUT covers it
 
     def test_disabled_reads_as_off_without_admin_access(self, tmp_path: Path, monkeypatch):
@@ -699,7 +702,9 @@ class TestTheOwnersAnswers:
         fake.set(f"GET repos/{SLUG}/vulnerability-alerts", None)
         fake.set(f"GET repos/{SLUG}/automated-security-fixes", {"enabled": True, "paused": False})
         done = run("init", "--path", str(root), "--only", "github", "--code-owner", "@dev", "--dry-run")
-        assert "dependency graph is off: dependency-review needs it (Settings → Advanced Security)" in done.output
+        assert "dependency graph is off: dependency-review needs it; turn it on in Settings → Advanced Security" in (
+            done.output
+        )  # review P8-T, change 5
 
 
 # --- change 3: the reminder -----------------------------------------------------------------------------------------

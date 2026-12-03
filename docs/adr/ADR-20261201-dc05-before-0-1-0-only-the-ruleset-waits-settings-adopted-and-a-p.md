@@ -59,3 +59,8 @@ Decision ADR-20261201-8142 (accepted) records change 7's option C.
 - `check` and `init` read ruff's settings through one function (`ci.ruff_seamspec`), so they can't disagree.
 - Once a SeamSpec release adds the exclusion itself, SWERepo finds it there and adds nothing.
 - Revisit: v0.2's `--pr`, with the guards from P8-R01, P8-R02 and P8-R06.
+- **As built after a fresh repository's setup (review P8-T, 2026-12-02):** four follow-ups to this decision, with no new decision of their own:
+  - SeamSpec's review is offered only where its test runner (`pytest`) is found, looked up as SeamSpec 0.1.2 does; otherwise "What's left" starts with what installs it;
+  - the earned spec is refreshed after a later review: `seamspec review, then seamspec spec --out docs/EARNED_SPEC.md`, in "What's left" and in `check`'s warning;
+  - `update` gives a ready pull-request command, with its description on the command line;
+  - private vulnerability reporting, secret scanning and push protection are read from GitHub and named when off. Turning them on through the API waits for 0.1.x (the owner's choice, option B).

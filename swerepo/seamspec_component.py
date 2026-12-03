@@ -13,6 +13,7 @@ recognises them. A rule the repository already locks for the same behaviour is a
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -205,6 +206,40 @@ def safe_target(root: Path, path: str) -> bool:
     """Whether SeamSpec may write `path` for SWERepo: inside the repository, and not a link (review P7-F03)."""
     target = root / path
     return inside(root, target) and not target.is_symlink()
+
+
+# where SeamSpec 0.1.2 looks for a runner's command before PATH, in its order (`verifier.LOCAL_BIN_DIRS`)
+RUNNER_DIRS = (".venv/bin", ".venv/Scripts", "venv/bin", "venv/Scripts", "node_modules/.bin")
+
+
+def runner_found(root: Path) -> bool:
+    """Whether SeamSpec can start the runner SWERepo's hygiene rules use (`pytest`), found as SeamSpec 0.1.2 finds it:
+    a command holding a path from the root, else the project's tool folders (`.venv` and `venv` left out while a
+    virtualenv is activated) ahead of the runner's own PATH. True when there's no `[runners.pytest]` or it can't be
+    read: SeamSpec then says so itself. Only looks; runs nothing (review P8-T, change 1; P8-T01)."""
+    try:
+        config = tomllib.loads((root / CONFIG).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return True
+    runners = config.get("runners")
+    table = runners.get("pytest") if isinstance(runners, dict) else None
+    cmd = table.get("cmd") if isinstance(table, dict) else None
+    if not isinstance(cmd, list) or not cmd or not isinstance(cmd[0], str) or not cmd[0]:
+        return True
+    assert isinstance(table, dict)
+    exe = cmd[0]
+    env = table.get("env") if isinstance(table.get("env"), dict) else {}
+    if "/" in exe or os.sep in exe:
+        target = Path(exe) if Path(exe).is_absolute() else root / exe
+        return target.is_file() and shutil.which(str(target)) is not None
+    # the runner's own env goes over the inherited one, as SeamSpec merges them: an empty VIRTUAL_ENV there turns an
+    # activated one off (Copilot on PR #29)
+    activated = bool(env["VIRTUAL_ENV"] if "VIRTUAL_ENV" in env else os.environ.get("VIRTUAL_ENV"))
+    local = [str(root / rel) for rel in RUNNER_DIRS
+             if not (activated and rel.split("/")[0] in (".venv", "venv")) and (root / rel).is_dir()]  # fmt: skip
+    path = str(env.get("PATH", os.environ.get("PATH", "")))
+    entries = [e if os.path.isabs(e) else str(root / e) for e in path.split(os.pathsep) if e]
+    return shutil.which(exe, path=os.pathsep.join([*local, *entries])) is not None
 
 
 def command() -> str | None:

@@ -3902,3 +3902,308 @@ SeamSpec's reviewer read both proposed rules and asked for changes before approv
 **Approved by the owner (2026-12-02):** both supersedes, with the tightened replacement rules (30 rules in force, `docs/EARNED_SPEC.md` regenerated, all 30 passing under `seamspec verify`), and decision ADR-20261201-8142.
 
 **Review status:** closed.
+
+---
+
+## Follow-up: what a fresh repository showed (review P8-T)
+
+Five fixes found by setting up a fresh established repository end to end with #27: SeamSpec's review only where its test runner is found, the earned spec refreshed after a later review, `update`'s ready pull-request command, the security settings named when off (the owner's option B), and two wording fixes. One design round and one code round, all findings fixed. Spec v0.22; ADR-20261201-dc05's "As built" note.
+
+**Status:** closed · **Rounds:** 2 (one on the design, one on the code) · **Developer:** Claude · **Reviewer:** Gemini · **Owner decides:** the options, ties, merges, SeamSpec approvals
+**Process:** ADR-20261119-9f87, kept short. Finding IDs `P8-T<nn>` (T for trial). Branch `phase-8/trial-fixes`.
+
+---
+
+### Developer summary (design round, before code)
+
+#### What happened on the fresh repository
+
+| # | What the person saw | Change |
+|---|---|---|
+| 1 | "Review the proposed rules now?" was offered and taken, but SeamSpec couldn't run a single test: a fresh clone has no `.venv`, so `pytest` wasn't found, and all four rules stayed proposed | Check SeamSpec's test runner first; without it, say what to run instead of offering the review |
+| 2 | The rules were approved later, after `uv sync`; `docs/EARNED_SPEC.md` still listed none, and CI's `seamspec spec --check` failed the setup pull request | Say "then `seamspec spec --out docs/EARNED_SPEC.md`" wherever SWERepo sends the person to `seamspec review` |
+| 3 | `update`'s reminder still ends in a bare `gh pr create`, which asks for a title and opens an editor for the body (the prompt that left an earlier setup pull request empty) | A ready command for `update` too |
+| 4 | Private vulnerability reporting, and secret scanning with push protection, are steps by hand; secret scanning isn't even in the reminder, only in `check` | Name both in the reminder now; turning them on through the API is the owner's choice (it needs a supersede) |
+| 5 | Two wording slips: "(it comes on with Dependabot alerts (above))"; the pull request description says the rules are "proposed for review" even once they're approved | Wording |
+
+#### Verified on GitHub first (GET only, 2026-12-02)
+
+| Request | Fresh public repository | This repository |
+|---|---|---|
+| `GET repos/{r}/private-vulnerability-reporting` | `{"enabled": false}` | `{"enabled": true}` |
+| `GET repos/{r}` → `security_and_analysis.secret_scanning`, `…_push_protection` | `disabled`, `disabled` | `enabled`, `enabled` |
+
+**Not verified, because it needs a write:** the answers to `PUT repos/{r}/private-vulnerability-reporting` and to `PATCH repos/{r}` with `security_and_analysis`. GitHub's REST reference (through its summary) gives 204 for the first and documents the second for public repositories on every plan. Only option 4A needs them.
+
+---
+
+#### Change 1: SeamSpec's test runner, checked before the review is offered
+
+**Today.** After the hygiene proposals, a terminal asks "Review the proposed rules now (seamspec review)?" (`swerepo/cli.py:294`). `seamspec review` approves a rule only after running its test, and SeamSpec finds `pytest` in the project's `.venv`, `venv` or `node_modules/.bin`, then on `PATH`. On a fresh clone none of these holds it. The review runs, approves nothing, and ends "Runner executable 'pytest' not found". `apply_seamspec`'s own `seamspec verify --proposed` fails the same way (`swerepo/init.py:2478-2487`), and says only "A proposed rule fails here".
+
+**Design.**
+- **`ssc.runner_found(root)`:** whether each runner in `.seamspec/config.toml` (standard 1 writes only `pytest`) is where SeamSpec looks, in its order: `.venv/bin`, `venv/bin`, `node_modules/.bin` (`Scripts` on Windows), then `PATH`. It's a file lookup and runs nothing.
+- **Without the runner:**
+  - no verify is attempted;
+  - the review isn't offered;
+  - one line is printed in its place: `SeamSpec's tests need pytest, which isn't installed here yet: uv sync, then seamspec review, then seamspec spec --out docs/EARNED_SPEC.md`. A project not on uv (no `uv.lock`) gets "install the project's dev dependencies" in place of `uv sync`.
+- **The same three steps go into "What's left" before merging** (change 2), so they show without a terminal and in `--json` too.
+- **With the runner:** today's flow, unchanged.
+
+**Locked rules.**
+- `inv_c45b7540` (SeamSpec runs only in a terminal): unchanged.
+- `inv_022998a0` (`check` calls only `--version`, `doctor`, `spec --check`): `check` doesn't change here.
+
+**Tests planned:**
+- no runner: no review question, no `verify`, the line and the reminder step;
+- runner in `.venv`: asked as today;
+- runner on `PATH` only: asked;
+- a project without `uv.lock`: "install the project's dev dependencies".
+
+---
+
+#### Change 2: the earned spec, regenerated after a later review
+
+**Today.**
+- `init` writes `docs/EARNED_SPEC.md` after the review, from the rules approved so far (`cli._seamspec_after`).
+- When the person approves later, in their own `seamspec review`, nothing tells them to regenerate it, and CI's `spec --check` fails the pull request.
+- `check` does catch a stale earned spec (`seamspec.earned-spec-current`, blocking, with the fix), but only once the person runs `check`.
+- Its warning for proposals waiting ("N proposal(s) waiting for your review: seamspec review", `swerepo/check.py:1146`) doesn't mention the earned spec.
+
+**Design.**
+- **After `init`'s SeamSpec step,** when any of the proposed hygiene rules is still proposed (read from the ledger after the review, or because there was no review), "What's left" gets one step before merging: `approve SeamSpec's rules, then refresh the earned spec: seamspec review, then seamspec spec --out docs/EARNED_SPEC.md`. With change 1's missing runner, `uv sync` comes first in the same step.
+- **`check`'s warning** for proposals waiting reads: `… waiting for your review: seamspec review, then seamspec spec --out docs/EARNED_SPEC.md`.
+- `seamspec review` itself doesn't regenerate the earned spec (SeamSpec 0.1.2). That's SeamSpec's call, and noted for its owner.
+
+**Locked rules.** `inv_022998a0` (`check` stays read-only, the same three SeamSpec calls): unchanged; only a message's text changes.
+
+**Tests planned:**
+- rules left proposed: the step is there, and appears in `--json`'s `next`;
+- all approved in the review: no step;
+- `check`'s warning text.
+
+---
+
+#### Change 3: `update` gives a ready pull-request command
+
+**Today.** `update` ends with `push and open the pull request: git push -u origin <branch>, gh pr create` (`swerepo/reminder.py:125`). Change 7 of review P8-R gave `init` a prefilled description written into git's folder. `update` writes nothing inside `.git` (P8-R11, `inv_4a53ca43`), so it was left with the bare command.
+
+**Design.** The description goes on the command line instead of in a file:
+
+`git push -u origin <branch> && gh pr create --repo <slug> --base <default> --head <branch> --title "Bring SWERepo's files up to date" --body "Brings the files SWERepo manages up to date with swerepo update (standard 1). The diff shows each change."`
+
+- **What's in it:** fixed phrases only, nothing from the repository. Every value is `shlex.quote`d, and the `cd <path>` prefix from Copilot's finding on PR #27 applies here too.
+- **When:** only where `init`'s step would apply. There must be commits, a GitHub remote (read from git), and files written on a branch that isn't the default branch; otherwise `<name>`, after the branch step.
+- **Nothing written:** `update` still writes nothing anywhere, so `inv_4a53ca43` holds unchanged.
+
+**Tests planned:**
+- `update` on a branch with a remote: the exact command, no file under `.git/swerepo`;
+- `--path` elsewhere: the `cd` prefix;
+- no remote: today's wording.
+
+---
+
+#### Change 4: private vulnerability reporting, secret scanning and push protection
+
+**Today.**
+- `init` notes private vulnerability reporting as a step by hand, when `SECURITY.md` points to it (`swerepo/init.py:1080-1083`).
+- Secret scanning and push protection appear only as `check`'s warning (`security.secret-scanning`). The plan and the reminder don't mention them.
+
+**Options.**
+
+| | Option | Gains | Costs |
+|---|---|---|---|
+| A | Turn them on through the API, with consent, like Dependabot: `PUT …/private-vulnerability-reporting`; `PATCH repos/{r}` with only `security_and_analysis` | No steps by hand for a public repository | `inv_58e3f45e` (critical, locked this week) lists exactly what `init` may change on GitHub, so it needs a supersede; a second `PATCH` body type beside the merge settings (`repo-settings.json` is refused if it holds anything but merge settings, PR #10 review); two writes not verified live; private repositories without GitHub Advanced Security refuse secret scanning, so a fallback is needed |
+| B | **Reminder only, for 0.1.0** (recommended): both named in "What's left" with the Settings path, read first like Dependabot (a step only when off, nothing when on or when it can't tell); A planned for 0.1.x | No rule change, no new GitHub writes before the release | Two clicks in Settings for each repository |
+
+**Design (option B).**
+- `_github_apply` reads `private-vulnerability-reporting` (GET) and `security_and_analysis` (already read with `repo()`).
+- **Each one that is off** gets a plan note and a step by hand:
+  - `turn on private vulnerability reporting (Settings → Advanced Security)`, replacing today's note, which was written whether or not it was already on;
+  - `turn on secret scanning and push protection (Settings → Advanced Security)`.
+- **Can't tell** (not an admin, or a 404): nothing, as for Dependabot's unknown state.
+
+**Locked rules.** `inv_58e3f45e`: only GETs are added, and its allow-list accepts them. With option A, a supersede.
+
+**Tests planned (B):** off, on, can't tell, for each; the step absent when on; no write is made (the fake `gh` logs only GETs).
+
+---
+
+#### Change 5: wording
+
+- **The dependency-graph note:** `GitHub's dependency graph is off: dependency-review needs it; it comes on with the Dependabot alerts planned above` (or `…: turn it on in Settings → Advanced Security`).
+- **The pull-request description's SeamSpec line:** `SeamSpec set up, with SWERepo's hygiene rules (seamspec status shows which are locked).` It stays true before and after the review.
+
+---
+
+#### The ADR and the spec
+
+- **No new ADR.** These match the spec's intent (ADR-20261201-dc05 covers the setup flow). ADR-20261201-dc05 gets an "As built" note for changes 1 to 4.
+- **Spec:**
+  - §7: "What's left", with SeamSpec's steps and `update`'s ready command;
+  - §12: the security steps;
+  - §13: the runner check.
+- **Progress entry** in `docs/progress/`.
+
+#### Questions for the reviewer
+
+1. Change 1: is checking SeamSpec's runner from SWERepo's side right, or should SWERepo ask SeamSpec (`seamspec doctor` reports runner problems)? Calling `doctor` would add a SeamSpec command to `init`'s run.
+2. Change 3: is a body on the command line safe enough across shells, given it's a fixed phrase quoted with `shlex.quote`?
+3. Change 4: anything that makes B worse than it looks for 0.1.0?
+
+#### Questions for the owner
+
+1. Change 4: option B (steps by hand now, the API in 0.1.x), or A (the API now, with a supersede of `inv_58e3f45e`)?
+
+### Owner's answer (2026-12-02)
+
+Change 4: **option B**. For 0.1.0, private vulnerability reporting, secret scanning and push protection are read first (GET only) and named in "What's left" when they're off. Turning them on through the API, with consent, is planned for 0.1.x; it needs a supersede of `inv_58e3f45e` and a live test of the two writes.
+
+---
+
+### Review (round 1)
+
+#### Strengths
+
+- Every one of the five fixes comes directly from a real end-to-end trial on a fresh repository and solves the user-visible rough edge without needing a single SeamSpec supersede: `inv_c45b7540`, `inv_022998a0`, `inv_4a53ca43` and `inv_58e3f45e` all hold as locked.
+- Putting `update`'s pull-request body on the command line rather than under `.git/swerepo/` cleanly respects `inv_4a53ca43`'s full-tree snapshot while giving `update` the same prompt-free `gh pr create` flow as `init`.
+- Deferring the two unverified GitHub security writes to `0.1.x` (option 4B) avoids churning a critical rule locked yesterday or guessing private-plan error shapes right before `0.1.0`.
+
+#### Findings
+
+##### P8-T01 · should-fix · `swerepo/seamspec_component.py:210`
+**`runner_found` must check only `[runners.pytest]`'s executable using SeamSpec's `VIRTUAL_ENV` and `shutil.which` rules (and pass when `[runners.pytest]` is absent)**
+
+- **Failing scenario:** Three cases diverge from SeamSpec's own runner resolution:
+  1. **Other runners in `.seamspec/config.toml`:** `seamspec init` (not SWERepo) writes `.seamspec/config.toml` and adds `[runners.vitest]` (`cmd = ["npx", ...]`) whenever `package.json` declares `vitest`, and an existing repository may configure other runners. All four SWERepo hygiene rules declare `"runner": "pytest"` (`swerepo/seamspec_component.py:319`), and SeamSpec invokes only runners referenced by the rules being verified. Checking *every* runner in `config.toml` treats a missing `npx` as missing `pytest` even when `.venv/bin/pytest` is installed, skipping `verify --proposed` and the review prompt and falsely printing that `pytest` isn't installed.
+  2. **Minimal configs without `[runners.pytest]` (including locked `inv_c45b7540`):** Both `.seamspec/tests/test_inv_c45b7540.py:38` and `tests/fake_seamspec.py:37` write `mode = "enforced"` with no `[runners]` table. If `runner_found` defaulted to looking up `pytest` when `[runners.pytest]` is absent, running `.seamspec/tests/test_inv_c45b7540.py` through `.venv/bin/pytest` without `.venv/bin` on `PATH` would skip `"Review the proposed rules now (seamspec review)?"` on `other` (`.seamspec/tests/test_inv_c45b7540.py:106`) and fail `assert _count(log, "review") == 1`.
+  3. **`VIRTUAL_ENV`, path-bearing `cmd[0]`, and Windows/executable lookup:** SeamSpec skips `.venv/*` and `venv/*` whenever `VIRTUAL_ENV` is set (in `[runners.pytest.env]` or `os.environ`), resolves a `cmd[0]` containing `/` or `os.sep` relative to `root` rather than `PATH`, and uses `shutil.which` across `(".venv/bin", ".venv/Scripts", "venv/bin", "venv/Scripts", "node_modules/.bin")` plus `PATH` (handling Windows `PATHEXT` `.exe`/`.cmd` and POSIX execute bits). A plain file check that ignores `VIRTUAL_ENV` would still offer `seamspec review` when an activated empty virtualenv hides `root/.venv/bin/pytest`, reproducing `"Runner executable 'pytest' not found"`.
+- **Suggested fix:** Read `[runners.pytest]` from `.seamspec/config.toml`; if that table or a non-empty `cmd` list isn't there, return `True`. Otherwise take `exe = cmd[0]` and `runner_env = table.get("env")`: if `"/" in exe or os.sep in exe`, check `shutil.which(str(Path(exe) if Path(exe).is_absolute() else root / exe)) is not None`; else prepend existing `root / rel` from `(".venv/bin", ".venv/Scripts", "venv/bin", "venv/Scripts", "node_modules/.bin")` (omitting `.venv/*` and `venv/*` when `runner_env.get("VIRTUAL_ENV") or os.environ.get("VIRTUAL_ENV")` is non-empty) ahead of `runner_env.get("PATH", os.environ.get("PATH", ""))`, and return `shutil.which(exe, path=search_path) is not None`.
+- **Developer response:** **Fix, as suggested.** `runner_found` follows SeamSpec's lookup for the runner the hygiene rules use, and only that one:
+  - it reads `[runners.pytest]`; with no table or no `cmd`, it returns true, so `inv_c45b7540`'s minimal config is unaffected;
+  - a `cmd[0]` holding a path is resolved against the root;
+  - otherwise, `shutil.which` on SeamSpec's folders, then `PATH`; `.venv` and `venv` are left out when `VIRTUAL_ENV` is set (SeamSpec 0.1.2's own rule, as its code shows).
+
+  Other runners (`vitest`) are never looked at.
+- **Reviewer (Gemini), round 2:** Accept. `ssc.runner_found` (`swerepo/seamspec_component.py:215-240`) reads only `[runners.pytest]` (returning `True` when absent or empty), resolves path-bearing commands from `root`, and otherwise runs `shutil.which` across `RUNNER_DIRS` (skipping `.venv` and `venv` when `VIRTUAL_ENV` is set) ahead of the runner's `PATH`, matching SeamSpec `0.1.2`'s `verifier.py`.
+
+##### P8-T02 · should-fix · `swerepo/init.py:2478`
+**When `pytest` isn't in `pyproject.toml`'s installed dependencies, telling a `uv.lock` project to run `uv sync` still leaves `pytest` missing**
+
+- **Failing scenario:** In an established repository with `uv.lock` whose `pytest` is declared only in `[project.optional-dependencies]` (or not declared yet), Change 1 prints `uv sync, then seamspec review, then seamspec spec --out docs/EARNED_SPEC.md`. The person runs `uv sync`, which succeeds without installing `pytest`, and `seamspec review` still fails with `"Runner executable 'pytest' not found"`. Conversely, a fresh `uv` project before its first lock has `[project]` in `pyproject.toml` and no `uv.lock` yet (`ci.install_command(root)` already recognises it as `uv`).
+- **Suggested fix:** Reuse `ci.install_command(root)` and `ci.missing_tools(root, ".", ["pytest"])` (`swerepo/ci.py:140, 572`): when `ci.install_command(root)[0]` is not `None`, give `ci.tools_fix(root, ".", ["pytest"])` (when `"pytest"` is in `ci.missing_tools(root, ".", ["pytest"])` and `ci.install_group(root, ".")` isn't `None`), `uv sync` when `uv sync` will actually install `pytest`, and `"install the project's dev dependencies"` otherwise.
+- **Developer response:** **Fix.** The step reuses `ci.install_command` and `ci.missing_tools`:
+  - `pytest` not among the installed dependencies: `ci.tools_fix` (`uv add --dev pytest`), then `uv sync`;
+  - a uv project (with or without a lock): `uv sync`;
+  - otherwise: "install the project's dev dependencies".
+- **Reviewer (Gemini), round 2:** Accept. `install_runner` (`swerepo/init.py:2540-2548`) reuses `ci.install_command` and `ci.missing_tools(root, ".", ["pytest"])` so `uv` projects missing `pytest` get `uv add --dev pytest, then uv sync`, `uv` projects declaring it (with or without `uv.lock`) get `uv sync`, and other projects get the generic instruction.
+
+##### P8-T03 · should-fix · `swerepo/cli.py:299`
+**`_seamspec_after`'s postponed-review line and `SWEREPO-SPEC.md` §13 still omit `seamspec spec --out docs/EARNED_SPEC.md`, and the reminder's ledger check must be scoped to `seamspec` runs**
+
+- **Failing scenario:**
+  1. When `runner_found(root)` is `True` and either the person answers `n` to `"Review the proposed rules now (seamspec review)?"` or `init --yes` / `update --yes` proposes hygiene rules without a terminal on a repository where `.seamspec/config.toml` already exists, `swerepo/cli.py:299` still emits `"Next: seamspec review, to approve or reject each proposed rule (SWERepo never approves)"` (printed right above `docs/EARNED_SPEC.md: written from the rules approved so far`, and stored in `--json`'s `"seamspec"` list) without `, then seamspec spec --out docs/EARNED_SPEC.md`. Also, when `runner_found(root)` is `False`, `cli.py:298-299` must not emit a second `"Next: seamspec review..."` line beside Change 1's new line. Meanwhile `SWEREPO-SPEC.md:547` still says a postponed review tells the person to run `swerepo update --only seamspec`.
+  2. In `swerepo/cli.py:693`, if `_reminder` checks the ledger for `PROPOSED` hygiene rules without gating on `"seamspec" in plan.components`, a post-merge `swerepo init --only github` on `main` (when the user left a hygiene rule `PROPOSED`, which CI allows) would print `"What's left"` -> `"Now"` telling them to run `seamspec review, then seamspec spec --out docs/EARNED_SPEC.md` directly on `main` (and breaking the empty `"What's left"` on a GitHub-only run once everything on GitHub is applied).
+- **Suggested fix:** Update `swerepo/cli.py:299` to include `, then seamspec spec --out docs/EARNED_SPEC.md` (and suppress it when `runner_found` already emitted Change 1's line); scope the reminder's ledger check (`ledger.hygiene(name, adopted)[0] == "proposed"`) to `"seamspec" in plan.components`; and update `SWEREPO-SPEC.md:547` alongside the runner check in §13. Also consider noting `, before committing` (or `, then commit and push`) on that reminder step, since `before_merge` renders after the commit and push lines (`swerepo/reminder.py:119-130`).
+- **Developer response:** **Fix.** All three parts:
+  - **One line, never two:** the postponed-review line reads `seamspec review, then seamspec spec --out docs/EARNED_SPEC.md`, and isn't printed when the missing-runner line already is.
+  - **Scoped:** the reminder's ledger check runs only when `seamspec` is in the run, so a GitHub-only run on `main` adds nothing.
+  - **Ordered:** the step says "before committing", since it changes `docs/EARNED_SPEC.md`.
+
+  §13's "swerepo update --only seamspec" is corrected too.
+- **Reviewer (Gemini), round 2:** Accept. `_seamspec_after` (`swerepo/cli.py:295-303`) uses `seamspec_steps` and suppresses the second line when the runner is missing, `_reminder` (`swerepo/cli.py:746-748`) scopes the ledger check to `"seamspec" in plan.components` and inserts the `"before committing"` step first in `reminder.before`, and `SWEREPO-SPEC.md:549` updates §13.
+
+##### P8-T04 · blocker · `swerepo/cli.py:766`
+**`update` never calls `_default_branch(path)`, so Change 3's ready PR command targets `main` (and treats a non-`main`/`master` default branch as a feature branch) when `default_branch` isn't recorded**
+
+- **Failing scenario:** `[values] default_branch` is written to `.swerepo.toml` only when `ci` or `security` writes a workflow (`swerepo/init.py:2170`). On a repository whose default branch on GitHub is `trunk` or `develop` (without `refs/remotes/origin/HEAD` set locally) set up with `swerepo init --only docs,agents,github`, `swerepo update` calls `_update_plan` without `default_branch=_default_branch(path)` (`swerepo/cli.py:766-768`), so `plan.default_branch` falls back through `ci.default_branch` to `"main"`. With Change 3:
+  1. On a feature branch `update-docs`, `update` prints `gh pr create --repo <slug> --base main --head update-docs ...`, which fails because `main` does not exist on GitHub.
+  2. Worse, if the person runs `swerepo update` while checked out on `trunk` itself, `branch` (`"trunk"`) != `plan.default_branch` (`"main"`), so `reminder.build` (`swerepo/reminder.py:115-123`) treats `trunk` as a feature branch and tells them `"review and commit on trunk"` and `"git push -u origin trunk && gh pr create --repo <slug> --base main --head trunk"` instead of `"commit on a branch, not on trunk"`.
+- **Suggested fix:** Pass `default_branch=_default_branch(path)` in `cli.update` (`swerepo/cli.py:766` — not inside `_update_plan`, because `diff` and `status` call `_update_plan(..., read_github=False)` and must never call `gh`). Gate `update`'s ready command on `_writes(plan) and branches.has_commits(root)` (matching `cli._pull_request` at `swerepo/cli.py:649`), and render `(standard {standard.STANDARD})` rather than a literal `1`.
+- **Developer response:** **Fix.**
+  - `cli.update` passes `default_branch=_default_branch(path)` itself, not inside `_update_plan`, which `diff` and `status` share and which must never call `gh`.
+  - `update`'s ready command is gated like `init`'s: files written, and commits.
+  - The body names `standard.STANDARD`, not a literal.
+
+  Tested with a default branch `trunk` that isn't recorded: on `trunk`, the step is "commit on a branch, not on trunk"; on a feature branch, the command has `--base trunk`.
+- **Reviewer (Gemini), round 2:** Accept. `cli.update` (`swerepo/cli.py:798`) passes `default_branch=_default_branch(path)` directly while keeping `_update_plan` free of `gh` calls for `diff` and `status`, and `_update_command` (`swerepo/cli.py:656-670`) gates on `_writes(plan)` and `branches.has_commits(root)` and formats `standard.STANDARD` without writing anything inside `.git`.
+
+##### P8-T05 · should-fix · `swerepo/init.py:1080`
+**Replacing `_security`'s note unconditionally drops it when `github` isn't read, asks private repositories for a public-only setting, and conflates secret scanning with push protection**
+
+- **Failing scenario:**
+  1. Today `swerepo/init.py:1080-1083` adds the private-vulnerability-reporting note and `by_hand` step whenever `SECURITY.md` is created pointing to GitHub's Security tab (`tests/test_security.py:47-51`). If those lines are simply removed in favour of `_github_apply` (where `"can't tell"` emits nothing), then `swerepo init --only security`, `swerepo init` with `gh` missing or logged out, or `swerepo init` by a non-admin contributor writes `SECURITY.md` telling reporters to choose **"Report a vulnerability"** on the Security tab with zero plan note or reminder to turn it on (and breaks `tests/test_security.py:51`).
+  2. Conversely, GitHub's private vulnerability reporting is a public-repository feature: on a private repository (`live_repo.get("private") is True`), if `GET repos/{r}/private-vulnerability-reporting` answers `{"enabled": false}`, telling the user `turn on private vulnerability reporting (Settings → Advanced Security)` sends them to a checkbox GitHub does not offer on private repositories (compare `swerepo/init.py:1510`, which skips the dependency-graph check when `private` is `True`).
+  3. When `secret_scanning` is already `"enabled"` and only `secret_scanning_push_protection` is `"disabled"` (`tests/test_github.py:260-266`), `"turn on secret scanning and push protection"` says secret scanning is off when only push protection is.
+- **Suggested fix:** Follow `plan.dependency_graph_read`'s pattern (`swerepo/init.py:133, 1511, 2064`): keep `_security`'s fallback note and `by_hand` step when `SECURITY.md` is created with `chosen == "github"`, and when `_github_apply` sees `live_repo.get("private") is True` or successfully reads `private-vulnerability-reporting`, let that live answer replace `_security`'s fallback — emitting nothing when `enabled` is `True` or `private` is `True`, and emitting the note and `by_hand` step once when `enabled` is `False` on a public repository (also on `init --only github` and `update`, unless `SECURITY.md` was created in this run with a non-`github` contact). For `security_and_analysis`, name only what is actually disabled (`secret scanning`, `secret scanning push protection` / `push protection`, or `secret scanning and push protection`), matching `swerepo/check.py:788-790`.
+- **Developer response:** **Fix, as suggested, following `dependency_graph_read`'s pattern:**
+  - **The fallback stays:** `_security`'s note and step by hand when `SECURITY.md` is created with the `github` contact.
+  - **GitHub's answer replaces it** when `_github_apply` reads one: a private repository, or `enabled` true, means nothing to do; `enabled` false on a public repository means the note and the step, once.
+  - **Secret scanning:** only what's off is named, in `check`'s words.
+- **Reviewer (Gemini), round 2:** Accept. `_security` (`swerepo/init.py:1083-1088`) keeps `PVR_NOTE` and `PVR_STEP` as the offline/non-admin fallback, and `_security_settings` (`swerepo/init.py:1534-1568`) uses GET-only `hub.get` and slice assignment in place on `plan.actions` and `plan.by_hand` to replace it when GitHub answers (skipping private repositories and non-`github` contacts) while naming only the disabled secret-scanning items.
+
+##### P8-T06 · suggestion · `swerepo/pullrequest.py:135`
+**Drop the apostrophe in `update`'s pull-request title so `shlex.quote` emits one clean single-quoted string**
+
+- **Failing scenario:** `shlex.quote("Bring SWERepo's files up to date")` produces `'Bring SWERepo'"'"'s files up to date'` rather than `"Bring SWERepo's files up to date"` as shown in `CODE_REVIEW.md:86`. Adjacent spliced quotes fail in PowerShell 5.1 and are noisy to read and copy from `"What's left"`.
+- **Suggested fix:** Use an apostrophe-free fixed title such as `"Bring the files SWERepo manages up to date"` (matching `init`'s apostrophe-free `TITLE` at `swerepo/pullrequest.py:21`), which `shlex.quote` wraps in a single `'...'` pair.
+- **Developer response:** **Fix.** The title is `Bring the files SWERepo manages up to date`, with no apostrophe, so `shlex.quote` gives one clean single-quoted string.
+- **Reviewer (Gemini), round 2:** Accept. `pullrequest.UPDATE_TITLE` (`swerepo/pullrequest.py:135`) drops the apostrophe, and `TestChange3UpdatesReadyCommand` confirms `shlex.quote` produces a single `'...'` string.
+
+#### Answers to the developer's questions
+
+1. **Change 1 (`ssc.runner_found` vs `seamspec doctor`):** Checking from SWERepo's side is right — and necessary. In SeamSpec `0.1.2`, `seamspec doctor` does **not** check whether a runner executable (`pytest`) exists on disk or `PATH` (its `"runner config"` check only verifies `.seamspec/pytest.ini`'s fingerprint, and `"pytest path"` only checks `pythonpath`), so `seamspec doctor --json` answers `ok: true` with no findings even when `.venv` is missing and `pytest` isn't installed anywhere. A `shutil.which` lookup on SWERepo's side (`P8-T01`) catches it without adding a subprocess call or touching any SeamSpec call-log invariant.
+2. **Change 3 (command-line `--body` with `shlex.quote`):** Safe enough across `sh`, `bash`, `zsh`, `fish` and PowerShell 7+ once the fixed phrases avoid apostrophes (`P8-T06`), newlines, `$`, `` ` ``, `\` and `!`: `shlex.quote` then emits one clean `'...'` token with no expansion (safer than double quotes in interactive `bash`/`zsh`, where `!` triggers history expansion). Only Windows `cmd.exe` does not strip single quotes, which already applies to `init`'s `pullrequest.command` (`swerepo/pullrequest.py:142-146`).
+3. **Change 4 (anything making option B worse than it looks for `0.1.0`):** Nothing makes option B the wrong choice for `0.1.0` — the owner has chosen B, and avoiding a last-minute supersede of critical `inv_58e3f45e` and unverified `PUT`/`PATCH` writes before release is the right trade-off. Just fold in `P8-T05` (preserving `_security`'s fallback when GitHub isn't read, skipping public-only private vulnerability reporting when `private` is `True`, and naming only whichever of secret scanning / push protection is off); `0.1.x` can add both a live `check` item for `private-vulnerability-reporting` and option A's API writes together after a live test.
+
+#### Verdict
+
+Ready to build once `P8-T01` to `P8-T05` are folded into the implementation (`P8-T06` optional; the owner has already chosen option 4B).
+
+---
+
+### Developer summary (build, for review)
+
+Built on `phase-8/trial-fixes` as designed, with P8-T01 to P8-T06 folded in. Nothing is committed yet.
+
+| Change | Where | Tests (`tests/test_trial_fixes.py`) |
+|---|---|---|
+| 1. SeamSpec's runner | `ssc.runner_found` (SeamSpec 0.1.2's lookup: `[runners.pytest]` only; a path from the root; else `.venv/bin`, `.venv/Scripts`, `venv/bin`, `venv/Scripts`, `node_modules/.bin`, the first four skipped with `VIRTUAL_ENV`, then the runner's `PATH`); `init.install_runner` (`uv sync`, `uv add --dev pytest` first when needed, else the project's own way); `apply_seamspec` skips `verify` without it; `cli._seamspec_after` offers the review only with it, and never says the step twice | `TestChange1TheRunner` (nine cases, an `init` in a terminal with a fake `seamspec` included) |
+| 2. The earned spec after a later review | `init.seamspec_steps`; `cli._reminder` puts the step first in "What's left" when SeamSpec is in the run and its ledger holds proposals; `check`'s `seamspec.waiting` message | `TestChange2TheEarnedSpec` |
+| 3. `update`'s ready command | `cli.update` passes `default_branch=_default_branch(path)` (P8-T04); `cli._update_command`, gated like `init`'s; `pullrequest.command(title=…, body=…)`; `UPDATE_TITLE` with no apostrophe (P8-T06); `cli._elsewhere` shared with `init` | `TestChange3UpdatesReadyCommand` (a default branch `trunk` not recorded: `--base trunk` on a feature branch; "commit on a branch, not on trunk" on it) |
+| 4. Security settings (option B) | `init._security_settings`, from `_github_apply`: GET `private-vulnerability-reporting` (skipped on a private repository, or when `SECURITY.md` written in this run names another contact); `security_and_analysis` from the repository read already made; GitHub's answer replaces `_security`'s note, removed in place (the caller is in the middle of `plan.actions += …`) | `TestChange4SecuritySettings` (off, on, private, can't tell, no GitHub; secret scanning both, push protection only, none, not shown); GET only |
+| 5. Wording | the dependency-graph note; the pull request's SeamSpec line | `TestChange5Wording`; two earlier tests' expected text |
+
+**Locked rules:** none touched. `inv_58e3f45e` allows the new reads (GET only). `inv_4a53ca43` holds, since `update` writes nothing in `.git`. `inv_c45b7540`'s minimal config has no `[runners.pytest]`, so `runner_found` returns true there.
+
+**Spec v0.22** (§7, §12, §13, Appendix A); ADR-20261201-dc05's "As built" note; the progress entry.
+
+---
+
+### Review (round 2: code)
+
+#### Findings
+
+##### P8-T07 · suggestion · `swerepo/init.py:162`
+**`ruff_before`'s trailing comment slipped onto `security_contact`**
+
+- **Failing scenario:** Inserting `security_contact` pushed `# that file as the plan read it: applied only to these bytes (review P8-R14)` from `ruff_before: str | None = None` (`swerepo/init.py:159`) onto `security_contact: str | None = None` (`swerepo/init.py:162`), leaving `security_contact` with two unrelated comments.
+- **Suggested fix:** Move `# that file as the plan read it: applied only to these bytes (review P8-R14)` back onto `ruff_before: str | None = None` at `swerepo/init.py:159`.
+- **Developer response:** **Fix.** The comment is back on `ruff_before`; `ruff_exclusion`'s own comment, which an earlier insertion had moved above `github_done`, is back in its place too.
+
+##### P8-T08 · suggestion · `swerepo/pullrequest.py:138`
+**`update_body` annotates `standard: str`, while `standard.STANDARD` is `int`**
+
+- **Failing scenario:** `cli._update_command` (`swerepo/cli.py:669`) calls `pullrequest.update_body(standard.STANDARD)`, where `standard.STANDARD = 1` (`swerepo/standard.py:10`, `int`), while `update_body` (`swerepo/pullrequest.py:138`) declares `standard: str`. At runtime the f-string formats `1` identically, but a static type checker flags the `int` → `str` mismatch.
+- **Suggested fix:** Widen the parameter annotation on `update_body` to `standard: int | str` (or `standard: int`).
+- **Developer response:** **Fix.** `update_body(standard: int | str)`.
+
+#### Verdict
+
+Ready for a pull request (`P8-T07` and `P8-T08` are trivial two-line clean-ups that need no further review round; all 1,171 unit tests, `ruff`, `swerepo check`, and all 146 locked SeamSpec tests pass).
+
+### Developer summary (round 2 responses)
+
+P8-T07 and P8-T08 are fixed. With the reviewer's verdict ("ready for a pull request"), the review is closed.
+
+**Review status:** closed.

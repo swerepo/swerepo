@@ -45,6 +45,7 @@ from swerepo.init import (
     make_plan,
     noreply_warning,
     resolve_components,
+    seamspec_steps,
     write_earned_spec,
 )
 from swerepo.progress import report
@@ -291,12 +292,15 @@ def _seamspec_after(plan, path: Path, interactive: bool) -> list[str]:
         for line in lines:
             typer.echo(one_line(line))
         lines = []
-    if ids and interactive and typer.confirm("Review the proposed rules now (seamspec review)?", default=True):
+    runner = ssc.runner_found(path.resolve())  # without it, a review can approve nothing (review P8-T, change 1)
+    if ids and runner and interactive and typer.confirm("Review the proposed rules now (seamspec review)?",
+                                                        default=True):  # fmt: skip
         found = ssc.command()
         if found:
             subprocess.run([found, "review"], cwd=path.resolve(), check=False)  # the person decides there
-    elif ids:
-        lines.append("Next: seamspec review, to approve or reject each proposed rule (SWERepo never approves)")
+    elif ids and runner:  # without the runner, apply_seamspec's own line already said what to run (P8-T03)
+        lines.append(f"Next: {seamspec_steps(path.resolve())}, to approve or reject each proposed rule (SWERepo "
+                     "never approves)")  # fmt: skip
     written = write_earned_spec(path) if plan.seamspec_spec else None  # only when the plan holds it (review P7-F08)
     if written:
         lines.append(written)
@@ -641,6 +645,30 @@ def _offer_privacy(plan, path: Path, only: list[str] | None) -> bool:
     return typer.confirm("Skip these files in the privacy scan?", default=False)
 
 
+def _elsewhere(path: Path) -> str | None:
+    """`--path` as given, when it isn't where the command was run: the ready command goes there first (PR #27)."""
+    try:
+        return str(path) if path.resolve() != Path.cwd().resolve() else None
+    except OSError:
+        return str(path)
+
+
+def _update_command(plan, path: Path) -> str | None:
+    """`update`'s ready pull-request command (review P8-T, change 3; P8-T04): as `init`'s, gated the same way (files
+    written, commits, a GitHub remote), with the title and a fixed description on the command line."""
+    root = path.resolve()
+    if plan.command != "update" or not _writes(plan) or not branches.has_commits(root) or not plan.default_branch:
+        return None
+    slug = plan.github_remote or github.repository(root)
+    if slug is None:
+        return None
+    branch = branches.current_branch(root)
+    on_branch = branch if branch and branch != plan.default_branch else None
+    return pullrequest.command(slug=slug, default_branch=plan.default_branch, branch=on_branch, body_file=None,
+                               folder=_elsewhere(path), title=pullrequest.UPDATE_TITLE,
+                               body=pullrequest.update_body(standard.STANDARD))  # fmt: skip
+
+
 def _pull_request(plan, path: Path) -> dict[str, Any] | None:
     """Change 7 (review P8-R, option C; P8-R11): after `init` wrote files in a repository with commits and a GitHub
     remote, the pull request's description is written into git's own folder and one ready command opens it, so `gh`
@@ -679,13 +707,8 @@ def _pull_request(plan, path: Path) -> dict[str, Any] | None:
     template = pullrequest.template_path(root)
     written = pullrequest.write_body(root, pullrequest.body(root, summary, template, template in recorded))
     body_file = pullrequest.body_path(root) if written else None
-    try:  # --path elsewhere: the command goes there first, named as the person gave it (Copilot on PR #27)
-        elsewhere = root != Path.cwd().resolve()
-    except OSError:
-        elsewhere = True
-    folder = str(path) if elsewhere else None
     ready = pullrequest.command(slug=slug, default_branch=plan.default_branch, branch=on_branch, body_file=body_file,
-                                folder=folder)  # fmt: skip
+                                folder=_elsewhere(path))  # fmt: skip
     return {"title": pullrequest.TITLE, "summary": summary.sentences(), "body_file": body_file, "command": ready,
             "template": template}  # fmt: skip
 
@@ -701,7 +724,7 @@ def _reminder(
         or any(a.verb == WAITING and a.component == "github" and "waits for Dependabot alerts" not in a.note
                for a in plan.actions)
     )  # fmt: skip
-    return reminders.build(
+    reminder = reminders.build(
         command=plan.command,
         default_branch=plan.default_branch,  # the one resolver's, checked (review P8-S13)
         wrote_files=_writes(plan),
@@ -718,6 +741,12 @@ def _reminder(
         by_hand=plan.by_hand,
         asides=_copilot_note(plan, path, declined),
     )
+    # rules SeamSpec still holds as proposed, in a run that set SeamSpec up or proposed them: approved, and the earned
+    # spec refreshed, before the commit, so CI's spec check passes (review P8-T, change 2; P8-T03)
+    if "seamspec" in plan.components and (root / ssc.CONFIG).is_file() and ssc.Ledger.read(root).waiting():
+        step = f"approve SeamSpec's rules, then refresh the earned spec, before committing: {seamspec_steps(root)}"
+        reminder.before.insert(0, step)
+    return reminder
 
 
 def _update_plan(
@@ -765,7 +794,8 @@ def update(
         components, skipped = _selection(only, ctx.args)
         plan = _update_plan(path, components, skipped, "update", merge=merge or interactive,
                             enforce_pr_rules=enforce_pr_rules, terminal=interactive and not dry_run,
-                            editors=editors, apply_github=apply_github or interactive)  # fmt: skip
+                            editors=editors, apply_github=apply_github or interactive,
+                            default_branch=_default_branch(path))  # one resolver, as init (review P8-T04)  # fmt: skip
     except UsageError as error:
         raise _fail(error, 2, "update") from error
     except InitError as error:
@@ -794,7 +824,8 @@ def update(
     except InitError as error:
         raise _fail(error, 1, "update") from error
     # update stays on the branch checked out (the owner's choice, 2026-11-26); the reminder says to commit on a branch
-    reminder = _reminder(plan, path, None, interactive=interactive, declined=declined)
+    reminder = _reminder(plan, path, None, interactive=interactive, declined=declined,
+                         pr_command=_update_command(plan, path))  # fmt: skip
     if as_json:  # the same keys as init's (review P8-S12); update never makes a setup branch
         result = {**plan.to_dict(applied=True), "github": github_lines, "seamspec": seamspec_lines, "branch": None,
                   "next": reminder.to_dict()}  # fmt: skip

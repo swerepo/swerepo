@@ -50,7 +50,7 @@ class Summary:
         if self.editors:
             lines.append(f"- Editors: {', '.join(self.editors)}.")
         if self.seamspec:
-            lines.append("- SeamSpec set up; its hygiene rules are proposed for review (`seamspec review`).")
+            lines.append("- SeamSpec set up, with SWERepo's hygiene rules (`seamspec status` shows which are locked).")
         if self.github_applied:
             lines.append(f"- GitHub: {', '.join(self.github_applied)} applied.")
         if self.github_left:
@@ -132,15 +132,35 @@ def body_path(root: Path) -> str:
     return f'"$(git rev-parse --git-path {BODY})"'
 
 
+UPDATE_TITLE = "Bring the files SWERepo manages up to date"  # no apostrophe: one clean quoted string (P8-T06)
+
+
+def update_body(standard: int | str) -> str:
+    """`update`'s description, a fixed phrase given on the command line (review P8-T, change 3): `update` writes
+    nothing inside `.git` (P8-R11)."""
+    return (f"Brings the files SWERepo manages up to date with swerepo update (standard {standard}). The diff shows "
+            "each change.")  # fmt: skip
+
+
 def command(
-    *, slug: str, default_branch: str, branch: str | None, body_file: str | None, folder: str | None = None
+    *,
+    slug: str,
+    default_branch: str,
+    branch: str | None,
+    body_file: str | None,
+    folder: str | None = None,
+    title: str = TITLE,
+    body: str | None = None,
 ) -> str:
     """The one ready command: push, then open the pull request with its title and description, so `gh` asks
     nothing. `branch` None (the files are on the default branch): `<name>`, after the reminder's branch step.
     `folder`: the repository as `--path` named it, when that isn't where `init` was run: the command goes there first,
     so the push and the description's path are the repository's (Copilot on PR #27)."""
     head = shlex.quote(branch) if branch else "<name>"
-    text = f"--body-file {body_file}" if body_file else '--body ""'
+    if body is not None:  # update's: the description itself, quoted (review P8-T, change 3)
+        text = f"--body {shlex.quote(body)}"
+    else:
+        text = f"--body-file {body_file}" if body_file else '--body ""'
     there = f"cd {shlex.quote(folder)} && " if folder else ""
     return (f"{there}git push -u origin {head} && gh pr create --repo {shlex.quote(slug)} --base "
-            f"{shlex.quote(default_branch)} --head {head} --title {shlex.quote(TITLE)} {text}")  # fmt: skip
+            f"{shlex.quote(default_branch)} --head {head} --title {shlex.quote(title)} {text}")  # fmt: skip
