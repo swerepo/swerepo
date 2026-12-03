@@ -153,10 +153,13 @@ class Plan:
     # each GitHub change not applied by this run, and when it can be: "now", or "after" the setup pull request merges
     # (the ruleset alone, while swerepo-ci.yml isn't on the branch); the reminder places them (review P8-R05)
     github_left: dict[str, str] = field(default_factory=dict)
-    # change 3 (review P8-R): the ruff file to add `.seamspec` to after SeamSpec's setup, if still needed, or None
     github_done: list[str] = field(default_factory=list)  # GitHub changes GitHub accepted in this run (PR #27)
+    # change 3 (review P8-R): the ruff file to add `.seamspec` to after SeamSpec's setup, if still needed, or None
     ruff_exclusion: str | None = None
     ruff_before: str | None = None  # that file as the plan read it: applied only to these bytes (review P8-R14)
+    # SECURITY.md written in this run: its contact ("github", an address or "placeholder"), for GitHub's own answer on
+    # private vulnerability reporting to replace the note written without it (review P8-T05)
+    security_contact: str | None = None
 
     @property
     def changes(self) -> list[Action]:
@@ -1077,10 +1080,11 @@ def _security(
         chosen = contact or ("github" if has_github_remote(ctx.root) else "placeholder")
         action = _starter(ctx, c, "SECURITY.md", "security/policy", {**ctx.values, "contact": contact_text(chosen)})
         actions.append(action)
-        if action.verb == CREATE and chosen == "github":
-            note = "turn on GitHub's private vulnerability reporting in the repository's security settings"
-            actions.append(Action(c, NOTE, None, note))
-            plan.by_hand.append("turn on private vulnerability reporting (Settings → Advanced Security)")
+        if action.verb == CREATE:
+            plan.security_contact = chosen
+        if action.verb == CREATE and chosen == "github":  # until GitHub says otherwise (_github_apply, P8-T05)
+            actions.append(Action(c, NOTE, None, PVR_NOTE))
+            plan.by_hand.append(PVR_STEP)
     command, note = _command(ctx, shared, "privacy_command")
     written: tuple[str, str] | None = None
     if command:
@@ -1506,6 +1510,7 @@ def _github_apply(
     elif settings is not None:
         actions.append(Action(c, CURRENT, None, "merge settings on GitHub"))
     actions += _dependabot(ctx, plan, hub)
+    actions += _security_settings(plan, hub, live_repo)
     try:
         graph = live_repo.get("private") is True or hub.dependency_graph()
         plan.dependency_graph_read = True
@@ -1514,10 +1519,52 @@ def _github_apply(
     if not graph:
         # Dependabot alerts turn the graph on with them (the owner's check, 2026-11-27): said so when they're planned
         alerts = any(a.component == c and "Dependabot alerts: turn on" in (a.note or "") for a in actions)
-        how = "it comes on with Dependabot alerts (above)" if alerts else "Settings → Advanced Security"
-        actions.append(Action(c, NOTE, None, f"GitHub's dependency graph is off: dependency-review needs it ({how})"))
+        planned = "it comes on with the Dependabot alerts planned above"  # review P8-T, change 5
+        how = planned if alerts else "turn it on in Settings → Advanced Security"
+        actions.append(Action(c, NOTE, None, f"GitHub's dependency graph is off: dependency-review needs it; {how}"))
         if not alerts:  # nothing in this run turns it on: the person's step (review P8-S15)
             plan.by_hand.append("turn on GitHub's dependency graph (Settings → Advanced Security)")
+    return actions
+
+
+PVR_NOTE = "turn on GitHub's private vulnerability reporting in the repository's security settings"
+PVR_STEP = "turn on private vulnerability reporting (Settings → Advanced Security)"
+
+
+def _security_settings(plan: Plan, hub: github.GitHub, live_repo: dict[str, Any]) -> list[Action]:
+    """Private vulnerability reporting, and secret scanning with push protection, read from GitHub (GET only) and
+    named as steps by hand only when off (review P8-T, change 4, option B; P8-T05). Turning them on through the API
+    waits for 0.1.x. GitHub's answer replaces the note `_security` wrote without it; can't tell leaves things as
+    they were."""
+    actions: list[Action] = []
+    pvr: bool | None = None  # whether a step is needed: None when GitHub can't say
+    if live_repo.get("private") is True:
+        pvr = False  # a public-repository feature: nothing to turn on
+    elif plan.security_contact not in (None, "github"):
+        pvr = None  # SECURITY.md written in this run names another contact: not asked for
+    else:
+        try:
+            answer = hub.get(f"repos/{hub.slug}/private-vulnerability-reporting")
+            enabled = answer.get("enabled") if isinstance(answer, dict) else None
+            pvr = (not enabled) if isinstance(enabled, bool) else None
+        except github.GitHubError:
+            pvr = None
+    if pvr is not None:  # GitHub's answer replaces the note written without it
+        # in place: the caller is in the middle of `plan.actions += …` (a new list would be lost)
+        plan.actions[:] = [a for a in plan.actions if not (a.verb == NOTE and a.note == PVR_NOTE)]
+        plan.by_hand[:] = [step for step in plan.by_hand if step != PVR_STEP]
+        if pvr:
+            actions.append(Action("security", NOTE, None, "private vulnerability reporting is off on GitHub"))
+            plan.by_hand.append(PVR_STEP)
+    analysis = live_repo.get("security_and_analysis") or {}
+    keys = ("secret_scanning", "secret_scanning_push_protection")
+    states = {key: (analysis.get(key) or {}).get("status") for key in keys} if isinstance(analysis, dict) else {}
+    if states and None not in states.values():  # only an admin is shown them
+        off = [key.replace("_", " ") for key, status in states.items() if status != "enabled"]  # check's words
+        if off:
+            what = " and ".join(off)
+            actions.append(Action("security", NOTE, None, f"{what} off on GitHub"))
+            plan.by_hand.append(f"turn on {what} (Settings → Advanced Security)")
     return actions
 
 
@@ -2474,7 +2521,10 @@ def apply_seamspec(plan: Plan, root: Path, store: TemplateStore | None = None) -
             continue
         ids.append(rule_id)
         lines.append(f"hygiene/{name}: proposed as {rule_id}")
-    if ids:
+    if ids and not ssc.runner_found(root):  # nothing can run SeamSpec's tests yet: never a false "fails" (P8-T)
+        lines.append(f"Not verified here: SeamSpec's tests need pytest, which isn't installed here yet: "
+                     f"{seamspec_steps(root)}")  # fmt: skip
+    elif ids:
         done = _seamspec_run(["verify", *[arg for rule_id in ids for arg in ("--proposed", rule_id)]], root)
         said = (done.stdout + done.stderr).lower() if done is not None else ""
         if done is not None and done.returncode == 0:
@@ -2486,6 +2536,27 @@ def apply_seamspec(plan: Plan, root: Path, store: TemplateStore | None = None) -
             lines.append("A proposed rule fails here: seamspec verify --proposed <id> shows which; reject it in "
                          "seamspec review, or fix what it found")  # fmt: skip
     return lines, ids
+
+
+EARNED = f"seamspec spec --out {ssc.EARNED_SPEC}"
+
+
+def install_runner(root: Path) -> str:
+    """What installs `pytest` for SeamSpec here (review P8-T02): `uv add --dev pytest` first when `uv sync` won't
+    install it, then `uv sync`, for a project uv installs; otherwise the person's own way."""
+    command, _ = ci.install_command(root)
+    if command is None:
+        return "install the project's dev dependencies (with pytest)"
+    if ci.missing_tools(root, ".", ["pytest"]):
+        return f"{ci.tools_fix(root, '.', ['pytest'])}, then uv sync"
+    return "uv sync"
+
+
+def seamspec_steps(root: Path) -> str:
+    """The steps that approve the proposed rules and refresh the earned spec (review P8-T, changes 1 and 2): the
+    runner installed first when SeamSpec can't find it."""
+    steps = f"seamspec review, then {EARNED}"
+    return steps if ssc.runner_found(root) else f"{install_runner(root)}, then {steps}"
 
 
 def write_earned_spec(root: Path) -> str | None:

@@ -1143,7 +1143,11 @@ def _seamspec_rules(ctx: Context) -> list[Finding]:
             found.append(_missing(c, item, message, blocking=False))
     waiting = ledger.waiting()
     if waiting:
-        message = f"{len(waiting)} proposal(s) waiting for your review: seamspec review"
+        # the earned spec is refreshed after the review, or CI's spec check fails (review P8-T, change 2)
+        message = (
+            f"{len(waiting)} proposal(s) waiting for your review: seamspec review, then seamspec spec --out "
+            f"{ssc.EARNED_SPEC}"
+        )
         found.append(_missing(c, "seamspec.waiting", message, blocking=False))
     return found
 
