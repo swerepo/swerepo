@@ -337,7 +337,7 @@ def test_this_repository():
     found = detect(REPO)
     assert not found.is_monorepo
     assert [p.path for p in found.projects] == ["."]
-    assert ("tools/pypi-placeholder", "under tools/") in [(s.path, s.reason) for s in found.skipped_projects]
+    # tools/ holds no project here since the PyPI placeholder went after 0.1.0; the rule is tested above, on a copy
     assert found.python.versions == ("3.11", "3.12", "3.13", "3.14")
     assert {"AGENTS.md", "CLAUDE.md"} <= set(found.agent_files)
     assert [a.path for a in found.adr_dirs] == ["docs/adr"] and found.adr_dirs[0].count >= 13
