@@ -20,7 +20,6 @@ What is being built now and next. The log of what each change did is in [progres
   - the GraphQL read of requested reviewers, checked on a real pull request where Copilot's review doesn't come;
   - the security writes (private vulnerability reporting, secret scanning, push protection) on a trial repository;
   - one work repository's `rules/branches/develop` read;
-  - `swerepo update` on this repository, for the four templates with new versions;
   - then the release pull request (version, changelog, `tests/released/0.2.0.json`) and the tag.
 - **v0.3, Phases 10 to 12** (ADR-20261124-2452, moved from v0.2 by ADR-20261203-5e26).
 - **Owner:**
