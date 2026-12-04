@@ -30,9 +30,13 @@
 - **Round 2:** no findings; the review is closed and archived as `docs/reviews/phase-9.md`, and ADR-20261203-5e26 and ADR-20261203-f409 are ACCEPTED.
 - **SeamSpec's review:** the owner approved `inv_ebe83d45` and `inv_e2e894f0`, superseding `inv_58e3f45e` and `inv_b5d32550`, and rejected the stray proposal `inv_c0320169`; `docs/EARNED_SPEC.md` regenerated (30 rules in force, 12 retired, 2 tried and failed).
 - **The locked rules in parallel** (ADR-20261204-6772): after the owner approved the two replacements, the whole locked set took 262 seconds, past SeamSpec's 230-second limit, so every run timed out. `pytest-xdist` is now a dev dependency, and the owner added `-n auto` to SeamSpec's runner command in `.seamspec/config.toml`: `seamspec verify --all` now passes all 30 rules in 68 seconds here (151 seconds measured on 2 workers). A SeamSpec decision (ADR-20261204-6669, proposed) asks that locked tests write only in their own temporary folder.
+- **Copilot's review of the pull request (#33),** three findings, each fixed:
+  - a branch the live ruleset protects through a pattern (`~ALL`, a glob, less its `exclude`) is kept like a named one, and a pattern that can't be read holds the ruleset;
+  - while no branch is ready, `check` names the branch GitHub really protects in its blocking finding, warns about the others, and compares nothing, since `init` holds the ruleset;
+  - a branch name YAML would misread (`null`, `on`, `1.0`) is quoted in the workflows' `branches:` lists.
 
 ## Next
 
-- Copilot's review of this pull request; every thread answered.
+- Every review thread on the pull request answered.
 - The owner reviews the proposed decision ADR-20261204-6669 in `seamspec review`.
 - Before the release: the GraphQL read on a real pull request, the security writes on a trial repository, one work repository's `rules/branches/develop`, and `swerepo update` on this repository (four templates have new versions).

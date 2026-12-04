@@ -14,7 +14,7 @@ import pytest
 from repo_helpers import commit, git, git_init, make
 from typer.testing import CliRunner
 
-from swerepo import branches, github, rebuild
+from swerepo import branches, ci, github, rebuild
 from swerepo.check import run_check
 from swerepo.cli import app
 from swerepo.init import apply, apply_github, make_plan
@@ -369,6 +369,90 @@ def test_a_protected_branch_that_lost_ci_ok_stays_protected_and_check_says_it_ca
     blocking = [f for f in found if f.blocking]
     assert [f.item for f in blocking] == ["github.ruleset.ci-ok"] and "can't merge" in blocking[0].message
     assert "restore swerepo-ci.yml's ci-ok job on main" in blocking[0].fix
+
+
+@pytest.mark.parametrize(
+    ("include", "exclude", "branch", "covered"),
+    [
+        (["~ALL"], [], "main", True),
+        (["~ALL"], ["refs/heads/tmp/**"], "tmp/a/b", False),
+        (["~DEFAULT_BRANCH"], [], "develop", False),
+        (["refs/heads/release/*"], [], "release/1.0", True),
+        (["refs/heads/release/*"], [], "release/1.0/fix", False),  # `*` never crosses a `/`
+        (["refs/heads/release/**"], [], "release/1.0/fix", True),
+        (["refs/heads/dev?lop"], [], "develop", True),
+        (["refs/heads/[dm]*"], [], "main", True),
+        (["refs/heads/[!dm]*"], [], "main", False),
+        (["refs/heads/[main"], [], "main", None),  # an unclosed set: can't tell
+        (["refs/tags/v*"], [], "main", None),  # not a branch pattern SWERepo reads
+    ],
+)
+def test_a_live_rulesets_patterns_say_which_branches_it_protects(include, exclude, branch, covered):
+    # PR #33 review: `~ALL`, globs and `exclude` count when deciding what GitHub already protects
+    live = {"conditions": {"ref_name": {"include": include, "exclude": exclude}}}
+    assert github.covers(live, branch, "main") is covered
+
+
+def _live_includes(hub: Hub, root: Path, include: list[str]) -> None:
+    live = _live(hub, root)
+    hub.set(f"GET repos/{SLUG}/rulesets/7", {**live, "conditions": {"ref_name": {"include": include, "exclude": []}}})
+
+
+def test_a_branch_a_live_pattern_protects_is_never_cut_from_the_ruleset(tmp_path: Path, monkeypatch):
+    # PR #33 review: the live ruleset protects every branch (`~ALL`); main lost its ci-ok job, develop has it
+    root, hub = _protected_on_github(tmp_path, monkeypatch)
+    _live_includes(hub, root, ["~ALL"])
+    del hub.responses[f"GET repos/{SLUG}/contents/.github/workflows/swerepo-ci.yml?ref=main"]
+    hub.save()
+    plan = make_plan(root, **OPTIONS, apply_github=True)
+    assert plan.github_apply["ruleset"]["conditions"]["ref_name"]["include"] == [
+        "~DEFAULT_BRANCH",
+        "refs/heads/develop",
+    ]
+    assert any("keeps protecting main" in a.note for a in plan.actions)
+
+
+def test_a_live_pattern_that_cant_be_read_holds_the_ruleset(tmp_path: Path, monkeypatch):
+    root, hub = _protected_on_github(tmp_path, monkeypatch)
+    _live_includes(hub, root, ["refs/heads/[main", "refs/heads/develop"])
+    del hub.responses[f"GET repos/{SLUG}/contents/.github/workflows/swerepo-ci.yml?ref=main"]
+    hub.save()
+    plan = make_plan(root, **OPTIONS, apply_github=True)
+    assert "ruleset" not in plan.github_apply and "can't tell which branches" in plan.github_wait
+    found = [f for f in _findings(root) if f.item.startswith("github.ruleset") and f.item != "github.ruleset-release"]
+    assert any(f.status == "unknown" and "can't tell which branches" in f.message for f in found)
+    assert not any(f.blocking or "differs" in f.message for f in found), [f.message for f in found]
+
+
+def test_while_no_branch_is_ready_check_names_the_branch_github_protects_and_compares_nothing(tmp_path, monkeypatch):
+    # PR #33 review: the file names main and develop, GitHub protects develop only, and neither has its workflow
+    root, hub = _protected_on_github(tmp_path, monkeypatch)
+    _live_includes(hub, root, ["refs/heads/develop"])
+    for branch in ("main", "develop"):
+        del hub.responses[f"GET repos/{SLUG}/contents/.github/workflows/swerepo-ci.yml?ref={branch}"]
+    hub.save()
+    assert "ruleset" not in make_plan(root, **OPTIONS, apply_github=True).github_apply  # init holds it
+    found = [f for f in _findings(root) if f.item.startswith("github.ruleset") and f.item != "github.ruleset-release"]
+    blocking = [f for f in found if f.blocking]
+    assert [f.item for f in blocking] == ["github.ruleset.ci-ok"], [f.message for f in found]
+    assert "on develop" in blocking[0].message and "restore swerepo-ci.yml's ci-ok job on develop" in blocking[0].fix
+    assert any(f.item == "github.ruleset.waiting" and f.message.startswith("main ") for f in found)
+    assert not any("differs" in f.message for f in found)
+
+
+def test_branch_names_yaml_would_misread_are_quoted_in_every_workflow(tmp_path: Path, monkeypatch):
+    # PR #33 review: `null` unquoted is YAML's null, and the workflow would be invalid. swerepo-ci.yml, the privacy
+    # workflow and SWERepo's seamspec.yml all take their `branches:` from `ci.push_branches`
+    assert ci.push_branches("main", ["develop", "null", "On", "1.0", "release/1.x"]) == (
+        'main, develop, "null", "On", "1.0", release/1.x'
+    )
+    assert ci.push_branches("main", ["develop", "main"]) == "main, develop"
+    root = _repo(tmp_path)
+    Hub(tmp_path, monkeypatch)
+    plan = make_plan(root, hosts=[], protected_branches=["develop", "null"], mode="solo", code_owner="@dev",
+                     copilot_review=True)  # fmt: skip
+    apply(plan, root)
+    assert '    branches: [main, develop, "null"]\n' in (root / ".github/workflows/swerepo-ci.yml").read_text()
 
 
 def test_with_no_release_branches_check_warns_about_what_is_left_and_never_asks_to_apply_it(tmp_path, monkeypatch):

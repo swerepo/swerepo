@@ -1016,18 +1016,21 @@ def _github_live(ctx: Context) -> list[Finding]:
             if any(w.status == UNKNOWN for w in waits):
                 found += waits  # init holds the ruleset then: no comparison, so can't tell never blocks (P9-F01)
                 continue
-            if not ready:
-                waiting = _ruleset_waits(ctx, item, path, live, label, waits)
-                if waiting is not None:
-                    found.append(waiting)
-                    if live is None:
-                        continue
-            else:
-                # a branch still waiting, once another is protected: a warning (P9-D answer 5); one GitHub already
-                # protects stays in the ruleset, as init keeps it, and can't merge while live requires ci-ok (P9-F01)
-                kept = github.kept_refs(waiting_refs, live, branch)
-                found += _kept_findings(item, path, live, label, waits, waiting_refs, kept, branch)
-                committed = github.narrowed(committed, ready + kept)
+            # one GitHub already protects (its patterns included) can't merge while live requires ci-ok (P9-F01); the
+            # others wait, a warning once another branch is protected (P9-D answer 5)
+            kept = github.kept_refs(waiting_refs, live, branch)
+            if kept is None:  # init holds the ruleset then: no comparison (PR #33 review)
+                message = f"{label} on GitHub: can't tell which branches it protects now"
+                found.append(Finding(c, item + ".ci-ok", UNKNOWN, message, path))
+                continue
+            if not ready:  # init holds the whole ruleset, so nothing to compare yet (PR #33 review)
+                if kept and _enforced(live):
+                    found += _kept_findings(item, path, live, label, waits, waiting_refs, kept, branch)
+                else:
+                    found.append(_ruleset_waits(item, path, label, waits))
+                continue
+            found += _kept_findings(item, path, live, label, waits, waiting_refs, kept, branch)
+            committed = github.narrowed(committed, ready + kept)
         if live is None:
             found.append(_missing(c, item, f"{label} not applied on GitHub: {APPLY_GITHUB}", path, fix=APPLY))
             continue
@@ -1098,7 +1101,7 @@ def _kept_findings(
     """The waiting branches' findings once another branch is ready (review P9-F01): a branch GitHub already protects,
     while the live ruleset is active and requires `ci-ok`, is blocking (its pull requests can't merge); the others
     stay warnings."""
-    blocking = isinstance(live, dict) and live.get("enforcement") == "active" and github.requires_ci_ok(live)
+    blocking = _enforced(live)
     found = []
     for finding, (ref, _, why) in zip(waits, waiting, strict=True):
         if not (blocking and ref in kept):
@@ -1111,26 +1114,18 @@ def _kept_findings(
     return found
 
 
-def _ruleset_waits(
-    ctx: Context, item: str, path: str, live: object, label: str, waits: list[Finding]
-) -> Finding | None:
-    """While `swerepo-ci.yml` with its `ci-ok` job is on none of the ruleset's branches (review P8-S, change 3; P8-S05,
-    P8-S10; P9-D01): before the ruleset is applied, it waits; once a live ruleset is active and requires `ci-ok`, pull
-    requests can't merge. Can't tell is `?`, never blocking, under its own item (P8-S15)."""
-    first = waits[0] if waits else None
-    if first is None:
-        return None
-    why = _why(first)
-    if first.status == UNKNOWN:
-        return Finding("github", item + ".ci-ok", UNKNOWN, f"ruleset and ci-ok: {why}", path)
-    blocking = isinstance(live, dict) and live.get("enforcement") == "active" and github.requires_ci_ok(live)
-    if not blocking:  # not applied, not enforced, or not requiring ci-ok yet: applying the committed one waits (P8-S15)
-        message = f"{label} waits: {why}"  # the same words as init's plan (P8-R, change 4)
-        return _missing("github", item, message, path, fix=RULESET_WAITS)
-    branch = first.message.split(" is protected once", 1)[0]
-    fix = f"restore swerepo-ci.yml's ci-ok job on {branch}, or change the ruleset"
-    message = f"{label} is active on GitHub and requires ci-ok, but {why}: pull requests can't merge"
-    return _missing("github", item + ".ci-ok", message, path, fix=fix)
+def _enforced(live: object) -> bool:
+    """Whether GitHub's live ruleset is active and requires `ci-ok`: pull requests to a branch it protects can't merge
+    until the check reports there."""
+    return isinstance(live, dict) and live.get("enforcement") == "active" and github.requires_ci_ok(live)
+
+
+def _ruleset_waits(item: str, path: str, label: str, waits: list[Finding]) -> Finding:
+    """While `swerepo-ci.yml` with its `ci-ok` job is on none of the ruleset's branches and GitHub enforces `ci-ok` on
+    none of them (review P8-S, change 3; P8-S05, P8-S10; P9-D01; PR #33 review): applying the committed ruleset waits.
+    The branches GitHub already protects are `_kept_findings`'."""
+    why = _why(waits[0]) if waits else "it names no branch"
+    return _missing("github", item, f"{label} waits: {why}", path, fix=RULESET_WAITS)  # init's words (P8-R, change 4)
 
 
 def _why(finding: Finding) -> str:

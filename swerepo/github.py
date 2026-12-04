@@ -364,11 +364,86 @@ def named_branches(ruleset: object, default: str) -> set[str]:
     return {str(branch) for name in included(ruleset) if (branch := ref_branch(name, default))}
 
 
-def kept_refs(waiting: list[tuple[str, str, str]], live: object, default: str) -> list[str]:
+def kept_refs(waiting: list[tuple[str, str, str]], live: object, default: str) -> list[str] | None:
     """The waiting refs whose branch GitHub's live ruleset already protects (review P9-F01): never cut from it, so a
-    branch that lost `swerepo-ci.yml` or its `ci-ok` job stays protected rather than being opened silently."""
-    protected = named_branches(live, default)
-    return [ref for ref, _, _ in waiting if ref_branch(ref, default) in protected]
+    branch that lost `swerepo-ci.yml` or its `ci-ok` job stays protected rather than being opened silently. The live
+    ruleset's patterns count (`~ALL`, globs, its `exclude`; PR #33 review); None when one of them can't be read, so
+    the ruleset is held rather than narrowed away from a branch it may protect."""
+    kept = []
+    for name, _, _ in waiting:
+        branch = ref_branch(name, default)
+        state = covers(live, branch, default) if branch else None
+        if state is None:
+            return None
+        if state:
+            kept.append(name)
+    return kept
+
+
+def covers(ruleset: object, branch: str, default: str) -> bool | None:
+    """Whether a ruleset's `conditions.ref_name` takes in `branch`: an `include` naming it (`~ALL`, `~DEFAULT_BRANCH`,
+    `refs/heads/<name>` or a glob of GitHub's) and no `exclude` naming it. None when a name can't be read (PR #33
+    review)."""
+    if not isinstance(ruleset, dict):
+        return False
+    conditions = ruleset.get("conditions")
+    ref_name = conditions.get("ref_name") if isinstance(conditions, dict) else None
+    if not isinstance(ref_name, dict):
+        return None if conditions else False
+    found: dict[str, bool] = {}
+    for key in ("include", "exclude"):
+        names = ref_name.get(key) or []
+        if not isinstance(names, list):
+            return None
+        matches = [_ref_matches(str(name), branch, default) for name in names]
+        if None in matches:
+            return None
+        found[key] = any(matches)
+    return found["include"] and not found["exclude"]
+
+
+def _ref_matches(name: str, branch: str, default: str) -> bool | None:
+    """Whether one of a ruleset's ref names takes in `branch`, or None for one SWERepo can't read."""
+    if name == "~ALL":
+        return True
+    if name == DEFAULT_REF:
+        return bool(default) and branch == default
+    if not name.startswith("refs/heads/"):
+        return None
+    pattern = _glob(name.removeprefix("refs/heads/"))
+    return None if pattern is None else bool(pattern.fullmatch(branch))
+
+
+def _glob(pattern: str) -> re.Pattern[str] | None:
+    """GitHub's fnmatch patterns for branch names as a regular expression: `**` any text, `*` and `?` within one part
+    (never `/`), `[...]` a set (`[!...]` or `[^...]` its complement). None for an unclosed `[`."""
+    out, i = [], 0
+    while i < len(pattern):
+        c = pattern[i]
+        if pattern.startswith("**", i):
+            out.append(".*")
+            i += 2
+            continue
+        if c == "*":
+            out.append("[^/]*")
+        elif c == "?":
+            out.append("[^/]")
+        elif c == "[":
+            end = pattern.find("]", i + 2)
+            if end < 0:
+                return None
+            body = pattern[i + 1 : end]
+            negate = body[:1] in ("!", "^")
+            body = body[1:] if negate else body
+            out.append("[" + ("^" if negate else "") + body.replace("\\", "\\\\") + "]")
+            i = end
+        else:
+            out.append(re.escape(c))
+        i += 1
+    try:
+        return re.compile("".join(out))
+    except re.error:
+        return None
 
 
 def overlap(squash: object, merge: object, default: str) -> list[str]:

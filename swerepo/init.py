@@ -691,7 +691,7 @@ class _Workflows:
     @property
     def push_branches(self) -> str:
         """The branches each workflow runs on when pushed to: the default one, then the other protected ones."""
-        return ", ".join(dict.fromkeys([self.default_branch, *self.protected]))
+        return ci.push_branches(self.default_branch, self.protected)
 
 
 def _workflows(ctx: _Context, *, with_governance: bool) -> _Workflows:
@@ -1603,12 +1603,14 @@ def _ruleset_apply(
     if github.requires_ci_ok(wanted):  # only a ruleset that needs ci-ok waits (P8-S05)
         ready, waiting = hub.readiness(wanted, live_branch)
         unknown = [why for _, status, why in waiting if status == github.CANT_TELL]
+        kept = github.kept_refs(waiting, live, live_branch) if ready and waiting else []
         if unknown:
             wait = unknown[0]
         elif not ready:
             wait = waiting[0][2] if waiting else "it names no branch"
+        elif kept is None:  # a pattern on GitHub that can't be read: never narrowed away from a branch (PR #33 review)
+            wait = f'can\'t tell which branches the "{name}" ruleset on GitHub protects now'
         elif waiting:
-            kept = github.kept_refs(waiting, live, live_branch)
             sent = github.narrowed(wanted, ready + kept)
             for ref, _, why in waiting:
                 branch = github.ref_branch(ref, live_branch) or ref
@@ -2128,7 +2130,7 @@ def _seamspec_workflow(ctx: _Context, plan: Plan, shared: _Workflows | None) -> 
     branch = shared.default_branch if shared is not None else ctx.default_branch or ci.default_branch(ctx.root)
     pin = ctx.seamspec_pin or ci.seamspec_pin(ctx.state.tools.get("seamspec") if ctx.state else None)
     template = ctx.store.latest("seamspec", "workflow")
-    push = ", ".join(dict.fromkeys([branch, *branches.roles(branch, ctx.protected).others]))
+    push = ci.push_branches(branch, branches.roles(branch, ctx.protected).others)
     values = {"default_branch": branch, "push_branches": push, "python_main": python[-1], "install": install,
               "seamspec": pin}  # fmt: skip
     render = (template.id, template.render(values))

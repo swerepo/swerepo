@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import configparser
 import fnmatch
+import json
 import re
 import subprocess
 import tomllib
@@ -737,7 +738,7 @@ def render_workflow(store: TemplateStore, inputs: Inputs, version: int | None = 
         {
             **values,
             "default_branch": inputs.default_branch,
-            "push_branches": ", ".join(dict.fromkeys([inputs.default_branch, *inputs.protected])),
+            "push_branches": push_branches(inputs.default_branch, inputs.protected),
             "python_matrix": matrix(inputs.python),
             "lint_steps": lint_steps,
             "seamspec": inputs.seamspec,
@@ -762,6 +763,23 @@ def settings_block(
     if not tables:
         return None
     return template.id, template.render({"tables": "\n\n".join(tables)})
+
+
+# plain names YAML reads as something other than text: null, booleans (YAML 1.1's yes/no/on/off/y/n included)
+_YAML_WORDS = frozenset({"null", "true", "false", "yes", "no", "on", "off", "y", "n"})
+
+
+def push_branches(default: str, others: list[str] | tuple[str, ...] = ()) -> str:
+    """The branches a workflow runs on when pushed to, for `branches: [...]`: the default one, then the other protected
+    ones, each once. A name YAML would read as null, a boolean, a number or a date (`null`, `on`, `1.0`, `2026-12-04`)
+    is written in double quotes (PR #33 review); every other one as it is, so the usual `[main, develop]` stays."""
+    return ", ".join(_yaml_name(name) for name in dict.fromkeys([default, *others]))
+
+
+def _yaml_name(name: str) -> str:
+    if name.lower() in _YAML_WORDS or name[:1].isdigit() or name[:1] in ".+-":
+        return json.dumps(name)
+    return name
 
 
 def valid_folder(folder: str) -> bool:
