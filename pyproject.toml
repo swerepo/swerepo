@@ -1,6 +1,6 @@
 [project]
 name = "swerepo"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "Set up a repository the way an AI-assisted team should work, and keep it that way."
 readme = "README.md"
 license = "Apache-2.0"  # ADR-20261119-7384
@@ -8,7 +8,7 @@ license-files = ["LICENSE"]
 requires-python = ">=3.11"
 keywords = ["ai", "coding-agents", "repository", "ci", "adr", "governance"]
 classifiers = [
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 3 - Alpha",
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Operating System :: MacOS",

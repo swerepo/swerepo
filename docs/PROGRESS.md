@@ -23,7 +23,7 @@ Before that: Phase 7, the `seamspec` component and the hygiene rules ([PR #20](h
 - **Phase 8, in order:**
   1. the implementation PR (the native `SPEC.md`, removing `openspec` and `release`, the refreshed `docs`, `agents` and `github` templates applied here, `release.yml`, and the two rules), with Gemini's review;
   2. dogfooding `check` and `init` on an established repository of the owner's;
-  3. the `0.1.0` release PR;
+  3. the `0.1.0` release PR (version, changelog, release snapshot, README for PyPI, Alpha): on `release/0.1.0`;
   4. the owner's tag and approval, and the PyPI publish;
   5. a cleanup PR: `0.0.1` yanked and `tools/pypi-placeholder/` removed.
 - **Owner:** pin the repository on your profile; delete the merged `phase-0/skeleton` branch on GitHub. Decided so far: license Apache-2.0 (ADR-20261119-7384), name SWERepo and hosting `swerepo/swerepo` (ADR-20261120-1a27), SeamSpec inside `swerepo-ci.yml` and private vulnerability reporting (2026-11-22); `solo` mode, own login as code owner, squash only, merges wait for Copilot (2026-11-23).

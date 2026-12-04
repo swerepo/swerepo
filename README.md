@@ -2,35 +2,211 @@
 
 **Set up a repository the way an AI-assisted team should work, and keep it that way.**
 
-`swerepo init` brings a new or existing Python repository up to an agent-first engineering standard: CI with a single required check, branch rules with code review, decision records and a progress log, instructions for AI agents, and locked rules through SeamSpec. `swerepo check` reports what a repository is missing; `swerepo update` brings it up to the latest standard.
+SWERepo brings a new or existing Python repository on GitHub up to one engineering standard, and keeps it there:
+- CI with a single required check;
+- branch rules with code review;
+- decision records and a progress log;
+- instructions every AI coding agent reads;
+- rules you approve, locked with tests through [SeamSpec](https://github.com/seamspec/seamspec).
 
-> **Status: pre-alpha, under construction.** `swerepo check` works today (read-only), and `swerepo init` sets up the `docs` and `agents` components; the other components and `update` are next. The full design is in [SWEREPO-SPEC.md](SWEREPO-SPEC.md); what is built so far is in [docs/PROGRESS.md](docs/PROGRESS.md).
+It shows its plan before it changes anything, never overwrites your own work, and changes GitHub only after you say yes.
+
+> **Status: 0.1.0, Alpha.** The standard may still change before 1.0. The full design is in [SWEREPO-SPEC.md](https://github.com/swerepo/swerepo/blob/main/SWEREPO-SPEC.md).
 
 SWERepo is an independent project. It is not part of, or endorsed by, SWE-agent, SWE-bench or Open SWE.
 
+## Contents
+
+- [Install](#install)
+- [Quickstart](#quickstart)
+- [How a setup goes](#how-a-setup-goes)
+- [What it sets up](#what-it-sets-up)
+- [Branch rules: solo and team](#branch-rules-solo-and-team)
+- [Locked rules with SeamSpec](#locked-rules-with-seamspec)
+- [Keeping it current](#keeping-it-current)
+- [Checking a repository](#checking-a-repository)
+- [What SWERepo never does](#what-swerepo-never-does)
+- [Commands](#commands)
+- [Develop](#develop)
+
+## Install
+
+| You need | For |
+|---|---|
+| Python 3.11 or later | SWERepo itself |
+| [uv](https://docs.astral.sh/uv/) | the projects it sets up: CI installs and tests them with uv |
+| [GitHub CLI](https://cli.github.com/) (`gh`), logged in | anything on GitHub: reading the repository, applying branch rules and settings |
+| [SeamSpec](https://github.com/seamspec/seamspec) (optional) | locked rules |
+
+```bash
+uv tool install swerepo
+uv tool install seamspec==0.1.2   # optional: for locked rules
+```
+
+## Quickstart
+
+In your repository, in a terminal:
+
+```bash
+swerepo check     # what the repository meets, misses or has changed; reads only
+swerepo init      # set it up: shows the plan, asks, then writes
+swerepo update    # later: bring what SWERepo wrote up to the current standard
+```
+
+`init` and `update` print their plan first; `--dry-run` prints it and stops. Without a terminal, `init` and `update` apply only with `--yes`, and change GitHub only with `--yes --apply-github`.
+
+## How a setup goes
+
+### An existing repository
+
+```text
+ swerepo init
+   │
+   ├─ a new branch: swerepo-setup, from your freshly fetched default branch
+   ├─ a few questions: editors, security contact, mode, code owner, SeamSpec, test files with fake keys
+   ├─ the plan: every file it creates, every block it adds, every GitHub change
+   │
+   ├─ your yes ──► files written on swerepo-setup (yours kept: SWERepo only adds)
+   ├─ GitHub, each change asked first:
+   │     merge settings ............................ applied now
+   │     Dependabot alerts, then security updates .. applied now
+   │     branch ruleset ............................ waits: it needs swerepo-ci.yml on main
+   ├─ SeamSpec set up; four hygiene rules proposed for your review
+   │
+   └─ What's left:
+         1. commit on swerepo-setup
+         2. one ready command: push, and open the pull request
+            (title and description filled in: gh asks nothing)
+         ───────── merge the pull request once CI is green ─────────
+         3. swerepo init --only github   ► the branch ruleset, now that CI is on main
+```
+
+Why the ruleset waits: it requires the `ci-ok` check. Applied before `swerepo-ci.yml` is on the default branch, it would block every pull request, the setup pull request included. Merge settings and Dependabot can't block anything, so they come in the first run; with Dependabot alerts on, the dependency graph is on too, so CI's dependency review passes on the setup pull request.
+
+### A new repository
+
+```text
+ swerepo init                      (no commits yet, maybe no GitHub repository)
+   ├─ files written on your default branch
+   └─ What's left:
+         1. commit them on main: the one commit that goes straight to it
+         2. gh repo create --source . --push      (or git push, to an empty repository)
+         3. swerepo init --only github            ► branch ruleset, merge settings, Dependabot
+```
+
+## What it sets up
+
+Six components. Each is optional: `--only ci,github` picks some, `--no-seamspec` leaves one out.
+
+| Component | What you get |
+|---|---|
+| `docs` | `SPEC.md` (what the project does), decision records in `docs/adr/` with a generated index, a progress log (`docs/PROGRESS.md` and one entry per change in `docs/progress/`), `CHANGELOG.md`, `CONTRIBUTING.md` |
+| `agents` | `AGENTS.md` with the working rules and the project's commands, read by Cursor, VS Code Copilot and Antigravity; `CLAUDE.md` (Claude Code) and `GEMINI.md` (Antigravity, Gemini CLI) pointing to it, only for the editors you use; four runbooks for agents in `docs/agents/` |
+| `ci` | `.github/workflows/swerepo-ci.yml`, and ruff and pytest settings in a marked block at the end of `pyproject.toml` where you have none: lint (ruff, your own linters, or a gradual move to ruff for a codebase never linted), tests on every Python version `requires-python` allows, macOS on pushes, a workflow audit (zizmor), dependency review, SeamSpec's locked rules, Copilot's review, and one required check, `ci-ok`, which fails if any job didn't do what it should |
+| `security` | `SECURITY.md` (GitHub's private vulnerability reporting by default), a privacy scan for personal email addresses, home-folder paths and obvious secrets (by file and line, never what was found), run in CI by `.github/workflows/swerepo-privacy.yml`, a `.gitignore` block, and `swerepo hook install` for a pre-push hook that refuses such a push |
+| `github` | the branch ruleset and merge settings as code in `.github/swerepo/`, applied through `gh`; Dependabot (each new version once it is a week old; Python's minor and patch updates as one pull request); Copilot review instructions; pull request and issue templates; CODEOWNERS for governance files |
+| `seamspec` | SeamSpec set up for your editors, four hygiene rules proposed (no personal data, the ADR index, the changelog's `[Unreleased]`, CI still running the tests), and `docs/EARNED_SPEC.md`, the readable list of the rules in force |
+
+Your own files are never replaced: where one exists, SWERepo adds its block at the end (for example, in `AGENTS.md` or `.gitignore`), or keeps it and says so. The one edit inside a file of yours: where SeamSpec is set up, `.seamspec` is added to your own ruff settings' `extend-exclude`, so ruff never touches locked tests.
+
+## Branch rules: solo and team
+
+| Rule | `solo` | `team` |
+|---|---|---|
+| Changes only through pull requests | ✓ | ✓ |
+| `ci-ok` must pass | ✓ | ✓ |
+| No force pushes, no deleting the default branch | ✓ | ✓ |
+| Copilot reviews each pull request, and every review thread is resolved | ✓ | ✓ |
+| One approving review, stale approvals dismissed on push | | ✓ |
+| Code-owner review of governance files | | ✓ |
+| Merging | squash only | squash only |
+
+Copilot's review needs GitHub Copilot code review on your account or organisation. Without it, pass `--no-copilot-review` to `init`: the ruleset leaves Copilot's review out (in `solo`, the thread rule too), and CI doesn't wait for a review that would never come. Otherwise, once the ruleset is applied, CI's `copilot-review` job waits up to 20 minutes on every pull request and then fails.
+
+The default follows who owns the repository: `solo` for a personal account, `team` for an organisation (`--mode` changes it). Merged branches are kept or deleted as your repository already does. Rulesets need a public repository, or a paid plan for a private one; `check` says so when they can't be enforced.
+
+## Locked rules with SeamSpec
+
+```text
+ SWERepo proposes a rule (or you, or your agent)   e.g. "no personal email addresses in tracked files"
+   │   each rule is a plain sentence plus a test
+   ▼
+ seamspec review          you read the rule and its test, and approve or reject it: only a person approves
+   │
+   ▼
+ locked                   the test runs when an agent finishes, before every commit, and in CI
+   │
+   ├─ a change breaks it ──► the commit or the pull request is stopped
+   └─ the rule must change ──► a supersede, which you approve the same way
+   │
+ seamspec spec --out docs/EARNED_SPEC.md     the readable list of what is locked
+```
+
+After approving rules, refresh the earned spec before committing; CI checks it's current. SWERepo's "What's left" and `check` both say so.
+
+## Keeping it current
+
+```text
+ swerepo update
+   ├─ files SWERepo wrote and nobody changed ........ rewritten to the current templates
+   ├─ files you edited .............................. three-way merge, shown first, applied after your yes
+   ├─ a conflict, or an earlier version it can't rebuild ... left alone, and reported
+   └─ never deletes a file, never touches one SWERepo didn't write
+ swerepo diff      what update would change in the files you edited
+ swerepo status    the components set up, the mode, and each file's state
+```
+
+Like `init`, `update` ends with one ready command for its pull request, on a branch of your own.
+
+## Checking a repository
+
+`swerepo check` reports, per component, what a repository meets (✓), misses (✗), has changed (~) or could update (↑), and ends with what to do next. It only reads: no file is written, and GitHub is read only through `gh`, with GET requests.
+
+```bash
+swerepo check                 # on your machine: files, and GitHub's live settings against the committed ones
+swerepo check --json          # the same, for scripts and agents
+swerepo check --ci            # in GitHub Actions: annotations, no GitHub API calls
+swerepo check --base main     # the pull-request rules: a progress entry; an ADR for a new dependency or a workflow change
+```
+
+In repositories set up with a released SWERepo, CI's `governance` job runs `swerepo check --ci` on each pull request.
+
+## What SWERepo never does
+
+- commit, push, merge, or open a pull request for you: it gives you the commands;
+- change GitHub without your yes in a terminal, or `--yes --apply-github`;
+- replace or delete a file of yours;
+- approve a locked rule, or answer another tool's consent question for you;
+- install a tool or change your project's dependencies;
+- repeat a secret, an email address or a path it found: findings name the file and line only.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `swerepo init` | set a repository up (`--only`, `--no-<component>`, `--mode`, `--code-owner`, `--no-copilot-review`, `--editors`, `--dry-run`, `--yes`, `--apply-github`, `--json`) |
+| `swerepo check` | report what the repository meets and misses (`--only`, `--json`, `--ci`, `--base`) |
+| `swerepo update` (`-u`) | bring what SWERepo wrote up to the current standard (`--only`, `--dry-run`, `--yes`, `--merge`, `--apply-github`) |
+| `swerepo diff` | the merge `update` would make in files you edited |
+| `swerepo status` | components, mode, versions, and files by state |
+| `swerepo adr new "Title"` / `adr index` | a new decision record from the template; regenerate the ADR index |
+| `swerepo progress` | Now, Next and the latest progress entries |
+| `swerepo threads <pr>` | a pull request's open review threads, read-only |
+| `swerepo privacy` | the privacy scan, on its own |
+| `swerepo hook install` | the pre-push privacy hook |
+
+`swerepo <command> --help` gives the details.
+
 ## Develop
 
-Needs [uv](https://docs.astral.sh/uv/) and Python 3.11 or later.
-
 ```bash
+git clone https://github.com/swerepo/swerepo.git && cd swerepo
 uv sync
-uv run swerepo --version
+uv run pytest && uv run ruff check . && uv run ruff format --check . && uv run seamspec verify --all
 ```
 
-[SeamSpec](https://github.com/seamspec/seamspec) governs this repository. `uv sync` installs it for `uv run seamspec` and CI, but the git pre-commit hook and the Claude Code plugin run the `seamspec` on your PATH, so install the same version as a tool too:
+SWERepo follows the standard it installs: branches and pull requests, an ADR for each decision, a progress entry for each change, and locked rules. See [CONTRIBUTING.md](https://github.com/swerepo/swerepo/blob/main/CONTRIBUTING.md).
 
-```bash
-uv tool install seamspec==0.1.2
-```
+## License
 
-## Test
-
-```bash
-uv run pytest
-uv run ruff check .
-uv run ruff format --check .
-```
-
-## Contributing
-
-Changes go through branches and pull requests, every decision gets an ADR, and every PR adds a progress entry. See [CONTRIBUTING.md](CONTRIBUTING.md).
+[Apache-2.0](https://github.com/swerepo/swerepo/blob/main/LICENSE)
