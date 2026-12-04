@@ -160,6 +160,11 @@ class Plan:
     # SECURITY.md written in this run: its contact ("github", an address or "placeholder"), for GitHub's own answer on
     # private vulnerability reporting to replace the note written without it (review P8-T05)
     security_contact: str | None = None
+    # Phase 9: the integration branch (where pull requests merge) and every protected branch, the default one first
+    integration_branch: str = ""
+    protected: list[str] = field(default_factory=list)
+    github_wait_release: str = ""  # why the release ruleset waits, or "" (review P9-D01)
+    secret_scanning_on: bool = False  # GitHub said secret scanning is on (push protection needs it; P9-D04)
 
     @property
     def changes(self) -> list[Action]:
@@ -273,6 +278,10 @@ class _Context:
     # the default branch, from one resolver for every workflow and the setup branch (review P8-S08); "" until set
     default_branch: str = ""
     allow_privacy: list[str] = field(default_factory=list)  # test files the person allowed in this run (change 2)
+    # Phase 9: `--protected-branches` (given in this run, else recorded), and whether it was given now (P9-D11)
+    protected: list[str] = field(default_factory=list)
+    protected_given: bool = False
+    skip: list[str] = field(default_factory=list)  # the components left out on the command line (`--no-…`; P9-D13)
 
     def exists(self, path: str) -> bool:
         return (self.root / path).is_file()
@@ -641,14 +650,25 @@ def _docs(ctx: _Context, adr_dir: str, adopted: bool, found_spec: specs.Found) -
 
 def _agents(ctx: _Context, hosts: list[str]) -> list[Action]:
     c = "agents"
-    actions = [_managed_block(ctx, c, "AGENTS.md", "agents/block", "# Agent instructions\n\n")]
+    # AGENTS.md's block and the runbooks name the protected branches: rewritten with them when they're given, as the
+    # workflows and settings are (review P9-F06)
+    block = _managed_block(ctx, c, "AGENTS.md", "agents/block", "# Agent instructions\n\n")
+    actions = [_rewrite_block_if_asked(ctx, block, _latest(ctx, "agents/block"), ctx.protected_given)]
     if standard.editor_chosen("CLAUDE.md", hosts):
         actions.append(_managed_block(ctx, c, "CLAUDE.md", "agents/claude"))
     if standard.editor_chosen("GEMINI.md", hosts):
         actions.append(_managed_block(ctx, c, "GEMINI.md", "agents/gemini"))
     for path in standard.RUNBOOKS:
-        actions.append(_managed_file(ctx, c, path, f"agents/{Path(path).stem}"))
+        template = f"agents/{Path(path).stem}"
+        action = _managed_file(ctx, c, path, template)
+        actions.append(_rewrite_if_asked(ctx, action, _latest(ctx, template), ctx.protected_given))
     return actions
+
+
+def _latest(ctx: _Context, template: str) -> tuple[str, str]:
+    """A template's latest version rendered with this run's values: (template id, text)."""
+    latest = ctx.store.latest(*template.split("/"))
+    return latest.id, latest.render(ctx.values)
 
 
 # --- ci and security (ADR-20261122-4a06, ADR-20261122-a48e) -------------------------------------------------
@@ -666,13 +686,20 @@ class _Workflows:
     swerepo: str  # the command CI would run SWERepo with; "" for none
     swerepo_note: str
     with_governance: bool
+    protected: list[str] = field(default_factory=list)  # the other protected branches, pushed to like the default
+
+    @property
+    def push_branches(self) -> str:
+        """The branches each workflow runs on when pushed to: the default one, then the other protected ones."""
+        return ci.push_branches(self.default_branch, self.protected)
 
 
 def _workflows(ctx: _Context, *, with_governance: bool) -> _Workflows:
     branch = ctx.default_branch or ci.default_branch(ctx.root)  # recorded first (make_plan's resolver, P8-S08)
     python, python_note = ci.python_versions(ctx.detection)
     command, note = ci.swerepo_command(ctx.root, with_governance=with_governance)
-    return _Workflows(str(branch), [str(v) for v in python], python_note, command, note, with_governance)
+    others = branches.roles(str(branch), ctx.protected).others
+    return _Workflows(str(branch), [str(v) for v in python], python_note, command, note, with_governance, others)
 
 
 def _recorded(ctx: _Context, path: str, name: str) -> object:
@@ -962,12 +989,13 @@ def _ci(
         copilot = recorded_wait
     # the github component asks for a rewrite only when the wait itself changes (review P5-F12)
     asked = asked and (copilot != recorded_wait or standard.CI_WORKFLOW not in (ctx.state.files() if ctx.state else {}))
+    asked = asked or ctx.protected_given  # the branches it runs on and reads the rules of (Phase 9)
     listed = _listed_projects(ctx, projects)
     project_actions, project_inputs = _project_inputs(ctx, listed)
     seamspec = ctx.seamspec_pin or ci.seamspec_pin(ctx.state.tools.get("seamspec") if ctx.state else None)
     governance, governance_note = _command(ctx, shared, "governance_command")
     inputs = ci.Inputs(shared.default_branch, install, python, lint, linters, governance, seamspec,
-                       project_inputs, copilot)  # fmt: skip
+                       project_inputs, copilot, shared.protected)  # fmt: skip
     versions = f"{python[0]}–{python[-1]}" if len(python) > 1 else python[0]
     render = ci.render_workflow(ctx.store, inputs)
     legacy = None
@@ -1092,12 +1120,14 @@ def _security(
         recorded_python = _recorded(ctx, standard.PRIVACY_WORKFLOW, "privacy_python")
         keep = recorded_python in KNOWN_PYTHONS and not (ctx.update and shared.python)  # P6-F06
         main = str(recorded_python) if keep else (shared.python or ci.DEFAULT_PYTHONS)[-1]
-        values = {"default_branch": shared.default_branch, "python_main": main, "swerepo": command}
+        values = {"default_branch": shared.default_branch, "push_branches": shared.push_branches, "python_main": main,
+                  "swerepo": command}  # fmt: skip
         render = (template.id, template.render(values))
         legacy = None
         if ctx.update and recorded_python in KNOWN_PYTHONS:  # as recorded before this run (PR #18 review)
             old_command, _ = _command(dataclasses.replace(ctx, update=False), shared, "privacy_command")
-            old = {"default_branch": shared.default_branch, "python_main": str(recorded_python), "swerepo": old_command}
+            old = {"default_branch": shared.default_branch, "push_branches": shared.push_branches,
+                   "python_main": str(recorded_python), "swerepo": old_command}  # fmt: skip
             legacy = rebuild.used(template, old)
         workflow = _managed_file(
             ctx,
@@ -1108,7 +1138,7 @@ def _security(
             inputs=rebuild.used(template, values),
             legacy=legacy,
         )
-        workflow = _rewrite_if_asked(ctx, workflow, render, shared.with_governance)
+        workflow = _rewrite_if_asked(ctx, workflow, render, shared.with_governance or ctx.protected_given)
         actions.append(workflow)
         written = (command, main) if workflow.verb in WRITTEN else None
     else:
@@ -1159,12 +1189,60 @@ class _GitHubChoice:
     owner_note: str = ""  # what GitHub said about the owner given in this run, or that it couldn't be checked (P8-K)
     # the recorded owner is the question's example: nothing is written from it; the ruleset keeps its render (P8-K05)
     owner_example: bool = False
+    ask_copilot: bool = False  # Copilot's review neither given nor recorded, before ruleset.json exists (change 4)
+    copilot_note: str = ""  # what GitHub showed about Copilot code review, said in the plan (review P9-D, change 4)
+    on_push_note: str = ""  # where Copilot's review on every push came from (review P9-D, change 3)
+
+
+# What the plan says about Copilot code review when it was neither given nor recorded (review P9-D, change 4;
+# P9-D07, P9-D12): found, not found, or GitHub couldn't tell
+COPILOT_FOUND = "Copilot's review: on (Copilot code review is in use here; --no-copilot-review turns it off)"
+COPILOT_NOT_FOUND = ("Copilot's review: off (no sign of Copilot code review here: no rule requests it and it reviewed "
+                     "none of the last 30 pull requests; --copilot-review turns it on)")  # fmt: skip
+COPILOT_UNKNOWN = ("Copilot's review: on (couldn't read GitHub to tell whether Copilot code review is available; "
+                   "--no-copilot-review if your account or organisation doesn't have it)")  # fmt: skip
+
+
+def _detect_copilot(hub: github.GitHub | None, protected: list[str]) -> tuple[bool, str]:
+    """Copilot's review when nothing gave or recorded it, before `ruleset.json` exists: on with a sign, off when GitHub
+    was read and showed none, on when it couldn't tell (review P9-D07 point 3, P9-D12)."""
+    sign = hub.copilot_signs(protected, own_ruleset=False) if hub is not None else None
+    if sign is True:
+        return True, COPILOT_FOUND
+    if sign is False:
+        return False, COPILOT_NOT_FOUND
+    return True, COPILOT_UNKNOWN
+
+
+def _review_on_push(
+    ctx: _Context, hub: github.GitHub | None, mode: str, given: bool | None, roles: branches.Roles
+) -> tuple[bool, str]:
+    """Whether Copilot reviews every push (review P9-D, change 3; P9-D09): `--copilot-review-on-push` or its `--no-`,
+    else what `.swerepo.toml` recorded from the committed ruleset, else the live rules on the protected branches when
+    `ruleset.json` is first written (or `update` rebuilds one), else the mode: on in `team`, off in `solo`."""
+    if given is not None:
+        return given, ""
+    recorded = ctx.state.github.get("copilot_review_on_push") if ctx.state else None
+    if isinstance(recorded, bool):
+        return recorded, ""
+    if hub is not None and (ctx.update or not ctx.exists(github.RULESET_FILE)):
+        try:
+            if hub.copilot_on_push(roles.protected):
+                return True, "Copilot reviews every push: on, as GitHub's rules here already ask"
+        except github.GitHubError:
+            pass
+    return mode == "team", ""
 
 
 def _github_choice(
-    ctx: _Context, mode: str | None, code_owner: str | None, copilot_review: bool | None
+    ctx: _Context,
+    mode: str | None,
+    code_owner: str | None,
+    copilot_review: bool | None,
+    review_on_push: bool | None = None,
 ) -> _GitHubChoice:
-    """The mode, code owner and Copilot review: given now, else recorded, else the defaults (spec §12)."""
+    """The mode, code owner, Copilot review and the branches each ruleset protects: given now, else recorded, else
+    the defaults (spec §12; Phase 9)."""
     state = ctx.state
     hub = github.GitHub.connect(ctx.root) if ctx.read_github else None
     owner_login, owner_type = ("", "")
@@ -1189,14 +1267,27 @@ def _github_choice(
     if owner is None and not owner_none and proposed:
         owner = proposed
     recorded_copilot = state.github.get("copilot_review") if state else None
-    copilot = copilot_review if copilot_review is not None else recorded_copilot is not False
+    roles = branches.roles(ctx.default_branch, ctx.protected)
+    ask_copilot, copilot_note = False, ""
+    if copilot_review is not None:
+        copilot = copilot_review
+    elif isinstance(recorded_copilot, bool) or ctx.exists(github.RULESET_FILE) or not ctx.read_github:
+        copilot = recorded_copilot is not False  # once ruleset.json exists, it decides (P5-F10)
+    else:
+        copilot, copilot_note = _detect_copilot(hub, roles.protected)
+        ask_copilot = True
     extra = tuple(str(c) for c in (state.github.get("extra_required_checks") or [])) if state else ()
     ask_mode = mode is None and recorded_mode is None
     ask_owner = code_owner is None and (recorded_owner is None or owner_example)  # an example is asked again (P8-K05)
-    settings = github.Settings(chosen, owner, copilot, extra, delete_branch_on_merge=_delete_branch(ctx, hub))
+    on_push, on_push_note = _review_on_push(ctx, hub, chosen, review_on_push, roles)
+    squash = tuple(github.ref(name, ctx.default_branch) for name in roles.squash)
+    merge = tuple(github.ref(name, ctx.default_branch) for name in roles.merge)
+    settings = github.Settings(chosen, owner, copilot, extra, ("squash", "merge") if merge else ("squash",),
+                               delete_branch_on_merge=_delete_branch(ctx, hub), squash_refs=squash, merge_refs=merge,
+                               review_on_push=on_push)  # fmt: skip
     default = (proposed or github.NO_OWNER) if owner_example else (settings.code_owner or github.NO_OWNER)
     return _GitHubChoice(settings, hub, ask_mode, ask_owner, owner_none, code_owner is not None, default, owner_note,
-                         owner_example)  # fmt: skip
+                         owner_example, ask_copilot, copilot_note, on_push_note)  # fmt: skip
 
 
 def _delete_branch(ctx: _Context, hub: github.GitHub | None) -> bool:
@@ -1279,8 +1370,9 @@ class _SettingsFiles:
 
 def _flag(name: str, value: Any) -> str:
     """The flag a choice was given with: `--no-copilot-review` for Copilot review turned off (PR #11 review)."""
-    if name == "copilot_review":
-        return "--copilot-review" if value else "--no-copilot-review"
+    if name in ("copilot_review", "copilot_review_on_push"):
+        flag = name.replace("_", "-")
+        return f"--{flag}" if value else f"--no-{flag}"
     return f"--{name.replace('_', '-')}"
 
 
@@ -1294,6 +1386,11 @@ def _not_held(ruleset: object, settings: github.Settings, given: dict[str, Any])
         lacking.append("--mode")
     if given.get("copilot_review") is not None and github.has_copilot_review(ruleset) != settings.copilot_review:
         lacking.append(_flag("copilot_review", settings.copilot_review))
+    on_push_given = given.get("copilot_review_on_push") is not None and settings.copilot_review
+    if on_push_given and (_on_push(ruleset) is True) != settings.review_on_push:
+        lacking.append(_flag("copilot_review_on_push", settings.review_on_push))
+    if given.get("protected_branches") is not None and github.included(ruleset) != list(settings.squash_refs):
+        lacking.append("--protected-branches")
     if given.get("code_owner") is not None:
         # The ruleset asks for code-owner review only in team mode, with a code owner named ("none" names nobody).
         # The mode is the one given, else the kept ruleset's own (PR #11 review).
@@ -1336,14 +1433,29 @@ def _settings_files(ctx: _Context, choice: _GitHubChoice, given: dict[str, Any])
     rendered: dict[str, dict[str, Any] | None] = {}
     refused: set[str] = set()
     ruleset_verb = KEEP
-    for name, path in (("ruleset", github.RULESET_FILE), ("repo-settings", github.SETTINGS_FILE)):
+    release = bool(choice.settings.merge_refs)
+    recorded = ctx.state.files() if ctx.state else {}
+    names = [("ruleset", github.RULESET_FILE)]
+    if release or ctx.exists(github.RELEASE_RULESET_FILE) or github.RELEASE_RULESET_FILE in recorded:
+        names.append(("ruleset-release", github.RELEASE_RULESET_FILE))
+    names.append(("repo-settings", github.SETTINGS_FILE))
+    for name, path in names:
+        if name == "ruleset-release" and not release:
+            # its branches no longer named: kept, never applied or removed (review P9-D08 point 3)
+            note = (f'no release branches now: kept and not applied; delete it, and the "{github.RELEASE_RULESET_NAME}"'
+                    " ruleset on GitHub, by hand if you don't need them")  # fmt: skip
+            actions.append(Action(c, KEEP, path, note))
+            continue
         render = github.render(name, choice.settings)
         action = _managed_file(ctx, c, path, render[0], render=render, inputs=rebuild.github_inputs(choice.settings))
-        if name == "ruleset":
+        if name == "repo-settings":  # merge commits allowed once there is a release branch (review P9-D, change 1)
+            action = _rewrite_if_asked(ctx, action, render, ctx.protected_given)
+        if name in github.RULESETS:
             explicit = any(value is not None for value in given.values())
             action = _rewrite_if_asked(ctx, action, render, explicit)
-            ruleset_verb = action.verb
-            if action.verb in (CHANGED, KEEP, OUTDATED) and explicit and action.note != _OUTSIDE:
+            if name == "ruleset":
+                ruleset_verb = action.verb
+            if name == "ruleset" and action.verb in (CHANGED, KEEP, OUTDATED) and explicit and action.note != _OUTSIDE:
                 try:
                     kept = json.loads(_kept_text(ctx, path) or "")
                 except json.JSONDecodeError:
@@ -1366,6 +1478,15 @@ def _settings_files(ctx: _Context, choice: _GitHubChoice, given: dict[str, Any])
         elif problem := github.not_applicable(name, rendered[name]):
             refused.add(name)  # never sent: a renamed ruleset, or settings beyond merging (PR #10 review)
             actions.append(Action(c, NOTE, None, f"{path}: {problem}: nothing applied from it"))
+    both = rendered.get("ruleset"), rendered.get("ruleset-release")
+    if all(isinstance(data, dict) for data in both) and (twice := github.overlap(*both, ctx.default_branch)):
+        # squash only and merge commits only leave GitHub no merge method there (P9-D08 point 3, P9-D11 point 1)
+        refused.add("ruleset-release")
+        note = (
+            f"{github.RELEASE_RULESET_FILE} and {github.RULESET_FILE} both name {', '.join(twice)}: no merge "
+            "method would be left there, so the release ruleset isn't applied; name each branch in one of them"
+        )
+        actions.append(Action(c, NOTE, None, note))
     return _SettingsFiles(actions, rendered, ruleset_verb, refused)
 
 
@@ -1422,6 +1543,9 @@ def _github(ctx: _Context, choice: _GitHubChoice, plan: Plan, files: _SettingsFi
             actions.append(_starter(ctx, c, f".github/ISSUE_TEMPLATE/{name}.md", f"github/{kind}", ctx.values))
     if choice.owner_note:
         actions.append(Action(c, NOTE, None, choice.owner_note))
+    for note in (choice.copilot_note, choice.on_push_note):  # review P9-D, changes 3 and 4
+        if note and files.ruleset_verb in (CREATE, REWRITE):
+            actions.append(Action(c, NOTE, None, note))
     if choice.owner_example and settings.code_owner:  # nothing written from the question's example (P8-K05)
         note = (f"the recorded code owner {settings.code_owner} is the code-owner question's example, not an owner: "
                 "swerepo init --only github --code-owner …")  # fmt: skip
@@ -1447,6 +1571,69 @@ def _github(ctx: _Context, choice: _GitHubChoice, plan: Plan, files: _SettingsFi
     return actions
 
 
+def _where(kind: str, wanted: dict[str, Any], default: str) -> str:
+    """Where a ruleset applies, for the plan: "the default branch" as v0.1 said it, else its branches by name."""
+    refs = github.included(wanted)
+    if kind == "ruleset" and refs == [github.DEFAULT_REF]:
+        return "the default branch"
+    names = [github.ref_branch(name, default) or name for name in refs]
+    return " and ".join([", ".join(names[:-1]), names[-1]]) if len(names) > 1 else (names[0] if names else "no branch")
+
+
+def _ruleset_apply(
+    ctx: _Context,
+    plan: Plan,
+    hub: github.GitHub,
+    kind: str,
+    wanted: dict[str, Any] | None,
+    live: dict[str, Any] | None,
+    live_branch: str,
+) -> list[Action]:
+    """One ruleset, `swerepo` or `swerepo-release`, compared with GitHub's and planned (review P9-D01). One that
+    requires `ci-ok` protects only the branches `swerepo-ci.yml` with its `ci-ok` job is on: it waits while none is
+    ready, and is sent with its branches cut to the ready ones while some still wait. The default branch waiting
+    while another is protected is a note, not a step: in some teams' flow nothing merges into it (P9-D answer 5). Never
+    cut, though (review P9-F01): a branch whose state can't be read holds the whole ruleset, and a branch GitHub
+    already protects stays in it."""
+    c, name = "github", github.RULESETS[kind][0]
+    if wanted is None:
+        return []
+    actions: list[Action] = []
+    sent, wait = wanted, ""
+    if github.requires_ci_ok(wanted):  # only a ruleset that needs ci-ok waits (P8-S05)
+        ready, waiting = hub.readiness(wanted, live_branch)
+        unknown = [why for _, status, why in waiting if status == github.CANT_TELL]
+        kept = github.kept_refs(waiting, live, live_branch) if ready and waiting else []
+        if unknown:
+            wait = unknown[0]
+        elif not ready:
+            wait = waiting[0][2] if waiting else "it names no branch"
+        elif kept is None:  # a pattern on GitHub that can't be read: never narrowed away from a branch (PR #33 review)
+            wait = f'can\'t tell which branches the "{name}" ruleset on GitHub protects now'
+        elif waiting:
+            sent = github.narrowed(wanted, ready + kept)
+            for ref, _, why in waiting:
+                branch = github.ref_branch(ref, live_branch) or ref
+                if ref in kept:
+                    note = (f'ruleset "{name}" keeps protecting {branch}, where pull requests can\'t merge until '
+                            f"swerepo-ci.yml's ci-ok job is back ({why})")  # fmt: skip
+                else:
+                    note = f'ruleset "{name}" protects {branch} once swerepo-ci.yml is there ({why})'
+                actions.append(Action(c, NOTE, None, note))
+    if kind == "ruleset":
+        plan.github_wait = wait
+    else:
+        plan.github_wait_release = wait
+    changes = github.ruleset_differences(sent, live) if live else ["new"]
+    where = _where(kind, sent if not wait else wanted, live_branch)
+    if changes:
+        what = "create" if live is None else "update: " + ", ".join(github.ruleset_changes(changes))
+        actions.append(_held(ctx, plan, kind, sent, f'ruleset "{name}" on {where} ({what})', wait=wait))
+    else:
+        actions.append(Action(c, CURRENT, None, f'ruleset "{name}" on GitHub'))
+    return actions
+
+
 def _github_apply(
     ctx: _Context, choice: _GitHubChoice, rendered: dict[str, dict[str, Any] | None], plan: Plan
 ) -> list[Action]:
@@ -1464,11 +1651,14 @@ def _github_apply(
         return [Action(c, WAITING, None, note)]
     plan.github_slug = hub.slug
     actions = []
+    roles = branches.roles(ctx.default_branch, ctx.protected)
     try:
-        live_ruleset = hub.find_ruleset()
+        live_rulesets = {kind: hub.find_ruleset(github.RULESETS[kind][0]) for kind in github.RULESETS
+                         if kind == "ruleset" or kind in rendered}  # fmt: skip
         live_repo = hub.repo()
     except github.GitHubError as error:
         return [Action(c, NOTE, None, f"can't read GitHub's settings ({error}): nothing applied")]
+    live_ruleset = live_rulesets["ruleset"]
     wanted, settings = rendered["ruleset"], rendered["repo-settings"]
     plan.github_compared = wanted is not None and settings is not None
     live_branch = str(live_repo.get("default_branch") or "")
@@ -1478,39 +1668,24 @@ def _github_apply(
     recorded = ctx.state.values.get("default_branch") if ctx.state else None
     if mismatch := branches.default_branch(ctx.root, recorded, live_branch).note:  # review P8-S08
         actions.append(Action(c, NOTE, None, mismatch))
-    if wanted is not None and github.requires_ci_ok(wanted):  # only a ruleset that needs ci-ok waits (P8-S05)
-        # each protected branch once its workflow is there; v0.1 protects the default branch alone, and the
-        # repository-wide settings go with the integration branch, the same one in v0.1 (review P8-S07)
-        for branch in branches.protected_branches(branches.integration_branch(live_branch)):
-            status, why = hub.workflow_on(branch)
-            if status != github.READY and not plan.github_wait:
-                plan.github_wait = why
-    # what CI's copilot-review asks: the default branch's active rules, which leave out a disabled or evaluate-only
-    # ruleset (review P8-C07) and one that excludes the branch (PR #24 review); if GitHub won't say, the ruleset's
-    # own answer
+    # what CI's copilot-review asks: the active rules of every protected branch, which leave out a disabled or
+    # evaluate-only ruleset (review P8-C07) and one that excludes the branch (PR #24 review); if GitHub won't say, the
+    # ruleset's own answer
     try:
-        live_copilot = hub.branch_requests_copilot(live_branch)
+        live_copilot = any(hub.branch_requests_copilot(name) for name in [live_branch, *roles.others])
     except github.GitHubError:
         active = isinstance(live_ruleset, dict) and live_ruleset.get("enforcement") == "active"
         live_copilot = active and github.has_copilot_review(live_ruleset)
     plan.copilot_unrequested = wanted is not None and github.has_copilot_review(wanted) and not live_copilot
-    if wanted is None:
-        ruleset_changes = []
-    else:
-        ruleset_changes = github.ruleset_differences(wanted, live_ruleset) if live_ruleset else ["new"]
-    if ruleset_changes and wanted is not None:
-        what = "create" if live_ruleset is None else "update: " + ", ".join(github.ruleset_changes(ruleset_changes))
-        actions.append(_held(ctx, plan, "ruleset", wanted,
-                             f'ruleset "{github.RULESET_NAME}" on the default branch ({what})'))  # fmt: skip
-    else:
-        actions.append(Action(c, CURRENT, None, f'ruleset "{github.RULESET_NAME}" on GitHub'))
+    for kind in [kind for kind in github.RULESETS if kind in rendered]:
+        actions += _ruleset_apply(ctx, plan, hub, kind, rendered[kind], live_rulesets.get(kind), live_branch)
     settings_changes = github.settings_differences(settings, live_repo) if settings is not None else []
     if settings_changes and settings is not None:
         actions.append(_held(ctx, plan, "settings", settings, "merge settings (" + ", ".join(settings_changes) + ")"))
     elif settings is not None:
         actions.append(Action(c, CURRENT, None, "merge settings on GitHub"))
     actions += _dependabot(ctx, plan, hub)
-    actions += _security_settings(plan, hub, live_repo)
+    actions += _security_settings(ctx, plan, hub, live_repo)
     try:
         graph = live_repo.get("private") is True or hub.dependency_graph()
         plan.dependency_graph_read = True
@@ -1531,17 +1706,44 @@ PVR_NOTE = "turn on GitHub's private vulnerability reporting in the repository's
 PVR_STEP = "turn on private vulnerability reporting (Settings → Advanced Security)"
 
 
-def _security_settings(plan: Plan, hub: github.GitHub, live_repo: dict[str, Any]) -> list[Action]:
-    """Private vulnerability reporting, and secret scanning with push protection, read from GitHub (GET only) and
-    named as steps by hand only when off (review P8-T, change 4, option B; P8-T05). Turning them on through the API
-    waits for 0.1.x. GitHub's answer replaces the note `_security` wrote without it; can't tell leaves things as
-    they were."""
+# What SECURITY.md says when it sends reports to GitHub's private vulnerability reporting (review P9-D13)
+GITHUB_REPORTING = ("Report a vulnerability", "/security/advisories")
+
+
+def _reports_to_github(ctx: _Context, plan: Plan) -> bool:
+    """Whether vulnerabilities are reported through GitHub here (review P9-D13 point 2): the contact SECURITY.md was
+    written with in this run, else what SECURITY.md on disk points to, else (no SECURITY.md yet) yes."""
+    if plan.security_contact is not None:
+        return plan.security_contact == "github"
+    path = ctx.detection.documents.get("security") or "SECURITY.md"
+    text = _kept_text(ctx, path)
+    if text is None:
+        return not ctx.exists(path)
+    return any(sign in text for sign in GITHUB_REPORTING)
+
+
+def _security_on(ctx: _Context, plan: Plan) -> bool:
+    """Whether the security component's settings on GitHub are read and asked about: when this run sets up `security`,
+    or `.swerepo.toml` records it and `--no-security` doesn't leave it out (review P9-D13 point 1, P9-F04). So
+    `swerepo init --only github` asks on a repository set up with `security`, and never on one set up without it."""
+    if "security" in plan.components:
+        return True
+    return ctx.state is not None and "security" in ctx.state.components and "security" not in ctx.skip
+
+
+def _security_settings(ctx: _Context, plan: Plan, hub: github.GitHub, live_repo: dict[str, Any]) -> list[Action]:
+    """Private vulnerability reporting, and secret scanning with push protection: read from GitHub, and each one that
+    is off asked like Dependabot's switches (review P9-D, change 5; P9-D04, P9-D13). Push protection only once secret
+    scanning is on or planned. GitHub's answer replaces the note `_security` wrote without it; can't tell leaves things
+    as they were."""
+    if not _security_on(ctx, plan):
+        return []
     actions: list[Action] = []
-    pvr: bool | None = None  # whether a step is needed: None when GitHub can't say
+    pvr: bool | None = None  # whether it is off: None when GitHub can't say or it doesn't apply here
     if live_repo.get("private") is True:
         pvr = False  # a public-repository feature: nothing to turn on
-    elif plan.security_contact not in (None, "github"):
-        pvr = None  # SECURITY.md written in this run names another contact: not asked for
+    elif not _reports_to_github(ctx, plan):
+        pvr = None  # SECURITY.md names another contact: never turned on unasked (P9-D13)
     else:
         try:
             answer = hub.get(f"repos/{hub.slug}/private-vulnerability-reporting")
@@ -1554,17 +1756,23 @@ def _security_settings(plan: Plan, hub: github.GitHub, live_repo: dict[str, Any]
         plan.actions[:] = [a for a in plan.actions if not (a.verb == NOTE and a.note == PVR_NOTE)]
         plan.by_hand[:] = [step for step in plan.by_hand if step != PVR_STEP]
         if pvr:
-            actions.append(Action("security", NOTE, None, "private vulnerability reporting is off on GitHub"))
-            plan.by_hand.append(PVR_STEP)
+            what = f"private vulnerability reporting: turn on (PUT repos/{hub.slug}/private-vulnerability-reporting)"
+            actions.append(_held(ctx, plan, "private_reporting", {}, what, component="security"))
     analysis = live_repo.get("security_and_analysis") or {}
-    keys = ("secret_scanning", "secret_scanning_push_protection")
+    keys = tuple(github.SECRET_SCANNING)
     states = {key: (analysis.get(key) or {}).get("status") for key in keys} if isinstance(analysis, dict) else {}
-    if states and None not in states.values():  # only an admin is shown them
-        off = [key.replace("_", " ") for key, status in states.items() if status != "enabled"]  # check's words
-        if off:
-            what = " and ".join(off)
-            actions.append(Action("security", NOTE, None, f"{what} off on GitHub"))
-            plan.by_hand.append(f"turn on {what} (Settings → Advanced Security)")
+    if not states or None in states.values():  # only an admin is shown them
+        return actions
+    plan.secret_scanning_on = states["secret_scanning"] == "enabled"
+    for key, label in github.SECRET_SCANNING.items():
+        if states[key] == "enabled":
+            continue
+        if key == "secret_scanning_push_protection" and not (
+            plan.secret_scanning_on or "secret_scanning" in plan.github_apply or "secret_scanning" in plan.github_left
+        ):
+            continue  # nothing to protect pushes with: never sent on its own (P9-D04 point 1)
+        what = f"{label}: turn on (PATCH repos/{hub.slug}, security_and_analysis.{key})"
+        actions.append(_held(ctx, plan, key, {}, what, component="security"))
     return actions
 
 
@@ -1603,20 +1811,22 @@ def _dependabot(ctx: _Context, plan: Plan, hub: github.GitHub) -> list[Action]:
 HELD = "needs --apply-github, or a terminal: swerepo init --only github"
 
 
-def _held(ctx: _Context, plan: Plan, name: str, data: dict[str, Any], what: str) -> Action:
+def _held(
+    ctx: _Context, plan: Plan, name: str, data: dict[str, Any], what: str, *, wait: str = "", component: str = "github"
+) -> Action:
     """A GitHub change: the ruleset waits while `swerepo-ci.yml` isn't on the branch (`--apply-github` included,
     review P8-S change 3; only the ruleset, review P8-R change 1); otherwise planned for applying when asked for
     (`--apply-github`, or a terminal that shows it and asks first), else held, so `--yes` alone never changes GitHub
     (ADR-20261125-5f22 point 5)."""
-    if plan.github_wait and name == "ruleset":
+    if wait:  # a ruleset while swerepo-ci.yml with ci-ok is on none of its branches (review P9-D01)
         plan.github_left[name] = "after"
-        return Action("github", WAITING, None, f"{what}: waiting: {plan.github_wait}")
+        return Action(component, WAITING, None, f"{what}: waiting: {wait}")
     if ctx.apply_github:
         plan.github_apply[name] = data
-        return Action("github", APPLY, None, what)
+        return Action(component, APPLY, None, what)
     plan.github_held = True
     plan.github_left[name] = "now"
-    return Action("github", WAITING, None, f"{what}: {HELD}")
+    return Action(component, WAITING, None, f"{what}: {HELD}")
 
 
 def apply_github(plan: Plan, root: Path, which: list[str]) -> list[str]:
@@ -1629,10 +1839,11 @@ def apply_github(plan: Plan, root: Path, which: list[str]) -> list[str]:
         raise InitError("GitHub isn't reachable as it was when the plan was made: nothing applied; run init again")
     done = []
     try:
-        if "ruleset" in which and "ruleset" in plan.github_apply:
-            how = hub.apply_ruleset(plan.github_apply["ruleset"])
-            done.append(f'ruleset "{github.RULESET_NAME}" {how}')
-            plan.github_done.append("ruleset")
+        for kind, (name, _) in github.RULESETS.items():
+            if kind in which and kind in plan.github_apply:
+                how = hub.apply_ruleset(plan.github_apply[kind], kind)
+                done.append(f'ruleset "{name}" {how}')
+                plan.github_done.append(kind)
         if "settings" in which and "settings" in plan.github_apply:
             hub.apply_settings(plan.github_apply["settings"])
             done.append("merge settings applied")
@@ -1664,6 +1875,43 @@ def apply_github(plan: Plan, root: Path, which: list[str]) -> list[str]:
             else:  # no answer, or a 5xx: not a refusal (review P8-S, Gemini's answer 3)
                 done.append(f"GitHub didn't answer turning on {label} ({error}): run swerepo init --only github again")
                 plan.github_incomplete = True  # the reminder keeps the GitHub step (review P8-S11)
+                plan.github_left[name] = "now"
+    done += _apply_security(plan, hub, which)
+    return done
+
+
+SECURITY_SWITCHES = {"private_reporting": "private vulnerability reporting", **github.SECRET_SCANNING}
+SECURITY_SETTINGS = "Settings → Advanced Security"
+
+
+def _apply_security(plan: Plan, hub: github.GitHub, which: list[str]) -> list[str]:
+    """Private vulnerability reporting, secret scanning, then push protection, each said yes to (review P9-D, change
+    5): push protection only once secret scanning is on. A 403, 404 or 422 (a plan, a policy, a permission) is the
+    person's step; no answer or a 5xx keeps the GitHub step for another run (P9-D04 point 2)."""
+    done: list[str] = []
+    scanning = plan.secret_scanning_on
+    for name, label in SECURITY_SWITCHES.items():
+        if name not in which or name not in plan.github_apply:
+            continue
+        if name == "secret_scanning_push_protection" and not scanning:  # never sent: GitHub would refuse it
+            done.append(f"{label} not turned on: secret scanning must be on first")
+            plan.by_hand.append(f"turn on secret scanning, then {label} ({SECURITY_SETTINGS})")
+            continue
+        try:
+            if name == "private_reporting":
+                hub.enable_private_reporting()
+            else:
+                hub.enable_security(name)
+            done.append(f"{label} turned on")
+            plan.github_done.append(name)
+            scanning = scanning or name == "secret_scanning"
+        except github.GitHubError as error:
+            if error.status in (403, 404, 422):
+                done.append(f"{label} not turned on (GitHub said: {error})")
+                plan.by_hand.append(f"turn on {label} ({SECURITY_SETTINGS})")
+            else:
+                done.append(f"GitHub didn't answer turning on {label} ({error}): run swerepo init --only github again")
+                plan.github_incomplete = True
                 plan.github_left[name] = "now"
     return done
 
@@ -1882,11 +2130,13 @@ def _seamspec_workflow(ctx: _Context, plan: Plan, shared: _Workflows | None) -> 
     branch = shared.default_branch if shared is not None else ctx.default_branch or ci.default_branch(ctx.root)
     pin = ctx.seamspec_pin or ci.seamspec_pin(ctx.state.tools.get("seamspec") if ctx.state else None)
     template = ctx.store.latest("seamspec", "workflow")
-    values = {"default_branch": branch, "python_main": python[-1], "install": install,
+    push = ci.push_branches(branch, branches.roles(branch, ctx.protected).others)
+    values = {"default_branch": branch, "push_branches": push, "python_main": python[-1], "install": install,
               "seamspec": pin}  # fmt: skip
     render = (template.id, template.render(values))
     inputs = rebuild.used(template, values)
     action = _managed_file(ctx, c, ssc.WORKFLOW, "seamspec/workflow", render=render, inputs=inputs)
+    action = _rewrite_if_asked(ctx, action, render, ctx.protected_given)
     yours = action.verb == KEEP and action.note != _OUTSIDE and ctx.exists(ssc.WORKFLOW)
     if yours and ssc.unpinned(ctx.read(ssc.WORKFLOW)):
         action.note = (
@@ -1924,6 +2174,8 @@ def make_plan(
     default_branch: str | None = None,
     seamspec_declined: bool | None = None,
     allow_privacy: list[str] | None = None,
+    protected_branches: list[str] | None = None,
+    copilot_review_on_push: bool | None = None,
 ) -> Plan:
     """What `swerepo init` would do. Writes nothing. `lint`: "kept" or "gradual" when other linters are found
     (spec §6.3); `contact`: "github", "placeholder" or an email address for SECURITY.md (ADR-20261122-a48e).
@@ -1937,7 +2189,9 @@ def make_plan(
     `default_branch`: the default branch as `branches.default_branch` resolved it, GitHub's answer included (review
     P8-S08); else the recorded one, else the clone's. `seamspec_declined`: the terminal's answer to "Set SeamSpec up
     too?" (True for no), recorded as `[seamspec] declined` (review P8-S02). `allow_privacy`: test files the person
-    allowed in the privacy scan, added to `[privacy] allow_paths` (review P8-S, change 2)."""
+    allowed in the privacy scan, added to `[privacy] allow_paths` (review P8-S, change 2). `protected_branches`: the
+    integration branch, then any release branches (`--protected-branches`, Phase 9), recorded in `[github]` whatever
+    `--only` says (P9-D11); `copilot_review_on_push`: whether Copilot reviews every push (review P9-D, change 3)."""
     call = dict(locals())
     components = resolve_components(only, skip)
     state_for_seamspec = _load_quietly(root)
@@ -1976,12 +2230,23 @@ def make_plan(
                    adopt=dict(adopt or {}), apply_github=apply_github)  # fmt: skip
     ctx.default_branch = default_branch or branches.default_branch(root, recorded.get("default_branch")).name
     ctx.allow_privacy = list(dict.fromkeys(allow_privacy or []))
+    ctx.skip = list(skip)
+    if protected_branches is not None:
+        if problem := branches.protected_problem(protected_branches):
+            raise UsageError(f"--protected-branches: {problem}")
+        ctx.protected, ctx.protected_given = list(protected_branches), True
+    elif state is not None and "protected_branches" in state.github:
+        kept = [str(name) for name in state.github["protected_branches"]]
+        if problem := branches.protected_problem(kept):
+            raise InitError(f"{FILE_NAME}: [github] protected_branches: {problem}")
+        ctx.protected = kept
     adr_dir, adopted = _adr_dir(ctx)
     progress_dir = str((state.adopted.get("progress_dir") if state else None) or standard.PROGRESS_DIR)
     # The lint choice first, so the commands the agents block lists match the CI it gets (P4-F07).
     lint_mode, kept, lint_question = _lint_mode(ctx, lint)
     found_spec = specs.find(root, state.adopted.get("spec") if state else None, list(detection.files) or None)
     computed = compute_values(root, detection, adr_dir, progress_dir, kept, lint_mode, found_spec.name)
+    computed.update(branches.wording(ctx.default_branch, ctx.protected))  # every render has them (P9-D05 point 1)
     ctx.before = {**computed, **{k: str(recorded[k]) for k in RECORDED_VALUES if isinstance(recorded.get(k), str)}}
     ctx.values = {**ctx.before, **({k: computed[k] for k in REFRESHED_VALUES} if update else {})}
 
@@ -1998,6 +2263,8 @@ def make_plan(
     if not detection.git.is_work_tree:
         plan.actions.append(Action("repository", GIT_INIT, None, "not a git repository yet: git init"))
     plan.default_branch = ctx.default_branch
+    plan.integration_branch = branches.integration_branch(ctx.default_branch, ctx.protected)
+    plan.protected = branches.protected_branches(ctx.default_branch, ctx.protected)
     if left_out:
         note = "left out, as you chose (swerepo init --only seamspec sets it up)"
         plan.actions.append(Action("seamspec", NOTE, None, note))
@@ -2010,10 +2277,12 @@ def make_plan(
     plan.seamspec_question = by_default and seamspec_declined is None
     if by_default and not terminal:  # no question without a terminal: today's default, said so (change 1)
         plan.actions.append(Action("seamspec", NOTE, None, "on by default; --no-seamspec leaves it out"))
-    choice = _github_choice(ctx, mode, code_owner, copilot_review) if "github" in components else None
+    choice = (_github_choice(ctx, mode, code_owner, copilot_review, copilot_review_on_push)
+              if "github" in components else None)  # fmt: skip
     # Merges wait for Copilot's review where the github component turns it on (ADR-20261123-a359). Applying
     # github alone also brings a recorded, unchanged swerepo-ci.yml along (review P5-F01).
-    given = {"mode": mode, "code_owner": code_owner, "copilot_review": copilot_review}
+    given = {"mode": mode, "code_owner": code_owner, "copilot_review": copilot_review,
+             "copilot_review_on_push": copilot_review_on_push, "protected_branches": protected_branches}  # fmt: skip
     files = _settings_files(ctx, choice, given) if choice is not None else None
     if choice is not None and files is not None:
         if choice.ask_mode:  # a kept ruleset's own mode is the default, not the owner-type guess (P5-F14)
@@ -2021,6 +2290,8 @@ def make_plan(
             plan.github_ask["mode"] = files.mode if from_file and files.mode else choice.settings.mode
         if choice.ask_owner:
             plan.github_ask["code_owner"] = choice.owner_default
+        if choice.ask_copilot and files.ruleset_verb == CREATE:  # change 4: asked once, before ruleset.json exists
+            plan.github_ask["copilot_review"] = "yes" if choice.settings.copilot_review else "no"
         plan.github_question = bool(plan.github_ask)
     if files is not None and files.copilot_review is not None:
         copilot = files.copilot_review  # the ruleset the repository commits decides (P5-F10)
@@ -2185,6 +2456,9 @@ def _new_state(
     # a file SWERepo writes is recorded, also before its component counts as applied: SWERepo's seamspec.yml is
     # written before `seamspec init` runs (review P7-F02)
     answered = plan.seamspec_declined is not None or bool(plan.privacy_allowed)  # a terminal's answer (P8-S09)
+    answered = answered or (
+        ctx.protected_given and (ctx.state is None or ctx.state.github.get("protected_branches") != ctx.protected)
+    )  # recorded whatever --only says (P9-D11)
     if not applied and not answered and not any(a.verb in WRITES and a.record is not None for a in plan.actions):
         return None
     before = ctx.state.dumps() if ctx.state else None
@@ -2266,9 +2540,14 @@ def _new_state(
             copilot = settings.copilot_review
         if state.github.get("copilot_review") != copilot:
             state.set_github("copilot_review", copilot)
+        on_push = _on_push(files.rendered.get("ruleset") if files is not None else None)
+        if on_push is not None and state.github.get("copilot_review_on_push") != on_push:
+            state.set_github("copilot_review_on_push", on_push)  # what the committed ruleset says (change 3)
         # `[github] applied` is no longer written: GitHub's own answer says what is applied, and the step after the
         # setup pull request merges then leaves the default branch clean (review P8-S06). One already recorded is kept
         # as it is and ignored.
+    if ctx.protected_given and state.github.get("protected_branches") != ctx.protected:
+        state.set_github("protected_branches", ctx.protected)  # whatever --only says (review P9-D11 point 3)
     if plan.seamspec_declined is not None:  # a terminal's no, or SeamSpec named again (review P8-S02)
         state.set_seamspec_declined(plan.seamspec_declined)
     if plan.privacy_allowed:  # test files the person allowed in a terminal (review P8-S, change 2)
@@ -2291,6 +2570,16 @@ def _new_state(
         return None
     plan.actions.append(Action("state", WRITE_STATE, FILE_NAME, "components: " + ", ".join(state.components)))
     return after
+
+
+def _on_push(ruleset: object) -> bool | None:
+    """Whether a ruleset has Copilot review every push, or None when it requests no Copilot review."""
+    rules = ruleset.get("rules") if isinstance(ruleset, dict) else None
+    for rule in rules or []:
+        if isinstance(rule, dict) and rule.get("type") == "copilot_code_review":
+            value = (rule.get("parameters") or {}).get("review_on_push")
+            return value if isinstance(value, bool) else None
+    return None
 
 
 def _takes_render(plan: Plan, path: str) -> bool:

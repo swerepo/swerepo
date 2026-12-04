@@ -10,15 +10,14 @@ What is being built now and next. The log of what each change did is in [progres
 - SWERepo's own release workflow (ADR-20261124-4699) and two rules guarding the shipped package (ADR-20261124-41e9);
 - dogfooding on two established repositories and a fresh copy, which shaped the setup flow (PRs #23 to #29: ADR-20261125-5f22, ADR-20261126-c228, ADR-20261126-a7ce, ADR-20261126-df4d, ADR-20261201-dc05).
 
-30 SeamSpec rules are in force. The version is now `0.1.1.dev0`.
+30 SeamSpec rules are in force.
+
+**v0.2 (0.2.0) is being built:** Phase 9 and the changes first planned as 0.1.1 (ADR-20261203-5e26). The design was reviewed as P9-D over two rounds and accepted (ADR-20261203-f409). The build is on `phase-9/design`: protected `develop` and `release` branches with two rulesets, Copilot on every push, Copilot detection, and the security settings through the API. Gemini's code review (P9-F, two rounds) is closed ([review](reviews/phase-9.md)). Two locked rules are proposed for replacement (`inv_58e3f45e` by `inv_ebe83d45`, `inv_b5d32550` by `inv_e2e894f0`), waiting for the owner's review. The version is now `0.2.0.dev0`.
 
 ## Next
 
-- **0.1.1,** before using SWERepo on the owner's work repositories:
-  - Copilot's review on every push: CI waits for the latest commit's review when the branch's active rules ask for it (adopted from GitHub; on in `team` mode, off in `solo`; `--copilot-review-on-push`);
-  - detecting whether Copilot code review is available, in place of the `--no-copilot-review` advice;
-  - private vulnerability reporting, secret scanning and push protection turned on through the API, with consent (needs a supersede of `inv_58e3f45e`).
-- **v0.2, Phases 9 to 12** (ADR-20261124-2452): Phase 9 protects `develop` and `release` as well as the default branch, for teams that integrate on `develop`.
+- **Phase 9, to close 0.2.0:** the owner reviews the two replacement rules (`seamspec review`); before the release, the GraphQL read of requested reviewers is checked on a real pull request, the security writes on a trial repository, and one work repository's `rules/branches/develop` is read.
+- **v0.3, Phases 10 to 12** (ADR-20261124-2452, moved from v0.2 by ADR-20261203-5e26).
 - **Owner:**
   - yank `0.0.1` on PyPI (ADR-20261119-d68b), now that 0.1.0 is out;
   - pin the repository on your profile;
@@ -38,8 +37,9 @@ What is being built now and next. The log of what each change did is in [progres
 | 6 | `update`, merge, `diff`, `status` | done ([PR #18](https://github.com/swerepo/swerepo/pull/18), [review](reviews/phase-6.md)) |
 | 7 | `seamspec` and the hygiene rule pack | done ([PR #20](https://github.com/swerepo/swerepo/pull/20), [review](reviews/phase-7.md)) |
 | 8 | native `SPEC.md`; six components (no `openspec`, no `release`); this repository's release workflow and rules; dogfooding; `0.1.0` | released as 0.1.0 ([review](reviews/phase-8.md); design: [PR #21](https://github.com/swerepo/swerepo/pull/21); release: [PR #30](https://github.com/swerepo/swerepo/pull/30)) |
-| | **v0.2** (ADR-20261124-2452) | |
-| 9 | Enterprise multi-branch governance: `develop` and `release` protected, `--protected-branches`, squash and merge commits | |
+| | **v0.2** (ADR-20261203-5e26) | |
+| 9 | Enterprise multi-branch governance: `develop` and `release` protected, `--protected-branches`, squash and merge commits; with the changes first planned as 0.1.1 | built and reviewed ([review](reviews/phase-9.md); ADR-20261203-f409); pull request to come |
+| | **v0.3** (ADR-20261203-5e26) | |
 | 10 | Multi-service monorepos and federated ADRs: `adr new --scope`, two-tier ADRs | |
 | 11 | Broader Python and ergonomics for agents: Poetry, `requirements.txt`, `--typecheck`, `progress new`, changelog fragments, `--pr`, editor wrappers | |
 | 12 | TypeScript and polyglot monorepos; SeamSpec's OpenSpec importer | |

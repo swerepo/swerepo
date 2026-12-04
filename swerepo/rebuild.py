@@ -42,6 +42,7 @@ def workflow_inputs(inputs: ci.Inputs) -> dict[str, str]:
         "seamspec": inputs.seamspec,
         "copilot_review": _flag(inputs.copilot_review),
         "projects": json.dumps(projects, sort_keys=True, separators=(",", ":")),
+        **({"protected": ",".join(inputs.protected)} if inputs.protected else {}),
     }
 
 
@@ -58,7 +59,7 @@ def workflow_from(inputs: Mapping[str, str]) -> ci.Inputs:
     return ci.Inputs(
         inputs["default_branch"], inputs["install"], python, inputs["lint"],
         _listed(inputs["linters"]), inputs["swerepo"], inputs["seamspec"], projects,
-        inputs["copilot_review"] == "true",
+        inputs["copilot_review"] == "true", _listed(inputs.get("protected", "")),
     )  # fmt: skip
 
 
@@ -76,6 +77,9 @@ def github_inputs(settings: github.Settings) -> dict[str, str]:
         "extra_checks": json.dumps(list(settings.extra_checks), separators=(",", ":")),  # names hold commas (P6-F05)
         "merge_methods": ",".join(settings.merge_methods),
         "delete_branch_on_merge": _flag(settings.delete_branch_on_merge),
+        "squash_refs": json.dumps(list(settings.squash_refs), separators=(",", ":")),
+        "merge_refs": json.dumps(list(settings.merge_refs), separators=(",", ":")),
+        "review_on_push": _flag(settings.review_on_push),
     }
 
 
@@ -94,10 +98,26 @@ def _github_from(inputs: Mapping[str, str]) -> github.Settings:
     delete = inputs.get("delete_branch_on_merge", "false")
     if delete not in ("true", "false"):
         raise ValueError("delete_branch_on_merge is true or false")
+    # recorded before Phase 9: absent, and every builder of the time protects the default branch alone
+    squash, merge = (_refs(inputs.get(key), default) for key, default in (("squash_refs", [github.DEFAULT_REF]),
+                                                                       ("merge_refs", [])))  # fmt: skip
+    push = inputs.get("review_on_push", "false")
+    if push not in ("true", "false"):
+        raise ValueError("review_on_push is true or false")
     return github.Settings(
         inputs["mode"], inputs["code_owner"] or None, inputs["copilot_review"] == "true",
         tuple(_checks(inputs["extra_checks"])), tuple(_listed(inputs["merge_methods"])), delete == "true",
+        tuple(squash), tuple(merge), push == "true",
     )  # fmt: skip
+
+
+def _refs(text: str | None, default: list[str]) -> list[str]:
+    if text is None:
+        return default
+    found = json.loads(text)
+    if not isinstance(found, list) or not all(isinstance(name, str) for name in found):
+        raise ValueError("a ruleset's branches aren't a list of refs")
+    return found
 
 
 def rebuild(store: TemplateStore, template_id: str, inputs: Mapping[str, str]) -> str | None:

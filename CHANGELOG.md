@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format is based on 
 
 ## [Unreleased]
 
+### Added
+
+- **Protected `develop` and `release` branches** (`--protected-branches develop,release` on `init` and `update`; `none` goes back to the default branch alone): `develop` is protected like the default branch, squash merges only; `release` by a second ruleset, `swerepo-release`, merge commits only. `swerepo-setup` starts from `develop`, and the setup pull request targets it. Each ruleset is applied once `swerepo-ci.yml` is on its branches, with only those that have it.
+- **Copilot on every push** (`--copilot-review-on-push`, on by default in `team` mode or where GitHub's rules already ask for it): CI's `copilot-review` waits for Copilot's review of the latest commit.
+- **Copilot detection:** before writing the ruleset, `init` looks for signs of Copilot code review on GitHub and asks with what it found as the default.
+- **Private vulnerability reporting, secret scanning and push protection** turned on through `gh`, each after its own yes, like Dependabot's switches.
+
+### Changed
+
+- Every workflow SWERepo writes runs on pushes to every protected branch, and the agent instructions name the protected branches and where pull requests go (unchanged without protected branches).
+- CI's `copilot-review` reads the rules of every protected branch, never counts a pending review, and after its 20-minute wait says whether Copilot was asked at all.
+- `check` warns about a `ruleset-release.json`, or a `swerepo-release` ruleset on GitHub, left once no release branches are named, and fails when the two ruleset files name one branch.
+
 ## [0.1.0] - 2026-12-03
 
 The first release: SWERepo sets up a new or existing Python repository on GitHub to standard 1, checks it, and keeps it current. Alpha: the standard may still change before 1.0. Install it with `uv tool install swerepo`.

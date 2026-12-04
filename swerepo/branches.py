@@ -79,16 +79,88 @@ def default_branch(root: Path, recorded: object = None, github_name: object = No
     return DefaultBranch(ci.default_branch(root), "clone")
 
 
-def integration_branch(default: str) -> str:
-    """Where setup work starts and where its pull request merges: the default branch in v0.1. Phase 9 returns
-    `develop` when `--protected-branches` names it (SWEREPO-SPEC §20)."""
-    return default
+def integration_branch(default: str, protected: list[str] | tuple[str, ...] = ()) -> str:
+    """Where setup work starts and where pull requests merge: the first name `--protected-branches` gives (which may
+    be the default branch itself), else the default branch (Phase 9, review P9-D06 point 4)."""
+    return protected[0] if protected else default
 
 
-def protected_branches(default: str) -> list[str]:
-    """The branches SWERepo protects, each once `swerepo-ci.yml` is on it: the default branch in v0.1. Phase 9 adds
-    the branches `--protected-branches` names."""
-    return [default]
+def protected_branches(default: str, protected: list[str] | tuple[str, ...] = ()) -> list[str]:
+    """The branches SWERepo protects, each once `swerepo-ci.yml` is on it: the default branch, then the branches
+    `--protected-branches` names, once each (Phase 9)."""
+    return list(dict.fromkeys([default, *protected]))
+
+
+@dataclass(frozen=True)
+class Roles:
+    """Which ruleset protects which branch (review P9-D, change 1 option B; P9-D06, P9-D08, P9-D11). `squash`: the
+    `swerepo` ruleset's branches, squash merges only; `merge`: `swerepo-release`'s, merge commits only. Each holds
+    the default branch's name where it goes, written as `~DEFAULT_BRANCH` in the ruleset."""
+
+    default: str
+    integration: str
+    squash: tuple[str, ...]
+    merge: tuple[str, ...]
+
+    @property
+    def protected(self) -> list[str]:
+        return [*self.squash, *self.merge]
+
+    @property
+    def others(self) -> list[str]:
+        """The protected branches besides the default branch, in order: what workflows name next to it."""
+        return [name for name in self.protected if name != self.default]
+
+
+def roles(default: str, protected: list[str] | tuple[str, ...] = ()) -> Roles:
+    """The first name is the integration branch, in `swerepo` with the default branch; the others are release
+    branches, in `swerepo-release`. The default branch named after the first (GitFlow's `develop,main`) moves to
+    `swerepo-release` (P9-D11 point 1). Without names: the default branch alone, as in v0.1."""
+    if not protected:
+        return Roles(default, default, (default,), ())
+    first, rest = protected[0], [name for name in protected[1:] if name != protected[0]]
+    squash = tuple(dict.fromkeys([*([] if default in rest else [default]), first]))
+    return Roles(default, first, squash, tuple(dict.fromkeys(rest)))
+
+
+SETUP_REFUSED = "it's the branch init writes on"
+
+
+def protected_problem(names: list[str]) -> str | None:
+    """Why `--protected-branches` can't be used as given, or None (P9-D11 point 2): every name plain, none empty or
+    twice, and never the setup branch. No names at all is the default branch alone (`none`, review P9-F05)."""
+    for name in names:
+        if not name:
+            return "an empty name"
+        if not plain(name):
+            return f"{name!r} isn't a plain branch name"
+        if name == SETUP_BRANCH:
+            return f"{name}: {SETUP_REFUSED}"
+    doubled = sorted({name for name in names if names.count(name) > 1})
+    return f"{', '.join(doubled)} named twice" if doubled else None
+
+
+def wording(default: str, protected: list[str] | tuple[str, ...] = ()) -> dict[str, str]:
+    """What the agents' files say about branches (review P9-D06 points 2 and 3): the same words as v0.1 without
+    protected branches, so their renders don't change."""
+    if not protected:
+        return {
+            "branch_rule": "Never push to the default branch: one branch and one pull request per piece of work.",
+            "pr_branch": "never on the default branch",
+            "pr_base": "<default branch>",
+        }
+    names = protected_branches(default, protected)
+    quoted = [f"`{name}`" for name in names]
+    listed = quoted[0] if len(quoted) == 1 else ", ".join(quoted[:-1]) + " or " + quoted[-1]
+    first = f"`{integration_branch(default, protected)}`"
+    return {
+        "branch_rule": (
+            f"Never push to {listed}: one branch and one pull request per piece of work, branched from "
+            f"{first} and merged into it."
+        ),  # fmt: skip
+        "pr_branch": f"branched from {first}, never on {listed}",
+        "pr_base": integration_branch(default, protected),
+    }
 
 
 # --- the setup branch (change 6) -------------------------------------------------------------------------------------
@@ -164,7 +236,7 @@ class Base:
     note: str = ""
 
 
-def base(root: Path, branch: str) -> Base:
+def base(root: Path, branch: str, *, named: bool = False) -> Base:
     """Fetch the integration branch and say what to cut from (review P8-S03 points 1 and 4). The refspec is explicit,
     so a single-branch or shallow clone gets `origin/<branch>` too. Offline: the local copy, said so."""
     if not plain(branch):
@@ -181,6 +253,10 @@ def base(root: Path, branch: str) -> Base:
         note = f"couldn't fetch origin/{branch}: from your local {branch}" if remote else ""
         return Base(branch, False, note)
     where = f"origin/{branch}" if remote else branch
+    if named:  # P9-D06 point 5: a branch --protected-branches named, not there yet
+        raise BranchError(
+            f"{where} not found: create and push {branch} first (SWERepo never creates branches on GitHub)"
+        )
     raise BranchError(f"{where} not found: fetch it, or name the default branch in .swerepo.toml")
 
 

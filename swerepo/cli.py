@@ -213,6 +213,35 @@ def _ask_contact(root: Path) -> str:
     return typer.prompt("Security contact", default=default).strip()
 
 
+PROTECTED_HELP = ("github: the branch pull requests merge into, then release branches, comma-separated "
+                  "(develop,release), or none for the default branch alone; each is protected once swerepo-ci.yml "
+                  "is on it.")  # fmt: skip
+ON_PUSH_HELP = "github: Copilot reviews every push, and merges wait for its review of the latest commit."
+
+
+def _parse_protected(text: str | None) -> list[str] | None:
+    """`--protected-branches develop,release` as a list, in order; empty names kept, for make_plan to refuse. `none` is
+    the default branch alone, and goes with no other name (review P9-F05)."""
+    if text is None:
+        return None
+    names = [name.strip() for name in text.split(",")]
+    if "none" in names:
+        if len(names) > 1:
+            raise UsageError("--protected-branches: none means the default branch alone; it can't go with others")
+        return []
+    return names
+
+
+def _recorded_protected(path: Path) -> list[str]:
+    """`[github] protected_branches` as recorded, or none (make_plan reports an unreadable `.swerepo.toml`)."""
+    try:
+        state = State.load(path.resolve())
+    except StateError:
+        return []
+    found = state.github.get("protected_branches") if state else None
+    return [str(name) for name in found] if isinstance(found, list) else []
+
+
 def _ask_github(
     ask: dict[str, str], refuse_owner: Callable[[str], str | None] | None = None, teams: list[str] | None = None
 ) -> dict[str, object]:
@@ -236,6 +265,9 @@ def _ask_github(
                 break
             typer.echo(f"{answer}: {refusal}")
         answers["code_owner"] = answer
+    if "copilot_review" in ask:  # review P9-D, change 4: what GitHub showed is the default
+        answers["copilot_review"] = typer.confirm("Copilot reviews pull requests here?",
+                                                  default=ask["copilot_review"] == "yes")  # fmt: skip
     return answers
 
 
@@ -318,12 +350,18 @@ COPILOT_NOTE = (
     "Until a ruleset requests Copilot's review on the default branch, CI's copilot-review passes without "
     "waiting. To have Copilot review a pull request anyway: gh pr edit <number> --add-reviewer @copilot"
 )
+COPILOT_NOTE_PROTECTED = COPILOT_NOTE.replace("on the default branch", "on a protected branch")  # review P9-F06
 
 
 COPILOT_NOTE_OLD_JOB = (
     "swerepo-ci.yml's copilot-review still waits for Copilot's review on every pull request: run swerepo update "
     "--only ci and merge it. Until then, ask Copilot on each pull request: gh pr edit <number> --add-reviewer @copilot"
 )
+
+
+def _security_body(name: str) -> str:
+    """The body `PATCH repos/{r}` sends to turn one security setting on, as shown before asking (review P9-F03)."""
+    return json.dumps({"security_and_analysis": {name: {"status": "enabled"}}})
 
 
 def _copilot_note(plan, path: Path, declined: bool) -> list[str]:
@@ -338,7 +376,8 @@ def _copilot_note(plan, path: Path, declined: bool) -> list[str]:
         return []
     waiting = any(a.verb == "waiting" and a.component == "github" for a in plan.actions)
     logged_out = waiting and plan.github_remote is not None and plan.github_slug is None
-    left = (plan.github_held or declined or bool(plan.github_wait)) and plan.copilot_unrequested
+    waits = bool(plan.github_wait or plan.github_wait_release)  # either ruleset (review P9-F06)
+    left = (plan.github_held or declined or waits) and plan.copilot_unrequested
     if not (left or logged_out):
         return []
     try:
@@ -346,36 +385,61 @@ def _copilot_note(plan, path: Path, declined: bool) -> list[str]:
     except (OSError, UnicodeDecodeError):
         return []
     # the pass is promised only where the job on disk reads the rules; an older one still waits (PR #24 review)
-    return [COPILOT_NOTE if "rules/branches/" in job_blocks(text).get("copilot-review", "") else COPILOT_NOTE_OLD_JOB]
+    if "rules/branches/" not in job_blocks(text).get("copilot-review", ""):
+        return [COPILOT_NOTE_OLD_JOB]
+    return [COPILOT_NOTE if len(plan.protected) < 2 else COPILOT_NOTE_PROTECTED]
 
 
 def _apply_github(plan, path: Path, yes: bool) -> tuple[list[str], bool]:
     """Show each GitHub change as JSON and apply what the person says yes to (all of them with --yes). Also returns
     whether the person said no to the ruleset (for the Copilot note). Anything not applied, said no to or skipped,
     is marked on the plan (`github_incomplete`), so the reminder keeps the GitHub step (review P8-S11)."""
+    only_default = len(plan.protected) <= 1
     labels = {
-        "ruleset": 'Apply ruleset "swerepo" on the default branch?',
+        "ruleset": 'Apply ruleset "swerepo"' + (" on the default branch?" if only_default else "?"),
+        "ruleset-release": f'Apply ruleset "{github.RELEASE_RULESET_NAME}" on the release branches?',
         "settings": "Apply merge settings?",
         "alerts": "Turn on Dependabot alerts?",
         "security_updates": "Turn on Dependabot security updates?",
+        "private_reporting": "Turn on private vulnerability reporting?",
+        "secret_scanning": "Turn on secret scanning?",
+        "secret_scanning_push_protection": "Turn on push protection?",
     }
-    shown = {"alerts": "Dependabot alerts, and the dependency graph with them",
-             "security_updates": "Dependabot opens pull requests that fix vulnerable dependencies"}  # fmt: skip
+    slug = plan.github_slug
+    requests = {  # no body of SWERepo's own to show: the request itself is what's shown (review P8-S, P9-D change 5)
+        "alerts": f"PUT repos/{slug}/{github.DEPENDABOT['alerts']}   (Dependabot alerts, and the dependency graph "
+        "with them)",
+        "security_updates": f"PUT repos/{slug}/{github.DEPENDABOT['security_updates']}   (Dependabot opens pull "
+        "requests that fix vulnerable dependencies)",
+        "private_reporting": f"PUT repos/{slug}/private-vulnerability-reporting   (people report vulnerabilities "
+        "privately on the Security tab)",
+        "secret_scanning": f"PATCH repos/{slug}  {_security_body('secret_scanning')}   (GitHub flags secrets "
+        "committed here)",
+        "secret_scanning_push_protection": f"PATCH repos/{slug}  {_security_body('secret_scanning_push_protection')}"
+        "   (pushes holding a secret are blocked)",
+    }
     chosen = []
     for name, data in plan.github_apply.items():
         if name == "security_updates" and "alerts" in plan.github_apply and "alerts" not in chosen:
             # GitHub refuses security updates while alerts are off (422; the owner's check, 2026-11-27): not asked
             typer.echo("Dependabot security updates need Dependabot alerts on first: not asked")
             continue
+        if (
+            name == "secret_scanning_push_protection"
+            and not plan.secret_scanning_on
+            and "secret_scanning" not in chosen
+        ):
+            typer.echo("Push protection needs secret scanning on first: not asked")  # P9-D04 point 1
+            continue
         if not yes:
-            if name in github.DEPENDABOT:  # change 4: no body, so the request itself is what's shown
-                typer.echo(f"PUT repos/{plan.github_slug}/{github.DEPENDABOT[name]}   ({shown[name]})")
+            if name in requests:
+                typer.echo(requests[name])
             else:
                 typer.echo(json.dumps(data, indent=2))
             if not typer.confirm(labels[name], default=False):
                 continue
         chosen.append(name)
-    declined = "ruleset" in plan.github_apply and "ruleset" not in chosen
+    declined = any(name in plan.github_apply and name not in chosen for name in ("ruleset", "ruleset-release"))
     if set(plan.github_apply) - set(chosen):
         plan.github_incomplete = True
     for name in set(plan.github_apply) - set(chosen):  # said no to or not asked: can be applied now (P8-R05)
@@ -406,6 +470,10 @@ def init(
         bool | None,
         typer.Option("--copilot-review/--no-copilot-review", help="github: request Copilot's review, and wait for it."),
     ] = None,
+    copilot_review_on_push: Annotated[
+        bool | None, typer.Option("--copilot-review-on-push/--no-copilot-review-on-push", help=ON_PUSH_HELP)
+    ] = None,
+    protected_branches: Annotated[str | None, typer.Option("--protected-branches", help=PROTECTED_HELP)] = None,
     adopt: Annotated[
         list[str] | None,
         typer.Option("--adopt", help="seamspec: NAME=ID, a locked rule of yours covering a hygiene rule."),
@@ -433,6 +501,8 @@ def init(
             "mode": mode,
             "code_owner": code_owner,
             "copilot_review": copilot_review,
+            "copilot_review_on_push": copilot_review_on_push,
+            "protected_branches": _parse_protected(protected_branches),
             "adopt": _parse_adopt(adopt),
             "terminal": interactive and not dry_run,
             "hosts": _parse_editors(editors, resolve_components(components, skipped)),
@@ -440,7 +510,11 @@ def init(
             "default_branch": _default_branch(path),  # one resolver for every workflow and the setup branch (P8-S08)
         }
         plan = make_plan(path, **options)
-        setup = _Setup(path, interactive=interactive, as_json=as_json, default=options["default_branch"])
+        given = options["protected_branches"]
+        protected = given if given is not None else _recorded_protected(path)
+        integration = branches.integration_branch(options["default_branch"], protected)
+        named = integration != options["default_branch"]
+        setup = _Setup(path, interactive=interactive, as_json=as_json, default=integration, named=named)
         if dry_run and _writes(plan):
             plan.actions.append(Action("repository", NOTE, None, setup.would(plan)))
         if acting and _writes(plan) and setup.step(plan):  # the setup branch before the questions (change 6)
@@ -564,8 +638,9 @@ class _Setup:
     """The setup branch for one `init` run (review P8-S, change 6): decided once, before anything is written; left,
     and removed while still empty, when the run ends before writing (review P8-S03 point 2)."""
 
-    def __init__(self, path: Path, *, interactive: bool, as_json: bool, default: str) -> None:
+    def __init__(self, path: Path, *, interactive: bool, as_json: bool, default: str, named: bool = False) -> None:
         self.root = path.resolve()
+        self.named = named  # `default` is a protected branch the person named, not the default branch (Phase 9)
         self.interactive = interactive
         self.as_json = as_json
         self.default = default
@@ -597,7 +672,7 @@ class _Setup:
         question = f"Create {branches.SETUP_BRANCH} from {where} and switch to it?"
         if self.interactive and not typer.confirm(question, default=True):
             return False
-        cut_from = branches.base(self.root, integration)
+        cut_from = branches.base(self.root, integration, named=self.named)
         self.switched = branches.switch(self.root, cut_from)
         fetched = " (fetched)" if cut_from.fetched else ""
         typer.echo(f"On {branches.SETUP_BRANCH}, from {cut_from.ref}{fetched}.", err=self.as_json)
@@ -663,8 +738,9 @@ def _update_command(plan, path: Path) -> str | None:
     if slug is None:
         return None
     branch = branches.current_branch(root)
-    on_branch = branch if branch and branch != plan.default_branch else None
-    return pullrequest.command(slug=slug, default_branch=plan.default_branch, branch=on_branch, body_file=None,
+    on_branch = branch if branch and branch not in (plan.protected or [plan.default_branch]) else None
+    base = plan.integration_branch or plan.default_branch  # pull requests merge into it (Phase 9)
+    return pullrequest.command(slug=slug, default_branch=base, branch=on_branch, body_file=None,
                                folder=_elsewhere(path), title=pullrequest.UPDATE_TITLE,
                                body=pullrequest.update_body(standard.STANDARD))  # fmt: skip
 
@@ -680,7 +756,7 @@ def _pull_request(plan, path: Path) -> dict[str, Any] | None:
     if slug is None or not plan.default_branch:
         return None
     branch = branches.current_branch(root)
-    on_branch = branch if branch and branch != plan.default_branch else None
+    on_branch = branch if branch and branch not in (plan.protected or [plan.default_branch]) else None
     labels = reminders.GITHUB_NAMES
     try:
         state = State.load(root)
@@ -707,7 +783,8 @@ def _pull_request(plan, path: Path) -> dict[str, Any] | None:
     template = pullrequest.template_path(root)
     written = pullrequest.write_body(root, pullrequest.body(root, summary, template, template in recorded))
     body_file = pullrequest.body_path(root) if written else None
-    ready = pullrequest.command(slug=slug, default_branch=plan.default_branch, branch=on_branch, body_file=body_file,
+    ready = pullrequest.command(slug=slug, default_branch=plan.integration_branch or plan.default_branch,
+                                branch=on_branch, body_file=body_file,
                                 folder=_elsewhere(path))  # fmt: skip
     return {"title": pullrequest.TITLE, "summary": summary.sentences(), "body_file": body_file, "command": ready,
             "template": template}  # fmt: skip
@@ -719,7 +796,7 @@ def _reminder(
     """What's left, before and after merging (review P8-S, change 3)."""
     root = path.resolve()
     github_waits = "github" in plan.components and (
-        plan.github_held or declined or plan.github_incomplete or bool(plan.github_wait)
+        plan.github_held or declined or plan.github_incomplete or bool(plan.github_wait or plan.github_wait_release)
         # security updates waiting on alerts an admin turns on are a step by hand already, not GitHub's step (P8-R15)
         or any(a.verb == WAITING and a.component == "github" and "waits for Dependabot alerts" not in a.note
                for a in plan.actions)
@@ -727,6 +804,8 @@ def _reminder(
     reminder = reminders.build(
         command=plan.command,
         default_branch=plan.default_branch,  # the one resolver's, checked (review P8-S13)
+        protected=plan.protected,
+        integration=plan.integration_branch,
         wrote_files=_writes(plan),
         branch=branches.current_branch(root),
         has_commits=branches.has_commits(root),
@@ -784,6 +863,10 @@ def update(
     ] = False,
     editors: Annotated[str | None, typer.Option("--editors", help=EDITORS_HELP)] = None,
     apply_github: Annotated[bool, typer.Option("--apply-github", help=APPLY_GITHUB_HELP)] = False,
+    protected_branches: Annotated[str | None, typer.Option("--protected-branches", help=PROTECTED_HELP)] = None,
+    copilot_review_on_push: Annotated[
+        bool | None, typer.Option("--copilot-review-on-push/--no-copilot-review-on-push", help=ON_PUSH_HELP)
+    ] = None,
     as_json: Annotated[bool, typer.Option("--json", help="Print one JSON result instead of text.")] = False,
     path: Annotated[Path, typer.Option("--path", help="The repository to update.")] = Path("."),
 ) -> None:
@@ -795,7 +878,9 @@ def update(
         plan = _update_plan(path, components, skipped, "update", merge=merge or interactive,
                             enforce_pr_rules=enforce_pr_rules, terminal=interactive and not dry_run,
                             editors=editors, apply_github=apply_github or interactive,
-                            default_branch=_default_branch(path))  # one resolver, as init (review P8-T04)  # fmt: skip
+                            default_branch=_default_branch(path),  # one resolver, as init (review P8-T04)
+                            protected_branches=_parse_protected(protected_branches),
+                            copilot_review_on_push=copilot_review_on_push)  # P9-D06 point 6  # fmt: skip
     except UsageError as error:
         raise _fail(error, 2, "update") from error
     except InitError as error:

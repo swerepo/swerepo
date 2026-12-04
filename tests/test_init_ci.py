@@ -81,7 +81,7 @@ class TestWorkflow:
         inputs = ci.Inputs(values["default_branch"], values["ci_install"], values["python"], values["lint"],
                            swerepo=values["governance_command"], seamspec=state.tools["seamspec"])  # fmt: skip
         template_id, text = ci.render_workflow(TemplateStore(), inputs)
-        assert state.files()[WORKFLOW].template == template_id == "ci/workflow@2"
+        assert state.files()[WORKFLOW].template == template_id == "ci/workflow@3"
         assert (project / WORKFLOW).read_text() == text  # `update` can rebuild it from what's recorded
 
     def test_no_lock_file_no_python_declared_and_missing_tools(self, tmp_path: Path):

@@ -16,7 +16,7 @@
     ],
     "tags": []
   },
-  "status": "LOCKED",
+  "status": "SUPERSEDED",
   "origin": {
     "type": "manual",
     "text": "Review P8-R, change 1 (the owner's decision, 2026-12-01): only the ruleset waits for swerepo-ci.yml with ci-ok on the default branch; merge settings and Dependabot are offered in the same run, so the setup pull request's dependency-review finds the dependency graph on. Change 7 option C: init never opens a pull request. Keeps every check of inv_3f61f61a; its wait test now asserts the ruleset alone waits, with a terminal yes and no for the rest (P8-R02), and a new test that no gh pr call is made. Against origin/main, the wait test fails; on this branch all 16 pass. Re-proposed in place after Gemini's code review (P8-R17): the decision it cites is ADR-20261201-8142. Tightened after SeamSpec's reviewer: no commit on any branch (git rev-list --all), no push (pushes to the GitHub remote land in a local bare repository that must stay empty), the exact ready command, and mixed terminal answers while the ruleset waits.",
@@ -24,7 +24,7 @@
   },
   "verification": {
     "runner": "pytest",
-    "harness_path": ".seamspec/tests/test_inv_58e3f45e.py",
+    "harness_path": ".seamspec/retired/inv_58e3f45e/test_inv_58e3f45e.py",
     "harness_sha256": "0cdd06e996d00348ff2566ecf2cfe857f10d6fe921d45f47ef85c976e16c5d0a",
     "assertion_sha256": "3b04063a467e741ee74823f707d7028126ed6d0bb456c0ef4b58301b3e1a6f36"
   },
@@ -32,8 +32,8 @@
   "created_at": "2026-12-02T03:02:01.087552Z",
   "approved_at": "2026-12-02T09:33:31.072970Z",
   "approved_by": "Vamshidhar Pandrapagada <25401978+vamshidhar-pandrapagada@users.noreply.github.com>",
-  "superseded_by": null,
-  "status_reason": null,
+  "superseded_by": "inv_ebe83d45",
+  "status_reason": "Phase 9 (review P9-D, changes 1, 4 and 5; ADR-20261203-f409): SWERepo may now also create the swerepo-release ruleset and turn on private vulnerability reporting, secret scanning and push protection, each only when asked; each ruleset is sent with only its ready branches; and init asks whether Copilot reviews pull requests, which shifts the locked terminal test's typed answers. inv_ebe83d45 keeps every check and adds tests for the new writes.",
   "decided_via": "terminal",
   "critical": true
 }

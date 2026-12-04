@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import configparser
 import fnmatch
+import json
 import re
 import subprocess
 import tomllib
@@ -676,6 +677,9 @@ class Inputs:
     seamspec: str = SEAMSPEC_PIN
     projects: list[Project] = field(default_factory=list)
     copilot_review: bool = False  # merges wait for Copilot's review (ADR-20261123-a359; from the github component)
+    # the protected branches besides the default one (Phase 9): pushes to them run CI, and the Copilot wait reads
+    # their rules too (review P9-D, changes 1 and 2)
+    protected: list[str] = field(default_factory=list)
 
 
 def lint_runs(lint: str, linters: list[str]) -> list[str]:
@@ -700,6 +704,8 @@ def workflow_template(store: TemplateStore) -> Template:
 def render_workflow(store: TemplateStore, inputs: Inputs, version: int | None = None) -> tuple[str, str]:
     """(template id, text) of swerepo-ci.yml."""
     template = store.get(f"{WORKFLOW}@{version}") if version else workflow_template(store)
+    if inputs.protected and template.version < 3:
+        raise TemplateError(f"{template.id} protects the default branch alone: protected branches come with @3")
     main = inputs.python[-1]
     values = {"python_main": main, "install": inputs.install}
     if inputs.lint == "gradual":
@@ -714,7 +720,8 @@ def render_workflow(store: TemplateStore, inputs: Inputs, version: int | None = 
     if inputs.copilot_review:
         if template.version < 2:
             raise TemplateError(f"{template.id} has no copilot-review job: it comes with ci/workflow@2")
-        jobs.append(_fragment(store, "job-copilot-review", template.version, {}))
+        protected = {"protected": " ".join(inputs.protected)} if template.version >= 3 else {}
+        jobs.append(_fragment(store, "job-copilot-review", template.version, protected))
         needs.append("copilot-review")
     for project in inputs.projects:
         project_values = {
@@ -731,6 +738,7 @@ def render_workflow(store: TemplateStore, inputs: Inputs, version: int | None = 
         {
             **values,
             "default_branch": inputs.default_branch,
+            "push_branches": push_branches(inputs.default_branch, inputs.protected),
             "python_matrix": matrix(inputs.python),
             "lint_steps": lint_steps,
             "seamspec": inputs.seamspec,
@@ -755,6 +763,23 @@ def settings_block(
     if not tables:
         return None
     return template.id, template.render({"tables": "\n\n".join(tables)})
+
+
+# plain names YAML reads as something other than text: null, booleans (YAML 1.1's yes/no/on/off/y/n included)
+_YAML_WORDS = frozenset({"null", "true", "false", "yes", "no", "on", "off", "y", "n"})
+
+
+def push_branches(default: str, others: list[str] | tuple[str, ...] = ()) -> str:
+    """The branches a workflow runs on when pushed to, for `branches: [...]`: the default one, then the other protected
+    ones, each once. A name YAML would read as null, a boolean, a number or a date (`null`, `on`, `1.0`, `2026-12-04`)
+    is written in double quotes (PR #33 review); every other one as it is, so the usual `[main, develop]` stays."""
+    return ", ".join(_yaml_name(name) for name in dict.fromkeys([default, *others]))
+
+
+def _yaml_name(name: str) -> str:
+    if name.lower() in _YAML_WORDS or name[:1].isdigit() or name[:1] in ".+-":
+        return json.dumps(name)
+    return name
 
 
 def valid_folder(folder: str) -> bool:

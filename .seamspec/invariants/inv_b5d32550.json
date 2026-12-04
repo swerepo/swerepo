@@ -13,7 +13,7 @@
     ],
     "tags": []
   },
-  "status": "LOCKED",
+  "status": "SUPERSEDED",
   "origin": {
     "type": "manual",
     "text": "Replaces inv_78f19f51 (ADR-20261126-c228, review P8-C, the owner's go-ahead 2026-11-26). Dogfooding on an established repository: the pull request that adds SWERepo waited 20 minutes for a Copilot review nothing requested, because GitHub requests it only through an active ruleset rule and the ruleset is applied after that pull request merges. The job now reads the default branch's rules once (never the base, review P8-C03), encoded (P8-C01), and passes without a copilot_code_review rule; GitHub Free's 403 on a private repository passes, as the owner checked it (P8-C02); any other failed read fails. Every check of inv_78f19f51 is kept; the test adds the rules read's count, place and pages (P8-C04). Tightened after SeamSpec's reviewer: only gh's exact stderr for GitHub Free's answer passes, never a near variant, so a change in GitHub's text fails the job.",
@@ -21,7 +21,7 @@
   },
   "verification": {
     "runner": "pytest",
-    "harness_path": ".seamspec/tests/test_inv_b5d32550.py",
+    "harness_path": ".seamspec/retired/inv_b5d32550/test_inv_b5d32550.py",
     "harness_sha256": "b2f21c7bede1c97002edbd78f084f99d9da062850cfad3179846fca04839fefa",
     "assertion_sha256": "b868df4da81ab748ffb5fb4f87545f52f7372ec66be029beff9163f905529dae"
   },
@@ -29,8 +29,8 @@
   "created_at": "2026-11-26T08:31:54.517554Z",
   "approved_at": "2026-11-26T10:14:27.136410Z",
   "approved_by": "Vamshidhar Pandrapagada <25401978+vamshidhar-pandrapagada@users.noreply.github.com>",
-  "superseded_by": null,
-  "status_reason": null,
+  "superseded_by": "inv_e2e894f0",
+  "status_reason": "Phase 9 (review P9-D, change 2; ADR-20261203-f409): the Copilot wait reads the rules of every protected branch, waits for a review of the head commit when a rule asks Copilot to review every push, and makes one GraphQL read after the wait. The job's env gains HEAD_SHA and PROTECTED, which the locked test refuses as unknown. inv_e2e894f0 keeps every check and adds tests for the new behaviour.",
   "decided_via": "terminal",
   "critical": true
 }

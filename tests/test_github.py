@@ -135,7 +135,7 @@ class TestInitWithoutGitHub:
         assert codeowners.rstrip().endswith("# swerepo:end") and "/docs/adr/" in codeowners and "@dev" in codeowners
         state = State.load(project)
         assert state.mode == "solo" and state.values["code_owner"] == "@dev"
-        assert state.github == {"copilot_review": True}  # `applied` no longer recorded (review P8-S06)
+        assert state.github == {"copilot_review": True, "copilot_review_on_push": False}  # no `applied` (review P8-S06)
         assert not plan_for(project).changes  # a second run: nothing to do
 
     def test_no_code_owner_no_codeowners(self, project: Path):
@@ -422,8 +422,9 @@ class TestGeminiReviewRound1:
 
         monkeypatch.setattr(cli, "_interactive", lambda: True)
         plan = plan_for(project)
-        assert plan.github_ask == {"mode": "solo", "code_owner": "@dev"}  # the user who owns it
-        result = CliRunner().invoke(app, ["init", "--path", str(project), "--only", "github"], input="\nnone\nn\n")
+        # the user who owns it; Copilot couldn't be told, so on as before (review P9-D, change 4)
+        assert plan.github_ask == {"mode": "solo", "code_owner": "@dev", "copilot_review": "yes"}
+        result = CliRunner().invoke(app, ["init", "--path", str(project), "--only", "github"], input="\nnone\n\nn\n")
         assert result.exit_code == 0, result.output
         assert "Code owner" in result.output and "[@dev]" in result.output
         plan = plan_for(project, code_owner="none")
@@ -439,7 +440,8 @@ class TestGeminiReviewRound1:
         make(other, {"pyproject.toml": PYPROJECT})
         git(other, "remote", "add", "origin", f"https://github.com/{SLUG}.git")
         assert plan_for(other).github_ask["mode"] == "team"  # an organisation's default, not a fixed "solo"
-        assert plan_for(other, mode="solo").github_ask == {"code_owner": "none"}  # --mode still asks the owner
+        # --mode still asks the owner
+        assert plan_for(other, mode="solo").github_ask == {"code_owner": "none", "copilot_review": "yes"}
 
     def test_p5_f05_drafts_dont_wait_and_ready_for_review_runs_again(self, project: Path):
         apply(make_plan(project, only=["ci", "github"], today=TODAY, hosts=[]), project)
@@ -581,9 +583,9 @@ class TestGeminiReviewRound2:
         from swerepo.render import TemplateStore
 
         bundled = Path(str(TemplateStore().root))
-        old = tmp_path / "templates-v1"  # the templates as Phase 4 shipped them: no version 2
+        old = tmp_path / "templates-v1"  # the templates as Phase 4 shipped them: version 1 only
         for template in bundled.rglob("*"):
-            if template.is_file() and template.name[0].isdigit() and not template.name.startswith("2"):
+            if template.is_file() and template.name.split(".")[0] == "1":
                 make(old, {template.relative_to(bundled).as_posix(): template.read_text()})
         apply(make_plan(project, only=["ci"], today=TODAY, hosts=[], store=TemplateStore(old)), project)
         assert State.load(project).files()[WORKFLOW].template == "ci/workflow@1"

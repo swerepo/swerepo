@@ -16,7 +16,7 @@ from fake_gh import FakeGh
 from repo_helpers import git, git_init, make
 
 from swerepo import github
-from swerepo.cli import COPILOT_NOTE, COPILOT_NOTE_OLD_JOB
+from swerepo.cli import COPILOT_NOTE, COPILOT_NOTE_OLD_JOB, COPILOT_NOTE_PROTECTED
 from swerepo.init import apply, make_plan
 
 TODAY = datetime.date(2026, 11, 26)
@@ -33,6 +33,8 @@ GITHUB = {  # what GitHub gives the job's env: block, for pull request #1 in acm
     "${{ github.event.pull_request.head.repo.full_name }}": SLUG,
     "${{ github.event.repository.default_branch }}": "main",
     "${{ github.event.repository.private }}": "false",
+    "${{ github.event.pull_request.head.sha }}": "0123abc",
+    '""': "",  # PROTECTED, without protected branches (review P9-D, change 2)
 }
 DEFAULT_BRANCH = "${{ github.event.repository.default_branch }}"
 PRIVATE = "${{ github.event.repository.private }}"
@@ -93,6 +95,13 @@ class TestTheNote:
         assert "--yes --apply-github" in done.output and COPILOT_NOTE in done.output
         assert "gh pr edit <number> --add-reviewer @copilot" in COPILOT_NOTE
 
+    def test_held_with_protected_branches_names_them(self, project: Path, tmp_path: Path, monkeypatch):
+        # review P9-F06: the job waits once a ruleset requests Copilot's review on any protected branch
+        _github(project, tmp_path, monkeypatch)
+        done = cli(*INIT, "--protected-branches", "develop", "--path", str(project), "--yes")
+        assert COPILOT_NOTE_PROTECTED in done.output and COPILOT_NOTE not in done.output, done.output
+        assert "on a protected branch" in COPILOT_NOTE_PROTECTED
+
     def test_update_held_for_apply_github(self, project: Path, tmp_path: Path, monkeypatch):
         _github(project, tmp_path, monkeypatch)
         assert cli(*INIT, "--path", str(project), "--yes").exit_code == 0
@@ -104,14 +113,14 @@ class TestTheNote:
     def test_a_terminal_no_to_the_ruleset(self, project: Path, tmp_path: Path, monkeypatch):
         _github(project, tmp_path, monkeypatch)
         done = cli(*INIT, "--path", str(project), terminal=True, monkeypatch=monkeypatch,
-                   given="y\nn\nn\n")  # fmt: skip
+                   given="\ny\nn\nn\n")  # fmt: skip
         assert done.exit_code == 0, done.output
         assert 'Apply ruleset "swerepo"' in done.output and COPILOT_NOTE in done.output
 
     def test_a_terminal_yes_to_the_ruleset_gets_no_note(self, project: Path, tmp_path: Path, monkeypatch):
         fake = _github(project, tmp_path, monkeypatch)
         done = cli(*INIT, "--path", str(project), terminal=True, monkeypatch=monkeypatch,
-                   given="y\ny\nn\n")  # fmt: skip
+                   given="\ny\ny\nn\n")  # fmt: skip
         assert done.exit_code == 0, done.output
         assert "POST" in fake.methods() and COPILOT_NOTE not in done.output
 

@@ -29,6 +29,7 @@ FILE_NAME = ".swerepo.toml"
 SUPPORTED_STANDARD = 1
 # Standard 1's six components (ADR-20261124-152d): no `openspec`, no `release`.
 COMPONENTS = ("docs", "agents", "ci", "security", "github", "seamspec")
+GITHUB_FLAGS = ("applied", "copilot_review", "copilot_review_on_push")  # `[github]`'s true-or-false settings
 # The hygiene rules SWERepo proposes as SeamSpec rules (spec §6.8, ADR-20261124-cd64).
 HYGIENE_RULES = ("privacy", "adr-index", "changelog", "ci-tests")
 # `[adopted]` keys that name a repository-relative path: two folders and the spec file (ADR-20261124-4d76).
@@ -204,7 +205,8 @@ class State:
 
     @property
     def github(self) -> dict[str, Any]:
-        """`[github]`: applied, copilot_review, extra_required_checks (spec §9, §12)."""
+        """`[github]`: applied, copilot_review, copilot_review_on_push, extra_required_checks, protected_branches
+        (spec §9, §12)."""
         table = self.doc.get("github")
         return {} if table is None else table.unwrap()
 
@@ -378,11 +380,12 @@ class State:
         self._table("projects")["inputs"] = table
 
     def set_github(self, name: str, value: bool | list[str]) -> None:
-        """Set one `[github]` setting: `applied` or `copilot_review` (true or false), `extra_required_checks`."""
-        if name in ("applied", "copilot_review") and isinstance(value, bool):
+        """Set one `[github]` setting: `applied`, `copilot_review` or `copilot_review_on_push` (true or false),
+        `extra_required_checks` or `protected_branches` (lists of names; Phase 9)."""
+        if name in GITHUB_FLAGS and isinstance(value, bool):
             self._table("github")[name] = value
-        elif name == "extra_required_checks":
-            _text_list(value, key="github.extra_required_checks")
+        elif name in ("extra_required_checks", "protected_branches"):
+            _text_list(value, key=f"github.{name}")
             array = tomlkit.array()
             array.extend(value)  # type: ignore[arg-type]
             self._table("github")[name] = array
@@ -596,11 +599,12 @@ def _validate(doc: TOMLDocument, running: str = __version__) -> None:
     github = data.get("github", {})
     if not isinstance(github, dict):
         raise StateError("github: must be a table")
-    for key in ("applied", "copilot_review"):
+    for key in GITHUB_FLAGS:
         if key in github and not isinstance(github[key], bool):
             raise StateError(f"github.{key}: must be true or false")
-    if "extra_required_checks" in github:
-        _text_list(github["extra_required_checks"], key="github.extra_required_checks")
+    for key in ("extra_required_checks", "protected_branches"):
+        if key in github:
+            _text_list(github[key], key=f"github.{key}")
     privacy = data.get("privacy", {})
     if not isinstance(privacy, dict):
         raise StateError("privacy: must be a table")

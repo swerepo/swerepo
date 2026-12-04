@@ -8,7 +8,7 @@ import pytest
 from fake_gh import FakeGh
 from repo_helpers import commit, git, git_init, make
 
-from swerepo import ci, privacy
+from swerepo import branches, ci, privacy
 from swerepo.check import MISSING, run_check
 from swerepo.init import DEPENDENCY_GRAPH_NOTE, NOTE, apply, make_plan
 from swerepo.render import TemplateStore
@@ -94,8 +94,9 @@ class TestNoTests:
 
     def test_the_runbook_tells_agents_to_write_one_never_to_mask_the_job(self):
         runbook = TemplateStore().latest("agents", "prepare-pr")
-        assert runbook.id == "agents/prepare-pr@3"
-        text = runbook.render({"test_inline": "`uv run pytest`", "progress_dir": "docs/progress", "spec": "SPEC.md"})
+        assert runbook.id == "agents/prepare-pr@4"
+        values = {"test_inline": "`uv run pytest`", "progress_dir": "docs/progress", "spec": "SPEC.md"}
+        text = runbook.render({**values, **branches.wording("main")})
         assert "no tests collected" in text and "write a real test" in text
         assert "Never make the test job pass by masking it, skipping it or removing it" in text
 
@@ -450,7 +451,7 @@ class TestApplyGitHub:
     def test_a_terminal_shows_each_change_and_asks(self, project: Path, tmp_path: Path, monkeypatch):
         fake = _github(project, tmp_path, monkeypatch)
         done = cli("init", "--path", str(project), "--only", "github", "--code-owner", "@dev",
-                   terminal=True, monkeypatch=monkeypatch, given="\ny\nn\nn\n")  # fmt: skip
+                   terminal=True, monkeypatch=monkeypatch, given="\n\ny\nn\nn\n")  # fmt: skip
         assert done.exit_code == 0, done.output
         assert 'Apply ruleset "swerepo" on the default branch?' in done.output and '"enforcement"' in done.output
         assert _changed(fake) == []

@@ -351,7 +351,7 @@ def gets(fake: FakeGh) -> list[str]:
     """The path of every `gh api` call."""
     found = []
     for call in fake.calls():
-        if call["args"][:1] == ["api"]:
+        if call["args"][:1] == ["api"] and call["args"][1:2] != ["graphql"]:  # GraphQL has no path (review P9-D)
             found.append(next(a for a in call["args"][1:] if a.startswith(("repos/", "orgs/", "users/"))))
     return found
 
@@ -589,7 +589,7 @@ class TestInitCodeOwner:
     def test_a_terminal_asks_again_after_a_refused_answer(self, repo: Path, gh: FakeGh, monkeypatch):
         terminal(monkeypatch)
         gh.fail(PERMISSION.format("ghost"), 404, "ghost is not a user")
-        result = run_init(repo, input="\n@ghost\n@login\n@dev\nn\n")
+        result = run_init(repo, input="\n@ghost\n@login\n@dev\n\nn\n")
         assert result.exit_code == 0, result.output
         assert "@ghost: no such GitHub user" in result.output
         assert "@login: that's the question's example" in result.output
@@ -600,7 +600,7 @@ class TestInitCodeOwner:
         terminal(monkeypatch)
         gh.fail(PERMISSION.format("alice"), status, "refused")
         gh.set("GET users/alice", {"login": "alice", "type": "User"})
-        result = run_init(repo, input="\n@alice\nn\n")
+        result = run_init(repo, input="\n@alice\n\nn\n")
         assert result.exit_code == 0, result.output
         assert "code owner @alice not checked on GitHub" in result.output
 
