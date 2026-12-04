@@ -12,11 +12,17 @@ What is being built now and next. The log of what each change did is in [progres
 
 30 SeamSpec rules are in force.
 
-**v0.2 (0.2.0) is being built:** Phase 9 and the changes first planned as 0.1.1 (ADR-20261203-5e26). The design was reviewed as P9-D over two rounds and accepted (ADR-20261203-f409). The build is on `phase-9/design`: protected `develop` and `release` branches with two rulesets, Copilot on every push, Copilot detection, and the security settings through the API. Gemini's code review (P9-F, two rounds) is closed ([review](reviews/phase-9.md)). Two locked rules are proposed for replacement (`inv_58e3f45e` by `inv_ebe83d45`, `inv_b5d32550` by `inv_e2e894f0`), waiting for the owner's review. The version is now `0.2.0.dev0`.
+**v0.2 (0.2.0) is built, not yet released:** Phase 9 and the changes first planned as 0.1.1 (ADR-20261203-5e26) are merged ([PR #33](https://github.com/swerepo/swerepo/pull/33), 2026-12-04): protected `develop` and `release` branches with two rulesets, Copilot on every push, Copilot detection, and the security settings through the API. The design was reviewed as P9-D and accepted (ADR-20261203-f409); Gemini's code review (P9-F, two rounds) and Copilot's review of the pull request are closed ([review](reviews/phase-9.md)). The owner approved `inv_ebe83d45` and `inv_e2e894f0` in place of `inv_58e3f45e` and `inv_b5d32550`, and the locked rules now run in parallel with pytest-xdist (ADR-20261204-6772). The version is `0.2.0.dev0`.
 
 ## Next
 
-- **Phase 9, to close 0.2.0:** the owner reviews the two replacement rules (`seamspec review`); before the release, the GraphQL read of requested reviewers is checked on a real pull request, the security writes on a trial repository, and one work repository's `rules/branches/develop` is read.
+- **Before the 0.2.0 release:**
+  - the GraphQL read of requested reviewers, checked on a real pull request where Copilot's review doesn't come;
+  - the security writes (private vulnerability reporting, secret scanning, push protection) on a trial repository;
+  - one work repository's `rules/branches/develop` read;
+  - `swerepo update` on this repository, for the four templates with new versions;
+  - the owner decides the SeamSpec decision ADR-20261204-6669 (`seamspec review`);
+  - then the release pull request (version, changelog, `tests/released/0.2.0.json`) and the tag.
 - **v0.3, Phases 10 to 12** (ADR-20261124-2452, moved from v0.2 by ADR-20261203-5e26).
 - **Owner:**
   - yank `0.0.1` on PyPI (ADR-20261119-d68b), now that 0.1.0 is out;
@@ -38,7 +44,7 @@ What is being built now and next. The log of what each change did is in [progres
 | 7 | `seamspec` and the hygiene rule pack | done ([PR #20](https://github.com/swerepo/swerepo/pull/20), [review](reviews/phase-7.md)) |
 | 8 | native `SPEC.md`; six components (no `openspec`, no `release`); this repository's release workflow and rules; dogfooding; `0.1.0` | released as 0.1.0 ([review](reviews/phase-8.md); design: [PR #21](https://github.com/swerepo/swerepo/pull/21); release: [PR #30](https://github.com/swerepo/swerepo/pull/30)) |
 | | **v0.2** (ADR-20261203-5e26) | |
-| 9 | Enterprise multi-branch governance: `develop` and `release` protected, `--protected-branches`, squash and merge commits; with the changes first planned as 0.1.1 | built and reviewed ([review](reviews/phase-9.md); ADR-20261203-f409); pull request to come |
+| 9 | Enterprise multi-branch governance: `develop` and `release` protected, `--protected-branches`, squash and merge commits; with the changes first planned as 0.1.1 | done ([PR #33](https://github.com/swerepo/swerepo/pull/33), [review](reviews/phase-9.md)); release 0.2.0 to come |
 | | **v0.3** (ADR-20261203-5e26) | |
 | 10 | Multi-service monorepos and federated ADRs: `adr new --scope`, two-tier ADRs | |
 | 11 | Broader Python and ergonomics for agents: Poetry, `requirements.txt`, `--typecheck`, `progress new`, changelog fragments, `--pr`, editor wrappers | |

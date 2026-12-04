@@ -1,7 +1,7 @@
 ---
 id: ADR-20261204-6669
 title: "Locked rules run in parallel, so each locked test writes only in its own temporary folder"
-status: PROPOSED
+status: ACCEPTED
 date: 2026-12-04
 scopes: [".seamspec/tests/", "pyproject.toml"]
 invariants: []
