@@ -4207,3 +4207,123 @@ Ready for a pull request (`P8-T07` and `P8-T08` are trivial two-line clean-ups t
 P8-T07 and P8-T08 are fixed. With the reviewer's verdict ("ready for a pull request"), the review is closed.
 
 **Review status:** closed.
+
+---
+
+## Follow-up: the 0.1.0 release PR (review P8-V)
+
+The release PR: the version, the changelog entry, the release snapshot, the README as the full guide for GitHub and PyPI, and status lines. One round; the README and changelog gained `--no-copilot-review`, the privacy workflow, `ci`'s `pyproject.toml` settings and the workflow-change ADR; the release's GitHub settings were confirmed.
+
+**Status:** closed · **Rounds:** 1 · **Developer:** Claude · **Reviewer:** Gemini · **Owner decides:** merges, the tag, the publish approval
+**Process:** ADR-20261119-9f87. Finding IDs `P8-V<nn>` (V for version). Branch `release/0.1.0`.
+
+---
+
+### Developer summary
+
+| File | Change |
+|---|---|
+| `pyproject.toml`, `uv.lock` | `0.1.0.dev0` → `0.1.0`; `Development Status :: 3 - Alpha` |
+| `CHANGELOG.md` | The build log under `[Unreleased]`, which described changes between unreleased versions, is replaced by a dated `## [0.1.0] - 2026-12-03` entry: what the release does, by command and component. An empty `[Unreleased]` stays (the changelog hygiene rule). The history is in `docs/progress/` and git. |
+| `tests/released/0.1.0.json` | 66 renders of what is put together in code (every `github` builder version, `ci/workflow@1` and `@2`, `ci/pyproject@1`), from `tools/released_snapshot.py`, as `inv_7bc9c95a` requires for a released version |
+| `README.md` | Rewritten as the full guide. It is the same file on GitHub and PyPI: `inv_3f05e701` allows no other file in the sdist. Flows are drawn in text in code blocks (Mermaid would show as code on PyPI); every link is absolute (relative links break on PyPI). |
+| `SWEREPO-SPEC.md`, `docs/PROGRESS.md`, `docs/progress/20261203-release-0-1-0.md` | Status lines; the progress entry |
+
+**Checked:**
+- `uv run pytest`: 1173 passed, with the version at 0.1.0, so no test depends on the package's own version;
+- the locked rules: all 146 tests pass, `inv_7bc9c95a` included;
+- `ruff`: clean;
+- `swerepo check`: 0 changed, 0 outdated;
+- the privacy scan: nothing found;
+- `uv build`: the wheel holds only `swerepo/` and its `.dist-info`;
+- the release workflow's own check step, run locally: the tag `v0.1.0` matches, the dated entry is found, and the notes are extracted (a wrong tag is refused).
+
+**Questions for the reviewer:**
+1. Does every claim in `README.md` match what 0.1.0 does (the code and `SWEREPO-SPEC.md`)? A user will act on it.
+2. Is the `CHANGELOG.md` entry accurate and complete for a first release, and does it read well as GitHub release notes?
+3. Anything that would make the release workflow (`.github/workflows/release.yml`) fail on the tag, that a local run wouldn't show?
+
+---
+
+### Review (round 1)
+
+#### Strengths
+
+- All 1,173 unit tests, all 146 locked SeamSpec tests (`inv_3f05e701` and `inv_7bc9c95a` included at `0.1.0`), `ruff check`, `ruff format --check`, `swerepo check --ci --base origin/main` and `swerepo privacy` pass; the built wheel (`swerepo-0.1.0-py3-none-any.whl`) holds only `swerepo/` and `swerepo-0.1.0.dist-info/`, and the sdist (`swerepo-0.1.0.tar.gz`) holds only `swerepo/`, `PKG-INFO`, `pyproject.toml`, `README.md` and `LICENSE`.
+- `README.md` reads cleanly as both a GitHub front page and a PyPI project page: ASCII flow diagrams render identically on both, external/repo links use absolute `https://github.com/swerepo/swerepo/blob/main/...` URLs, and the two setup flows accurately reflect why only the ruleset waits on an existing repository while step 3 on a new repository applies all three once `swerepo-ci.yml` is pushed to `main`.
+- Replacing the pre-release `[Unreleased]` build log with a structured `## [0.1.0] - 2026-12-03` summary produces crisp GitHub Release notes while keeping `## [Unreleased]` in place for `hygiene/changelog`.
+
+#### Findings
+
+##### P8-V01 · should-fix · `README.md:119`
+**`README.md` never mentions `--no-copilot-review`, so a user without GitHub Copilot hits a 20-minute `copilot-review` timeout on every pull request after applying the ruleset**
+
+- **Failing scenario:** `## Install` (`README.md:34-40`) lists Python, `uv`, `gh` and `SeamSpec (optional)`, and `## Branch rules: solo and team` (`README.md:119`) shows `Copilot reviews each pull request, and every review thread is resolved` as `✓` in both `solo` and `team`, while `--no-copilot-review` appears nowhere in `README.md` (`## Commands` at `README.md:185` omits it too). A user without GitHub Copilot runs `swerepo init`, merges the setup pull request (where `copilot-review` passed only because no `copilot_code_review` rule was active yet), runs `swerepo init --only github` to apply `ruleset.json`, and on their next pull request CI's `copilot-review` job polls 40 × 30 seconds for a review from `copilot-pull-request-reviewer[bot]` that GitHub never requests without Copilot access (`SWEREPO-SPEC.md:525, 671`), failing `ci-ok` and blocking merges.
+- **Suggested fix:** Add a sentence in `## Branch rules: solo and team` (`README.md:124`) noting that automatic Copilot review requires GitHub Copilot access and `--no-copilot-review` turns it off (in `solo` mode also dropping required thread resolution, per `SWEREPO-SPEC.md:517`), and include `--no-copilot-review` among `swerepo init`'s flags in `## Commands` (`README.md:185`).
+- **Developer response:** **Fix.** Confirmed: 0.1.0 doesn't detect Copilot access (nothing in `swerepo/github.py` reads it), although spec §12 said "detected through the API where possible".
+  - **README:** "Branch rules" now says Copilot code review must be available, and when to pass `--no-copilot-review` (the 20-minute wait otherwise); the flag is in the commands table.
+  - **Spec §12:** the line is corrected to what 0.1.0 does.
+  - **Detection:** planned for 0.1.1.
+
+##### P8-V02 · should-fix · `README.md:106`
+**Both `README.md` and `CHANGELOG.md` omit `.github/workflows/swerepo-privacy.yml` from `security`, `pyproject.toml` settings from `ci`, and workflow-change ADRs from `--base`**
+
+- **Failing scenario:**
+  1. Now that SWERepo's version is `0.1.0` (`ci.released("0.1.0")` is `True`), `swerepo init` creates `.github/workflows/swerepo-privacy.yml` (`uvx swerepo==0.1.0`) in every uv Python repository (`swerepo/init.py:1086-1109`, `SWEREPO-SPEC.md:339`), yet neither `README.md:106` nor `CHANGELOG.md:17` mentions that `security` writes a workflow in `.github/workflows/`.
+  2. `README.md:105` and `CHANGELOG.md:16` describe `ci` as `.github/workflows/swerepo-ci.yml` without mentioning `ci`'s `[tool.ruff]` and `[tool.pytest.ini_options]` marked block in `pyproject.toml` (`SWEREPO-SPEC.md:338`), and `CHANGELOG.md:16` also omits the `seamspec`, `governance` and `copilot-review` jobs in `swerepo-ci.yml`.
+  3. Both `README.md:167` and `CHANGELOG.md:21` summarise `--base` as `(a progress entry, an ADR for a new dependency)`, omitting that changing `.github/workflows/` also requires an ADR (`SWEREPO-SPEC.md:222`).
+- **Suggested fix:** Name `.github/workflows/swerepo-privacy.yml` in `security` (`README.md:106`, `CHANGELOG.md:17`), mention ruff and pytest settings in `pyproject.toml` in `ci` (`README.md:105`, `CHANGELOG.md:16`, plus `seamspec`, `governance` and `copilot-review` in `CHANGELOG.md:16`), and say `an ADR for a new dependency or workflow change` in `README.md:167` and `CHANGELOG.md:21`.
+- **Developer response:** **Fix.** All three:
+  - `security` names `swerepo-privacy.yml` (README and changelog);
+  - `ci` names its `pyproject.toml` settings (both), and the changelog lists every job;
+  - `--base` says "an ADR for a new dependency or a workflow change" (both).
+
+##### P8-V03 · suggestion · `README.md:20`
+**`## Contents` `#anchor` links don't jump on PyPI, `README.md:56` overstates `--dry-run`, and `## Develop` omits `ruff format --check`**
+
+- **Failing scenario:**
+  1. PyPI's `readme_renderer` + `nh3` HTML sanitizer strips `id` attributes from `<h1>`–`<h6>` headings, so clicking any of the 11 `[...](#...)` links in `## Contents` (`README.md:20-30`) on `https://pypi.org/project/swerepo/` does not scroll to the target section (they navigate on GitHub only).
+  2. `README.md:56` says `"Every command that changes something prints its plan first. --dry-run prints the plan and stops."` — true for `init` and `update`, whereas `swerepo adr new`, `swerepo adr index` and `swerepo hook install` write directly and exit `2` if passed `--dry-run`.
+  3. `README.md:203` runs `uv run pytest && uv run ruff check . && uv run seamspec verify --all`, omitting `uv run ruff format --check .` which `swerepo-ci.yml`'s `lint` job enforces.
+- **Suggested fix:** Either drop `## Contents` (the page is 210 lines) or keep it knowing `#anchor` links work on GitHub only; narrow `README.md:56` to `"Both init and update print their plan first; --dry-run prints the plan and stops."`; and add `uv run ruff format --check .` to `README.md:203`.
+- **Developer response:** **Fix for two, push back on one.**
+  - **`--dry-run`:** narrowed to `init` and `update`.
+  - **`ruff format --check .`:** added to "Develop".
+  - **The contents list stays:** its links work on GitHub, where most readers start, and on PyPI they're harmless; the page is long enough to want one.
+
+##### P8-V04 · suggestion · `CHANGELOG.md:20`
+**Repeat `"with your yes"` and note the `.seamspec` ruff exclusion in `CHANGELOG.md`'s existing-repository bullet, and consider adding the install one-liner for GitHub Release readers**
+
+- **Failing scenario:** Read on its own on the GitHub Releases page, `CHANGELOG.md:20` says `init` `"never replaces a file of yours (it adds marked blocks at the end), applies GitHub's merge settings and Dependabot before the merge and the ruleset after it"` — without repeating line 18's `"after you say yes"` qualification (so skimming bullet 2 alone could suggest `init --yes` changes GitHub without `--apply-github` or a terminal prompt) and without noting the one `.seamspec` `extend-exclude` addition (`README.md:110`). Also, the extracted `release-notes.md` doesn't include `uv tool install swerepo`.
+- **Suggested fix:** Say `"with your yes, applies GitHub's merge settings..."` and mention adding `.seamspec` to ruff's `extend-exclude` in `CHANGELOG.md:20` (or line 16), and optionally add ``Install: `uv tool install swerepo`.`` to `CHANGELOG.md:9`.
+- **Developer response:** **Fix.** The existing-repository bullet says "each only with your yes" and names the one `.seamspec` edit, and the entry's first paragraph ends with `uv tool install swerepo`, so the release notes say how to install.
+
+##### P8-V05 · question · `docs/progress/20261203-release-0-1-0.md:17`
+**Are the `pypi` GitHub Environment (required reviewer, `prevent_self_review: false`, tag-type `v*` policy) and the `v*` tag ruleset already configured on `swerepo/swerepo`?**
+
+- **Failing scenario:** `.github/workflows/release.yml` itself is sound, while `docs/progress/20261203-release-0-1-0.md:16-20` lists merging, adding the PyPI trusted publisher, pushing `v0.1.0`, and approving `publish`, without mentioning the two GitHub repository settings from `ADR-20261124-4699` point 3 / line 112 (`docs/progress/20261124-phase-8-spec-and-release.md:49`):
+  1. If the `pypi` environment hasn't been created on `swerepo/swerepo` yet, GitHub Actions auto-creates an **unprotected** `pypi` environment and runs `publish` **immediately without human approval**.
+  2. Conversely, if `pypi` has `prevent_self_review: true` (blocking the owner in `solo` mode) or a `v*` deployment policy created with `"type": "branch"` (the REST API's default) rather than `"type": "tag"`, `publish` refuses to deploy `refs/tags/v0.1.0`.
+  3. On `pypi.org` (existing `swerepo` project → Publishing), Workflow filename must be `release.yml` (basename only, never `.github/workflows/release.yml`) and Environment name `pypi`.
+- **Suggested fix:** Confirm (and list in `docs/progress/20261203-release-0-1-0.md:17` before step 3) that on GitHub `swerepo/swerepo` the `pypi` environment has the owner as required reviewer, `prevent_self_review: false`, and deployment policy `v*` of **tag** type, that the `v*` tag ruleset (`deletion`, `non_fast_forward`, `update`) is active, and that PyPI's trusted publisher uses `release.yml` and `pypi`.
+- **Developer response:** **Answered: yes, both are in place.** Read on GitHub with GET only on 2026-12-03:
+  - **the `pypi` environment:** required reviewer `vamshidhar-pandrapagada` (the owner), `prevent_self_review: false`, a `v*` deployment policy of type `tag`;
+  - **the `release-tags` ruleset:** active, on `refs/tags/v*`, with `deletion`, `non_fast_forward` and `update`, and no bypass actors.
+
+  The trusted publisher on pypi.org is the owner's to add or confirm (`release.yml`, environment `pypi`). It's listed in the progress entry's Next, before the tag.
+
+#### Answers to the developer's questions
+
+1. **Every claim in `README.md` against `0.1.0` and `SWEREPO-SPEC.md`:** Every architectural and behavioural claim matches the code — the setup branch, the interactive questions, why only the ruleset waits on an existing repository while step 3 on a new repository applies all three once `swerepo-ci.yml` is on `main`, `update`'s three-way merge and ready command, `check`'s read-only GETs, `"What SWERepo never does"`, and the absolute GitHub URLs. Fold in `P8-V01` (`--no-copilot-review` for users without Copilot) and `P8-V02` (`swerepo-privacy.yml`, `pyproject.toml` settings, workflow-change ADRs) before publishing so `0.1.0`'s immutable PyPI page has no surprises; `P8-V03` covers minor PyPI `#anchor` / `--dry-run` / `ruff format` polish.
+2. **`CHANGELOG.md` accuracy, completeness and GitHub Release notes:** The structure and tone work very well as GitHub Release notes, `## [Unreleased]` satisfies `hygiene/changelog`, and leaving out bottom `[label]:` reference definitions keeps `release.yml`'s regex slice clean. Adding `P8-V02` (`swerepo-privacy.yml`, the full `swerepo-ci.yml` job list, workflow-change ADRs) and optionally `P8-V04` (`"with your yes"`, `.seamspec` in `extend-exclude`, `uv tool install swerepo`) makes the `0.1.0` entry complete and self-contained on the Releases page.
+3. **Anything in `.github/workflows/release.yml` that could fail on `v0.1.0` only on GitHub:** Nothing in the workflow YAML or built artifacts: `actions/checkout` with `fetch-depth: 0` fetches `refs/remotes/origin/main` on tag pushes so `git merge-base --is-ancestor "$GITHUB_SHA" origin/main` resolves; `inv_7bc9c95a` and `inv_3f05e701` pass at `0.1.0` (and git holds no earlier `v*` tags); `uv_build`'s PEP 639 `Metadata-Version: 2.4` wheel and sdist are supported by `pypa/gh-action-pypi-publish@v1.14.3` (`id-token: write` covers both trusted publishing and PEP 740 attestations, with `SHA256SUMS` kept out of `dist/` so `twine check` sees only `.whl` and `.tar.gz`); and `gh release create --repo "$GITHUB_REPOSITORY" --verify-tag` works without a checkout because `upload-artifact` v7 / `download-artifact` v8 unpack directly to `staging/*` and `notes/release-notes.md`. The only tag-time traps live in external GitHub and PyPI configuration (`P8-V05`).
+
+#### Verdict
+
+Ready to commit and open the pull request once `P8-V01` and `P8-V02` are folded into `README.md` and `CHANGELOG.md` (`P8-V03` and `P8-V04` optional; verify `P8-V05`'s GitHub `pypi` environment, `v*` tag ruleset and PyPI trusted publisher before pushing `v0.1.0`).
+
+### Developer summary (round 1 responses)
+
+P8-V01 to P8-V04 are folded into `README.md`, `CHANGELOG.md` and spec §12 (P8-V03's contents list kept, with the reason given), and P8-V05 is answered from GitHub. With the reviewer's verdict, the review is closed.
+
+**Review status:** closed.

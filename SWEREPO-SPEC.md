@@ -1,6 +1,6 @@
 # SWERepo — Specification
 
-**Status:** draft for the owner's review · **Version:** 0.22 (design) · **Date:** 2026-12-02
+**Status:** released as `swerepo 0.1.0` (Alpha); the owner reviews each change · **Version:** 0.22 · **Date:** 2026-12-03
 **Name:** SWERepo, command `swerepo`, at `github.com/swerepo/swerepo` (renamed from Golden Repo in v0.6, ADR-20261120-1a27)
 **What changed:** Appendix A. **How the BLUEPRINT's ideas were handled:** Appendix B.
 
@@ -524,7 +524,7 @@ A **monorepo** holds several projects in one repository, for example `services/o
 
 - **Why two modes:** GitHub doesn't let a person approve their own pull request, so a required approval would stop a solo developer from ever merging. A Copilot review doesn't count as an approval.
 - **`team` mode for one person:** when agents work under their own GitHub identity (§17), the person is not the author, can approve, and `team` mode gives a real lock.
-- **Copilot review:** detected through the API where possible; when the account has no Copilot review, the ruleset is created without it (and without required thread resolution in `solo`), and `check` says so.
+- **Copilot review:** where the account or organisation has no Copilot code review, `--no-copilot-review` creates the ruleset without it (and without required thread resolution in `solo`), and CI doesn't wait for it. SWERepo 0.1.0 can't tell from GitHub whether Copilot review is available, so the README says when to pass the flag; detecting it is planned for 0.1.1 (review P8-V01).
 - **Always shown first, and applied only when asked for by name** (ADR-20261125-5f22 point 5): in a terminal, the exact ruleset and settings as JSON, each with its own confirmation. Without a terminal, only `--yes --apply-github` applies them; `--yes` alone writes the files and leaves GitHub as it is, with the settings shown as waiting, so a second run says "Nothing to do." and a check run never changes a live repository (SeamSpec dead end `de_00bb3c21`). `--apply-github` without `--yes` exits `2`.
 - **Plan limits are explained, not hidden:** on a private repository on GitHub's Free plan, rulesets and required checks aren't enforced; `check` says "set up, but not enforced on this plan".
 - **Bypass list:** empty by default (an admin bypass would show "merge anyway" to the admin).
