@@ -676,6 +676,9 @@ class Inputs:
     seamspec: str = SEAMSPEC_PIN
     projects: list[Project] = field(default_factory=list)
     copilot_review: bool = False  # merges wait for Copilot's review (ADR-20261123-a359; from the github component)
+    # the protected branches besides the default one (Phase 9): pushes to them run CI, and the Copilot wait reads
+    # their rules too (review P9-D, changes 1 and 2)
+    protected: list[str] = field(default_factory=list)
 
 
 def lint_runs(lint: str, linters: list[str]) -> list[str]:
@@ -700,6 +703,8 @@ def workflow_template(store: TemplateStore) -> Template:
 def render_workflow(store: TemplateStore, inputs: Inputs, version: int | None = None) -> tuple[str, str]:
     """(template id, text) of swerepo-ci.yml."""
     template = store.get(f"{WORKFLOW}@{version}") if version else workflow_template(store)
+    if inputs.protected and template.version < 3:
+        raise TemplateError(f"{template.id} protects the default branch alone: protected branches come with @3")
     main = inputs.python[-1]
     values = {"python_main": main, "install": inputs.install}
     if inputs.lint == "gradual":
@@ -714,7 +719,8 @@ def render_workflow(store: TemplateStore, inputs: Inputs, version: int | None = 
     if inputs.copilot_review:
         if template.version < 2:
             raise TemplateError(f"{template.id} has no copilot-review job: it comes with ci/workflow@2")
-        jobs.append(_fragment(store, "job-copilot-review", template.version, {}))
+        protected = {"protected": " ".join(inputs.protected)} if template.version >= 3 else {}
+        jobs.append(_fragment(store, "job-copilot-review", template.version, protected))
         needs.append("copilot-review")
     for project in inputs.projects:
         project_values = {
@@ -731,6 +737,7 @@ def render_workflow(store: TemplateStore, inputs: Inputs, version: int | None = 
         {
             **values,
             "default_branch": inputs.default_branch,
+            "push_branches": ", ".join(dict.fromkeys([inputs.default_branch, *inputs.protected])),
             "python_matrix": matrix(inputs.python),
             "lint_steps": lint_steps,
             "seamspec": inputs.seamspec,

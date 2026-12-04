@@ -562,9 +562,9 @@ class TestCopilotPR20:
 
     def test_the_pin_alone_rebuilds_the_recorded_workflow_and_nothing_else(self, tmp_path: Path, fake):
         bundled = Path(str(STORE.root))
-        old = tmp_path / "templates-v1"  # the templates as Phase 4 shipped them: no version 2
+        old = tmp_path / "templates-v1"  # the templates as Phase 4 shipped them: version 1 only
         for template in bundled.rglob("*"):
-            if template.is_file() and template.name[0].isdigit() and not template.name.startswith("2"):
+            if template.is_file() and template.name.split(".")[0] == "1":
                 make(old, {template.relative_to(bundled).as_posix(): template.read_text()})
         root = git_init(tmp_path / "app")
         make(root, {"pyproject.toml": PYPROJECT, "uv.lock": "version = 1\n"})

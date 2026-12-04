@@ -1,0 +1,149 @@
+  # Merges wait for Copilot's review (ADR-20261123-a359), asked every 30 seconds for up to 20 minutes: of the latest
+  # commit when a rule on a protected branch has Copilot review every push, else of any commit (review P9-D, change
+  # 2). Re-run the job if the review came later. Dependabot's own pull requests don't wait: GitHub never requests
+  # Copilot for them (ADR-20261123-cc8d). Nor does any pull request while no rule requests Copilot (ADR-c228).
+  copilot-review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      pull-requests: read
+    steps:
+      - name: wait for Copilot's review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PRIVATE: ${{ github.event.repository.private }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PROTECTED: "@@protected@@"
+        run: |
+          set -euo pipefail  # a failing gh call stops the job with its own error, not a 20-minute wait
+          set -f  # the protected branches' names are split on spaces, never expanded as file names
+          if [ "${DRAFT:-false}" = "true" ]; then
+            # the ruleset doesn't request Copilot's review on drafts: don't wait for one that won't come
+            echo "A draft: Copilot reviews it once it is marked ready for review, and this job runs again then."
+            exit 1
+          fi
+          case "${AUTHOR:-}" in
+            "dependabot[bot]")
+              # Dependabot: GitHub requests Copilot's review only for authors who have Copilot, so none comes. Its
+              # pull request holds Dependabot's commits only: its branch is in this repository, and every commit is
+              # authored by Dependabot and committed and signed by GitHub itself (`web-flow`), which no one else can
+              # be. Anything else fails at once: changes by people or agents go in a pull request of their own, which
+              # waits for Copilot (ADR-20261123-cc8d).
+              commits=""
+              if [ "${HEAD_REPO:-}" = "$REPOSITORY" ]; then
+                commits=$(gh api "repos/$REPOSITORY/pulls/$NUMBER/commits" --paginate \
+                  --jq '.[] | "\(.author.login // "-") \(.commit.verification.verified) \(.committer.login // "-")"')
+              fi
+              others=$(printf '%s\n' "$commits" \
+                | awk 'NF && ($1 != "dependabot[bot]" || $2 != "true" || $3 != "web-flow")' | wc -l)
+              # GitHub lists at most 250 commits of a pull request: a list that long may hide others, so it fails
+              listed=$(printf '%s\n' "$commits" | awk 'NF' | wc -l)
+              if [ -n "$commits" ] && [ "$listed" -lt 250 ] && [ "$others" -eq 0 ]; then
+                echo "Opened by Dependabot, every commit its own: dependency updates don't wait for Copilot's review."
+                exit 0
+              fi
+              echo "Opened by Dependabot, but not only its own commits on a branch of this repository: a dependency"
+              echo "update's pull request holds only Dependabot's commits. Open a separate one for other changes."
+              exit 1
+              ;;
+          esac
+          # GitHub requests Copilot's review only through an active `copilot_code_review` rule. Read the rules of
+          # every branch SWERepo protects, the default one and those written above, whatever the pull request's base,
+          # so retargeting can't skip the wait (ADR-20261126-c228); the strictest answer wins (review P9-D, change 2).
+          if [ -z "${DEFAULT_BRANCH:-}" ]; then
+            echo "GitHub gave no default branch: can't tell whether a ruleset requests Copilot's review."
+            exit 1
+          fi
+          case "${HEAD_SHA:-}" in
+            "" | *[!0-9a-f]*)
+              echo "GitHub gave no head commit SWERepo can read: can't tell which commit Copilot must review."
+              exit 1
+              ;;
+          esac
+          err=$(mktemp)
+          trap 'rm -f "$err"' EXIT  # every way out removes it, keeping the step's exit status
+          requested=0
+          on_push=0
+          seen=" "
+          for name in "$DEFAULT_BRANCH" $PROTECTED; do
+            case "$seen" in *" $name "*) continue ;; esac  # each branch once
+            seen="$seen$name "
+            branch=$(jq -rn --arg b "$name" '$b | @uri')  # one path segment: release/1.0, fix#1
+            status=0
+            rules=$(gh api "repos/$REPOSITORY/rules/branches/$branch" --paginate \
+              --jq '.[] | select(.type == "copilot_code_review") | (.parameters.review_on_push == true)' \
+              2>"$err") || status=$?
+            if [ "$status" -ne 0 ]; then
+              # A private repository on GitHub Free has no rulesets, so nothing requests Copilot. gh's stderr must be
+              # exactly the one line GitHub gave there (ADR-20261126-c228): any other failure fails the job, never
+              # going on with some branches' rules only (review P9-D03).
+              free="gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)"
+              if [ "${PRIVATE:-}" = "true" ] && [ "$(cat "$err")" = "$free" ]; then
+                echo "Rulesets aren't available on this private repository's plan: nothing requests Copilot's review."
+                exit 0
+              fi
+              cat "$err" >&2
+              exit "$status"
+            fi
+            if [ -n "$rules" ]; then
+              requested=1
+            fi
+            if printf '%s\n' "$rules" | grep -qx true; then
+              on_push=1
+            fi
+          done
+          if [ "$requested" -eq 0 ]; then
+            # a warning on the pull request until GitHub's settings are applied, with no other call (review P8-S,
+            # change 5); the branches escaped as annotations need them, % first (P8-S07)
+            where=$(printf '%s' "${seen# }" | sed 's/ $//')
+            esc=${where//%/%25}; esc=${esc//$'\r'/%0D}; esc=${esc//$'\n'/%0A}
+            echo "::warning title=SWERepo::Nothing requests Copilot's review on $esc yet. If GitHub's settings aren't applied, run swerepo init --only github once this workflow is on $esc."
+            echo "Nothing requests Copilot's review on $where yet: the ruleset isn't applied. This job waits once it"
+            echo "is (swerepo init --only github --apply-github). To have Copilot review this pull request anyway:"
+            echo "gh pr edit $NUMBER --add-reviewer @copilot"
+            exit 0
+          fi
+          # Copilot's own reviews, never one still pending; of the latest commit when a rule asks for every push
+          review='.user.login == "copilot-pull-request-reviewer[bot]" and .state != "PENDING"'
+          what="this pull request"
+          if [ "$on_push" -eq 1 ]; then
+            review="$review and .commit_id == \"$HEAD_SHA\""  # HEAD_SHA checked above: hexadecimal only
+            what="the latest commit (${HEAD_SHA:0:7})"
+          fi
+          for attempt in $(seq 1 40); do
+            # one line per such review, on any page of the list
+            reviewed=$(gh api "repos/$REPOSITORY/pulls/$NUMBER/reviews" --paginate \
+              --jq ".[] | select($review) | .id" | wc -l)
+            if [ "$reviewed" -gt 0 ]; then
+              echo "Copilot has reviewed $what."
+              exit 0
+            fi
+            echo "Waiting for Copilot's review of $what ($attempt of 40)."
+            sleep 30
+          done
+          # Whether Copilot was ever asked: GitHub's REST list of requested reviewers never names it, GraphQL's does
+          # (ADR-20261126-c228; review P9-D02). Read once, after the wait; a failed read says nothing either way.
+          query='query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
+            pullRequest(number: $number) { reviewRequests(first: 100) { nodes { requestedReviewer {
+            __typename ... on Bot { login } } } } } } }'
+          asked=$(gh api graphql -f query="$query" -f owner="${REPOSITORY%%/*}" -f name="${REPOSITORY#*/}" \
+            -F number="$NUMBER" --jq '[.data.repository.pullRequest.reviewRequests.nodes[].requestedReviewer
+            | select(.__typename == "Bot" and .login == "copilot-pull-request-reviewer")] | length' \
+            2>/dev/null) || asked=""
+          if [ "$asked" = "0" ]; then
+            echo "No review of $what from Copilot after 20 minutes, and Copilot isn't among the requested reviewers."
+            echo "Either this account or organisation has no Copilot code review (then: swerepo init --only github"
+            echo "--no-copilot-review), or the request was removed: gh pr edit $NUMBER --add-reviewer @copilot, then"
+            echo "re-run this job."
+            exit 1
+          fi
+          echo "No review of $what from Copilot after 20 minutes: request it"
+          echo "(gh pr edit $NUMBER --add-reviewer @copilot, or the Reviewers box), then re-run this job."
+          exit 1

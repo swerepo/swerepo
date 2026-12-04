@@ -22,10 +22,16 @@ from typing import Any
 
 RULESET_NAME = "swerepo"
 RULESET_FILE = ".github/swerepo/ruleset.json"
+# Phase 9 (review P9-D, change 1 option B): the release branches' own ruleset, merge commits only
+RELEASE_RULESET_NAME = "swerepo-release"
+RELEASE_RULESET_FILE = ".github/swerepo/ruleset-release.json"
+RULESETS = {"ruleset": (RULESET_NAME, RULESET_FILE), "ruleset-release": (RELEASE_RULESET_NAME, RELEASE_RULESET_FILE)}
+DEFAULT_REF = "~DEFAULT_BRANCH"
 SETTINGS_FILE = ".github/swerepo/repo-settings.json"
 CODEOWNERS = ".github/CODEOWNERS"
 ACCEPT = "application/vnd.github+json"
 COPILOT_REVIEWER = "copilot-pull-request-reviewer[bot]"
+COPILOT_BOT = "copilot-pull-request-reviewer"  # the same reviewer in GraphQL, where a bot's login has no `[bot]`
 # Governance paths a code owner reviews in team mode (spec §6.1).
 GOVERNANCE_PATHS = (
     "/.github/", "/.swerepo.toml", "/AGENTS.md", "/CLAUDE.md", "/docs/adr/", "/docs/agents/", "/.seamspec/",
@@ -59,6 +65,43 @@ class Settings:
     merge_methods: tuple[str, ...] = ("squash",)
     # whether merged branches are deleted: the live repository's choice, GitHub's `false` for a new one (P8-R, change 2)
     delete_branch_on_merge: bool = False
+    # Phase 9: the branches each ruleset protects, as GitHub's refs (`~DEFAULT_BRANCH`, `refs/heads/develop`), and
+    # whether Copilot reviews every push (review P9-D, changes 1 and 3)
+    squash_refs: tuple[str, ...] = (DEFAULT_REF,)
+    merge_refs: tuple[str, ...] = ()
+    review_on_push: bool = False
+
+
+def ref(branch: str, default: str) -> str:
+    """A branch as a ruleset names it: `~DEFAULT_BRANCH` for the default branch, else `refs/heads/<name>`."""
+    return DEFAULT_REF if branch == default else f"refs/heads/{branch}"
+
+
+def ref_branch(name: str, default: str) -> str | None:
+    """The branch a ruleset's ref names, or None for a pattern SWERepo doesn't write (`~ALL`, a glob)."""
+    if name == DEFAULT_REF:
+        return default or None
+    branch = name.removeprefix("refs/heads/")
+    if branch == name or not branch or any(c in branch for c in "*?[]~"):
+        return None
+    return branch
+
+
+def included(ruleset: object) -> list[str]:
+    """The refs a ruleset's `conditions.ref_name.include` names."""
+    conditions = ruleset.get("conditions") if isinstance(ruleset, dict) else None
+    refs = ((conditions or {}).get("ref_name") or {}).get("include") if isinstance(conditions, dict) else None
+    return [str(name) for name in refs] if isinstance(refs, list) else []
+
+
+def narrowed(ruleset: dict[str, Any], refs: list[str]) -> dict[str, Any]:
+    """The ruleset as sent while only some of its branches are ready: its `include` cut to `refs`, in its own order
+    (review P9-D01). Everything else as committed."""
+    conditions = dict(ruleset.get("conditions") or {})
+    ref_name = dict(conditions.get("ref_name") or {})
+    ref_name["include"] = [name for name in included(ruleset) if name in refs]
+    conditions["ref_name"] = ref_name
+    return {**ruleset, "conditions": conditions}
 
 
 # --- builders (named and versioned like templates) ---------------------------------------------------------
@@ -112,8 +155,33 @@ def _repo_settings_v2(settings: Settings) -> dict[str, Any]:
     return {**_repo_settings_v1(settings), "delete_branch_on_merge": settings.delete_branch_on_merge}
 
 
+def _ruleset_v2(settings: Settings) -> dict[str, Any]:
+    """As @1, for the default and integration branches (`squash_refs`), squash merges only, with Copilot reviewing
+    every push when chosen (review P9-D, changes 1 and 3)."""
+    ruleset = _ruleset_v1(Settings(**{**settings.__dict__, "merge_methods": ("squash",)}))
+    for rule in ruleset["rules"]:
+        if rule["type"] == "copilot_code_review":
+            rule["parameters"]["review_on_push"] = settings.review_on_push
+    ruleset["conditions"]["ref_name"]["include"] = list(settings.squash_refs)
+    return ruleset
+
+
+def _ruleset_release_v1(settings: Settings) -> dict[str, Any]:
+    """The release branches' ruleset (`merge_refs`): the same rules as `swerepo`, with merge commits only, so
+    `develop → release` keeps its history and nothing is squashed into a release (review P9-D, change 1; P9-D08)."""
+    ruleset = _ruleset_v2(settings)
+    for rule in ruleset["rules"]:
+        if rule["type"] == "pull_request":
+            rule["parameters"]["allowed_merge_methods"] = ["merge"]
+    ruleset["name"] = RELEASE_RULESET_NAME
+    ruleset["conditions"]["ref_name"]["include"] = list(settings.merge_refs)
+    return ruleset
+
+
 BUILDERS: dict[str, Callable[[Settings], dict[str, Any]]] = {
     "github/ruleset@1": _ruleset_v1,
+    "github/ruleset@2": _ruleset_v2,
+    "github/ruleset-release@1": _ruleset_release_v1,
     "github/repo-settings@1": _repo_settings_v1,
     "github/repo-settings@2": _repo_settings_v2,
 }
@@ -207,6 +275,18 @@ def requires_ci_ok(ruleset: object) -> bool:
     return False
 
 
+# The last 30 pull requests' reviewers, in one query (review P9-D07 point 1)
+COPILOT_QUERY = """query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(last: 30) { nodes { reviews(first: 20) { nodes { author { __typename login } } } } }
+  }
+}"""
+# Secret scanning and its push protection, turned on through the API after a yes each (review P9-D, change 5)
+SECRET_SCANNING = {"secret_scanning": "secret scanning", "secret_scanning_push_protection": "push protection"}
+
+# A branch name SWERepo reads a workflow on: plain characters, as `ci.valid_folder` checks (no `..`, no empty part)
+_PLAIN_BRANCH = re.compile(r"^(?!.*(?:^|/)\.{1,2}(?:/|$))(?!.*//)[A-Za-z0-9][A-Za-z0-9._/-]*(?<!/)$")
+
 # Whether `swerepo-ci.yml`, with its `ci-ok` job, is on a branch on GitHub (review P8-S, change 3)
 READY, NOT_THERE, NO_CI_OK, CANT_TELL = "ready", "not there", "no ci-ok", "can't tell"
 CI_WORKFLOW_PATH = ".github/workflows/swerepo-ci.yml"
@@ -265,17 +345,37 @@ MERGE_SETTINGS = frozenset({
 
 
 def not_applicable(name: str, data: dict[str, Any]) -> str | None:
-    """Why a committed `ruleset` or `repo-settings` file can't be applied as it is, or None: a ruleset must keep the
-    name `swerepo` (renamed, later runs couldn't find it and would make another), and the settings may hold merge
-    settings only (PR #10 review)."""
-    if name == "ruleset":
-        if data.get("name") != RULESET_NAME:
-            return f'its name is {json.dumps(data.get("name"))[:60]}, not "{RULESET_NAME}"'
+    """Why a committed `ruleset`, `ruleset-release` or `repo-settings` file can't be applied as it is, or None: each
+    ruleset must keep its own name, `swerepo` or `swerepo-release` (renamed, later runs couldn't find it and would
+    make another; P9-D08), and the settings may hold merge settings only (PR #10 review)."""
+    if name in RULESETS:
+        wanted = RULESETS[name][0]
+        if data.get("name") != wanted:
+            return f'its name is {json.dumps(data.get("name"))[:60]}, not "{wanted}"'
         return None
     others = sorted(key for key in data if key not in MERGE_SETTINGS)
     if others:
         return "it holds fields that aren't merge settings (" + ", ".join(k[:40] for k in others[:5]) + ")"
     return None
+
+
+def named_branches(ruleset: object, default: str) -> set[str]:
+    """The branches a ruleset names, `~DEFAULT_BRANCH` as the default branch's own name; patterns left out."""
+    return {str(branch) for name in included(ruleset) if (branch := ref_branch(name, default))}
+
+
+def kept_refs(waiting: list[tuple[str, str, str]], live: object, default: str) -> list[str]:
+    """The waiting refs whose branch GitHub's live ruleset already protects (review P9-F01): never cut from it, so a
+    branch that lost `swerepo-ci.yml` or its `ci-ok` job stays protected rather than being opened silently."""
+    protected = named_branches(live, default)
+    return [ref for ref, _, _ in waiting if ref_branch(ref, default) in protected]
+
+
+def overlap(squash: object, merge: object, default: str) -> list[str]:
+    """The branches both rulesets name: GitHub would allow no merge method there at all, since squash only and merge
+    commits only leave nothing in common (P9-D08 point 3, P9-D11 point 1). `~DEFAULT_BRANCH` counts as the default
+    branch's own name."""
+    return sorted(named_branches(squash, default) & named_branches(merge, default))
 
 
 def ruleset_changes(differences: list[str]) -> list[str]:
@@ -354,16 +454,78 @@ class GitHub:
             self._repo = self.get(f"repos/{self.slug}")
         return self._repo
 
+    def branch_rules(self, branch: str) -> list[dict[str, Any]]:
+        """GitHub's active rules on `branch`, an organisation's included (`ruleset_source_type`). GET only."""
+        if not branch:
+            raise GitHubError("no branch to read the rules of")
+        path = f"repos/{self.slug}/rules/branches/{urllib.parse.quote(branch, safe='')}?per_page=100"
+        rules = self.get(path)
+        return [rule for rule in rules if isinstance(rule, dict)] if isinstance(rules, list) else []
+
     def branch_requests_copilot(self, branch: str) -> bool:
         """Whether GitHub's active rules on `branch` include Copilot's review: the question CI's copilot-review
         asks, so an active ruleset that leaves the branch out counts as requesting nothing (PR #24 review)."""
-        if not branch:
-            raise GitHubError("no default branch to read the rules of")
-        path = f"repos/{self.slug}/rules/branches/{urllib.parse.quote(branch, safe='')}?per_page=100"
-        rules = self.get(path)
-        return isinstance(rules, list) and any(
-            isinstance(rule, dict) and rule.get("type") == "copilot_code_review" for rule in rules
+        return any(rule.get("type") == "copilot_code_review" for rule in self.branch_rules(branch))
+
+    def copilot_on_push(self, branches: list[str]) -> bool:
+        """Whether any active rule on these branches has Copilot review every push (review P9-D, change 3)."""
+        return any(
+            rule.get("type") == "copilot_code_review" and (rule.get("parameters") or {}).get("review_on_push") is True
+            for branch in branches
+            for rule in self.branch_rules(branch)
         )
+
+    def copilot_signs(self, branches: list[str], *, own_ruleset: bool) -> bool | None:
+        """Whether Copilot code review is available here (review P9-D, change 4; P9-D07, P9-D12): True on any sign
+        (an active `copilot_code_review` rule, an organisation's, or the repository's own while `ruleset.json` isn't
+        SWERepo's yet; a 200 from `copilot/code-review/settings` for an admin; Copilot among the reviewers of the last
+        30 pull requests); False only when the pull requests were read and showed none; None when GitHub couldn't
+        tell. Reads only: GET, and one GraphQL query."""
+        for branch in branches:
+            try:
+                rules = self.branch_rules(branch)
+            except GitHubError:
+                continue
+            for rule in rules:
+                source = rule.get("ruleset_source_type")
+                if rule.get("type") == "copilot_code_review" and (source == "Organization" or not own_ruleset):
+                    return True
+        try:
+            admin = (self.repo().get("permissions") or {}).get("admin") is True
+        except GitHubError:
+            admin = False
+        if admin:
+            try:
+                self.get(f"repos/{self.slug}/copilot/code-review/settings")
+                return True
+            except GitHubError:
+                pass  # no sign either way: a 404 here is also what a repository without the feature answers
+        return self.copilot_reviewed()
+
+    def copilot_reviewed(self) -> bool | None:
+        """Whether Copilot reviewed any of the last 30 pull requests: one GraphQL query (P9-D07 point 1). None when
+        the answer isn't a list of pull requests."""
+        owner, name = self.slug.split("/", 1)
+        args = [self.command, "api", "graphql", "-f", f"query={COPILOT_QUERY}", "-f", f"owner={owner}",
+                "-f", f"name={name}"]  # fmt: skip
+        try:
+            done = subprocess.run(args, capture_output=True, text=True, check=False, timeout=120)
+            data = json.loads(done.stdout) if done.returncode == 0 and done.stdout.strip() else None
+        except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError):
+            return None
+        pulls = (((data or {}).get("data") or {}).get("repository") or {}).get("pullRequests") if isinstance(
+            data, dict) else None  # fmt: skip
+        nodes = pulls.get("nodes") if isinstance(pulls, dict) else None
+        if not isinstance(nodes, list):
+            return None
+        for pull in nodes:
+            reviews = ((pull or {}).get("reviews") or {}).get("nodes") if isinstance(pull, dict) else None
+            for review in reviews if isinstance(reviews, list) else []:
+                author = (review or {}).get("author") if isinstance(review, dict) else None
+                bot = isinstance(author, dict) and author.get("__typename") == "Bot"
+                if bot and author.get("login") == COPILOT_BOT:
+                    return True
+        return False
 
     def owner_login(self) -> tuple[str, str]:
         """(login, "User" or "Organization") of the repository's owner."""
@@ -474,14 +636,14 @@ class GitHub:
             return OWNER_OK, ""
         return OWNER_ACCESS, "no write access to this repository: GitHub ignores it as a code owner"
 
-    def find_ruleset(self) -> dict[str, Any] | None:
-        """The repository's ruleset named `swerepo`, in full, or None. Every page is read, 100 at a time: a
-        `swerepo` ruleset past the first page must be found, or init would create a second one."""
+    def find_ruleset(self, name: str = RULESET_NAME) -> dict[str, Any] | None:
+        """The repository's ruleset by that name (`swerepo` or `swerepo-release`), in full, or None. Every page is
+        read, 100 at a time: one past the first page must be found, or init would create a second one."""
         page = 1
         while True:
             entries = self.get(f"repos/{self.slug}/rulesets?includes_parents=false&per_page=100&page={page}") or []
             for entry in entries:
-                if entry.get("name") == RULESET_NAME:
+                if entry.get("name") == name:
                     return self.get(f"repos/{self.slug}/rulesets/{entry['id']}")
             if len(entries) < 100:
                 return None
@@ -526,6 +688,24 @@ class GitHub:
             return NO_CI_OK, f"swerepo-ci.yml on {branch} has no job reporting ci-ok"
         return READY, ""
 
+    def readiness(self, ruleset: dict[str, Any], default: str) -> tuple[list[str], list[tuple[str, str, str]]]:
+        """Which of a ruleset's branches have `swerepo-ci.yml` with its `ci-ok` job (review P9-D01): (the ready refs,
+        then (ref, status, why) for each other one). `default`: GitHub's default branch, for `~DEFAULT_BRANCH`; ""
+        when it isn't a name SWERepo can use. GET only."""
+        ready: list[str] = []
+        waiting: list[tuple[str, str, str]] = []
+        for name in included(ruleset):
+            branch = default if name == DEFAULT_REF else ref_branch(name, default)
+            if branch is None or (branch and not _PLAIN_BRANCH.fullmatch(branch)):
+                status, why = CANT_TELL, f"can't tell which branch {name} names"
+            else:
+                status, why = self.workflow_on(branch)
+            if status == READY:
+                ready.append(name)
+            else:
+                waiting.append((name, status, why))
+        return ready, waiting
+
     def dependabot(self, name: str) -> str:
         """Whether Dependabot alerts (`alerts`) or security updates (`security_updates`) are ON, OFF or UNKNOWN. A
         204 or `enabled: true` is trusted from anyone. Alerts off answer 404 "Vulnerability alerts are disabled.",
@@ -559,18 +739,31 @@ class GitHub:
         self._run("PUT", f"repos/{self.slug}/{DEPENDABOT[name]}")
         self._repo = None
 
-    def apply_ruleset(self, ruleset: dict[str, Any]) -> str:
-        """Update the ruleset named `swerepo`, or create it. Other rulesets are never touched, and a ruleset by
-        another name is never sent."""
-        problem = not_applicable("ruleset", ruleset)
+    def apply_ruleset(self, ruleset: dict[str, Any], kind: str = "ruleset") -> str:
+        """Update the ruleset named `swerepo` (`kind` "ruleset") or `swerepo-release` ("ruleset-release"), or create
+        it. Other rulesets are never touched, and a ruleset by another name is never sent."""
+        problem = not_applicable(kind, ruleset)
         if problem:
             raise GitHubError(f"ruleset not sent: {problem}")
-        existing = self.find_ruleset()
+        existing = self.find_ruleset(RULESETS[kind][0])
         if existing is None:
             self._run("POST", f"repos/{self.slug}/rulesets", ruleset)
             return "created"
         self._run("PUT", f"repos/{self.slug}/rulesets/{existing['id']}", ruleset)
         return "updated"
+
+    def enable_private_reporting(self) -> None:
+        """Turn on private vulnerability reporting: exactly `PUT repos/<repo>/private-vulnerability-reporting`, with no
+        body (review P9-D, change 5)."""
+        self._run("PUT", f"repos/{self.slug}/private-vulnerability-reporting")
+
+    def enable_security(self, key: str) -> None:
+        """Turn on `secret_scanning` or `secret_scanning_push_protection`: `PATCH repos/<repo>` with that one setting
+        and nothing else, never `advanced_security` (review P9-D, change 5; P9-D04)."""
+        if key not in SECRET_SCANNING:
+            raise GitHubError(f"{key}: not a setting SWERepo turns on")
+        self._run("PATCH", f"repos/{self.slug}", {"security_and_analysis": {key: {"status": "enabled"}}})
+        self._repo = None
 
     def apply_settings(self, settings: dict[str, Any]) -> None:
         """Change the repository's merge settings, and only those."""

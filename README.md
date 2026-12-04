@@ -104,7 +104,7 @@ Six components. Each is optional: `--only ci,github` picks some, `--no-seamspec`
 | `agents` | `AGENTS.md` with the working rules and the project's commands, read by Cursor, VS Code Copilot and Antigravity; `CLAUDE.md` (Claude Code) and `GEMINI.md` (Antigravity, Gemini CLI) pointing to it, only for the editors you use; four runbooks for agents in `docs/agents/` |
 | `ci` | `.github/workflows/swerepo-ci.yml`, and ruff and pytest settings in a marked block at the end of `pyproject.toml` where you have none: lint (ruff, your own linters, or a gradual move to ruff for a codebase never linted), tests on every Python version `requires-python` allows, macOS on pushes, a workflow audit (zizmor), dependency review, SeamSpec's locked rules, Copilot's review, and one required check, `ci-ok`, which fails if any job didn't do what it should |
 | `security` | `SECURITY.md` (GitHub's private vulnerability reporting by default), a privacy scan for personal email addresses, home-folder paths and obvious secrets (by file and line, never what was found), run in CI by `.github/workflows/swerepo-privacy.yml`, a `.gitignore` block, and `swerepo hook install` for a pre-push hook that refuses such a push |
-| `github` | the branch ruleset and merge settings as code in `.github/swerepo/`, applied through `gh`; Dependabot (each new version once it is a week old; Python's minor and patch updates as one pull request); Copilot review instructions; pull request and issue templates; CODEOWNERS for governance files |
+| `github` | the branch rulesets and merge settings as code in `.github/swerepo/`, applied through `gh`; Dependabot's alerts and security updates, private vulnerability reporting, secret scanning and push protection, each turned on after your yes; Dependabot (each new version once it is a week old; Python's minor and patch updates as one pull request); Copilot review instructions; pull request and issue templates; CODEOWNERS for governance files |
 | `seamspec` | SeamSpec set up for your editors, four hygiene rules proposed (no personal data, the ADR index, the changelog's `[Unreleased]`, CI still running the tests), and `docs/EARNED_SPEC.md`, the readable list of the rules in force |
 
 Your own files are never replaced: where one exists, SWERepo adds its block at the end (for example, in `AGENTS.md` or `.gitignore`), or keeps it and says so. The one edit inside a file of yours: where SeamSpec is set up, `.seamspec` is added to your own ruff settings' `extend-exclude`, so ruff never touches locked tests.
@@ -119,9 +119,12 @@ Your own files are never replaced: where one exists, SWERepo adds its block at t
 | Copilot reviews each pull request, and every review thread is resolved | ✓ | ✓ |
 | One approving review, stale approvals dismissed on push | | ✓ |
 | Code-owner review of governance files | | ✓ |
+| Copilot reviews every push (CI waits for the latest commit's review) | off by default | ✓ |
 | Merging | squash only | squash only |
 
-Copilot's review needs GitHub Copilot code review on your account or organisation. Without it, pass `--no-copilot-review` to `init`: the ruleset leaves Copilot's review out (in `solo`, the thread rule too), and CI doesn't wait for a review that would never come. Otherwise, once the ruleset is applied, CI's `copilot-review` job waits up to 20 minutes on every pull request and then fails.
+Copilot's review needs GitHub Copilot code review on your account or organisation. `init` looks for signs of it on GitHub (Copilot's rules, its settings, or its reviews on recent pull requests) and, in a terminal, asks with what it found as the default; `--copilot-review` or `--no-copilot-review` decides without asking. Without Copilot's review, the ruleset leaves it out (in `solo`, the thread rule too), and CI doesn't wait for a review that would never come. Otherwise, once the ruleset is applied, CI's `copilot-review` job waits up to 20 minutes on every pull request and then fails, saying whether Copilot was asked at all. `--copilot-review-on-push` or `--no-copilot-review-on-push` chooses whether Copilot reviews every push.
+
+**Protected `develop` and `release` branches:** `--protected-branches develop,release` protects them beside the default branch. Feature branches start from `develop` and are squash-merged into it; `develop` is merged into `release` with a merge commit (a second ruleset, `swerepo-release`, allows merge commits only). Every workflow runs on pushes to each of them, and each ruleset is applied once `swerepo-ci.yml` has reached its branches.
 
 The default follows who owns the repository: `solo` for a personal account, `team` for an organisation (`--mode` changes it). Merged branches are kept or deleted as your repository already does. Rulesets need a public repository, or a paid plan for a private one; `check` says so when they can't be enforced.
 
@@ -184,9 +187,9 @@ In repositories set up with a released SWERepo, CI's `governance` job runs `swer
 
 | Command | What it does |
 |---|---|
-| `swerepo init` | set a repository up (`--only`, `--no-<component>`, `--mode`, `--code-owner`, `--no-copilot-review`, `--editors`, `--dry-run`, `--yes`, `--apply-github`, `--json`) |
+| `swerepo init` | set a repository up (`--only`, `--no-<component>`, `--mode`, `--code-owner`, `--no-copilot-review`, `--copilot-review-on-push`, `--protected-branches`, `--editors`, `--dry-run`, `--yes`, `--apply-github`, `--json`) |
 | `swerepo check` | report what the repository meets and misses (`--only`, `--json`, `--ci`, `--base`) |
-| `swerepo update` (`-u`) | bring what SWERepo wrote up to the current standard (`--only`, `--dry-run`, `--yes`, `--merge`, `--apply-github`) |
+| `swerepo update` (`-u`) | bring what SWERepo wrote up to the current standard (`--only`, `--dry-run`, `--yes`, `--merge`, `--apply-github`, `--protected-branches`) |
 | `swerepo diff` | the merge `update` would make in files you edited |
 | `swerepo status` | components, mode, versions, and files by state |
 | `swerepo adr new "Title"` / `adr index` | a new decision record from the template; regenerate the ADR index |

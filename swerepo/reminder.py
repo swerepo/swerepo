@@ -14,10 +14,12 @@ import sys
 from dataclasses import dataclass, field
 from typing import Any
 
-GITHUB_STEP = "apply GitHub's settings (ruleset, merge settings, Dependabot alerts and security updates)"
-# what each GitHub change is called in a step, in the order they're applied (review P8-R05)
-GITHUB_NAMES = {"ruleset": "the ruleset", "settings": "merge settings", "alerts": "Dependabot alerts",
-                "security_updates": "Dependabot security updates"}  # fmt: skip
+GITHUB_STEP = "apply GitHub's settings (rulesets, merge settings, Dependabot and the security settings)"
+# what each GitHub change is called in a step, in the order they're applied (review P8-R05; Phase 9)
+GITHUB_NAMES = {"ruleset": "the ruleset", "ruleset-release": "the release ruleset", "settings": "merge settings",
+                "alerts": "Dependabot alerts", "security_updates": "Dependabot security updates",
+                "private_reporting": "private vulnerability reporting", "secret_scanning": "secret scanning",
+                "secret_scanning_push_protection": "push protection"}  # fmt: skip
 
 
 @dataclass
@@ -95,12 +97,16 @@ def build(
     pr_command: str | None = None,
     by_hand: list[str],
     asides: list[str],
+    protected: list[str] | None = None,
+    integration: str = "",
 ) -> Reminder:
     """The steps left. `branch`: the branch the files were written on (None: a detached HEAD). `github_waits`:
     GitHub's settings aren't all applied (waiting, held, declined, or `gh` missing). `github_left`: each change not
     applied, "now" or "after" the setup pull request merges; those that can be applied now come first, before the
     pull request runs CI (`dependency-review` needs Dependabot alerts), and only the waiting ruleset comes after
-    (review P8-R05). `asides`: lines shown unnumbered before merging (the Copilot note)."""
+    (review P8-R05). `asides`: lines shown unnumbered before merging (the Copilot note). `protected`: every protected
+    branch, none of which takes a commit of its own; `integration`: the one the pull request merges into (Phase 9)."""
+    kept = protected or [default_branch]
     reminder = Reminder()
     if not wrote_files:  # nothing to commit, so no commit, push or pull request to suggest (review P8-S11)
         reminder.nothing_written = True
@@ -112,12 +118,13 @@ def build(
         else:
             reminder.before.append("create the repository and push: gh repo create --source . --push")
     else:
-        if branch is None or branch == default_branch:
-            reminder.before.append(f"commit on a branch, not on {default_branch or 'the default branch'}: "
+        if branch is None or branch in kept:
+            here = branch if branch in kept and branch != default_branch else default_branch or "the default branch"
+            reminder.before.append(f"commit on a branch, not on {here}: "
                                    "git switch -c <name>, then git add -A, git commit")  # fmt: skip
         else:
             reminder.before.append(f"review and commit on {branch}: git status, git diff, git add -A, git commit")
-        where = branch if branch and branch != default_branch else "<name>"
+        where = branch if branch and branch not in kept else "<name>"
         push = shlex.quote(where) if where != "<name>" else where  # safe to paste (Copilot on PR #26)
         if github_remote and pr_command:  # one ready command, so gh asks nothing (review P8-R, change 7)
             reminder.before.append(f"push and open the pull request: {pr_command}")
@@ -137,6 +144,10 @@ def build(
             reminder.before.insert(0, f"apply {_listing(now)} on GitHub now: {how}")
         if left.get("ruleset") == "after":
             reminder.after.append(f"apply the ruleset: {how}")
+            reminder.after_merge = True
+        if left.get("ruleset-release") == "after":  # once swerepo-ci.yml reaches a release branch (review P9-D01)
+            first = integration or "the integration branch"
+            reminder.after.append(f"once {first} is merged into a release branch, apply the release ruleset: {how}")
             reminder.after_merge = True
     elif github_waits:
         if github_remote and not gh_ready:

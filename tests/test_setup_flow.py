@@ -721,7 +721,7 @@ class TestTheReminder:
         lines = self.build(before_merge=["add the tools CI runs: uv add --dev pytest"]).render()
         assert lines[:2] == ["What's left", "  Before merging"]
         assert "    3. add the tools CI runs: uv add --dev pytest" in lines and "  After merging" in lines
-        assert lines[-1].endswith("Dependabot alerts and security updates): swerepo init --only github")
+        assert lines[-1].endswith("Dependabot and the security settings): swerepo init --only github")
 
     def test_the_command_follows_the_run(self):
         assert "--yes --apply-github" in self.build(interactive=False).render()[-1]
@@ -855,7 +855,7 @@ class TestRoundThree:
 
     def test_p8_s13_a_dry_run_names_the_integration_branch(self, tmp_path: Path, monkeypatch):
         root = with_remote(tmp_path)
-        monkeypatch.setattr(branches, "integration_branch", lambda default: "develop")
+        monkeypatch.setattr(branches, "integration_branch", lambda default, protected=(): "develop")
         done = run("init", "--path", str(root), "--only", "docs", "--dry-run")
         assert "would write on swerepo-setup, from origin/develop" in done.output
 

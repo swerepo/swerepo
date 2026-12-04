@@ -234,10 +234,10 @@ class TestChange4SecuritySettings:
     def notes(self, found) -> list[str]:
         return [a.note for a in found.actions if a.verb == NOTE]
 
-    def test_off_on_a_public_repository_is_a_step(self, tmp_path: Path, monkeypatch):
-        found = self.plan(tmp_path, monkeypatch, pvr=False)
-        assert found.by_hand.count(PVR_STEP) == 1
-        assert "private vulnerability reporting is off on GitHub" in self.notes(found)
+    def test_off_on_a_public_repository_is_offered_through_the_api(self, tmp_path: Path, monkeypatch):
+        found = self.plan(tmp_path, monkeypatch, pvr=False)  # a step by hand only once GitHub refuses (review P9-D)
+        assert PVR_STEP not in found.by_hand and found.github_left.get("private_reporting") == "now"
+        assert any(a.note.startswith("private vulnerability reporting: turn on (PUT ") for a in found.actions)
         assert PVR_NOTE not in self.notes(found)
 
     def test_on_needs_nothing(self, tmp_path: Path, monkeypatch):
@@ -259,18 +259,18 @@ class TestChange4SecuritySettings:
         assert found.by_hand == [PVR_STEP]
 
     @pytest.mark.parametrize(
-        ("scanning", "protection", "step"),
+        ("scanning", "protection", "offered"),
         [
-            ("disabled", "disabled", "turn on secret scanning and secret scanning push protection"),
-            ("enabled", "disabled", "turn on secret scanning push protection"),
-            ("enabled", "enabled", None),
+            ("disabled", "disabled", ["secret_scanning", "secret_scanning_push_protection"]),
+            ("enabled", "disabled", ["secret_scanning_push_protection"]),
+            ("enabled", "enabled", []),
         ],
     )
-    def test_secret_scanning_names_only_what_is_off(self, tmp_path: Path, monkeypatch, scanning, protection, step):
+    def test_secret_scanning_offers_only_what_is_off(self, tmp_path: Path, monkeypatch, scanning, protection, offered):
         analysis = {"secret_scanning": {"status": scanning}, "secret_scanning_push_protection": {"status": protection}}
         found = self.plan(tmp_path, monkeypatch, pvr=True, analysis=analysis)
-        steps = [s for s in found.by_hand if "secret scanning" in s]
-        assert steps == ([f"{step} (Settings → Advanced Security)"] if step else [])
+        assert [name for name in found.github_left if name.startswith("secret_scanning")] == offered
+        assert not [s for s in found.by_hand if "secret scanning" in s]  # by hand only once GitHub refuses (P9-D)
 
     def test_not_shown_to_this_login_says_nothing(self, tmp_path: Path, monkeypatch):
         found = self.plan(tmp_path, monkeypatch, pvr=True, analysis=None)

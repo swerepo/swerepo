@@ -18,7 +18,7 @@ isolate_on_failure = 10        # rerun up to N harnesses one at a time when a gr
 # --continue-on-collection-errors: one broken harness must not stop the others from running (§12A.4).
 # `pytest` is looked up in the project's .venv / venv first, without activating it, then on PATH.
 # An activated virtualenv (VIRTUAL_ENV) wins over the project's .venv / venv (§12.4.7).
-cmd = ["pytest", "-c", ".seamspec/pytest.ini", "--rootdir=.", "--noconftest", "--continue-on-collection-errors", "-q", "-p", "no:cacheprovider", "--junitxml={report}", "{each}"]
+cmd = ["pytest", "-c", ".seamspec/pytest.ini", "--rootdir=.", "--noconftest", "--continue-on-collection-errors", "-q", "-p", "no:cacheprovider", "--junitxml={report}", "{each}", "-n", "auto"]
 harness_dir = ".seamspec/tests"
 filename = "test_{id}.py"
 report = "junit"

@@ -15,7 +15,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from swerepo import __version__, ci, github, merge, privacy, rebuild, standard
+from swerepo import __version__, branches, ci, github, merge, privacy, rebuild, standard
 from swerepo import seamspec_component as ssc
 from swerepo import spec as specs
 from swerepo.blocks import file_fingerprint, inside
@@ -786,9 +786,37 @@ def _secret_scanning(ctx: Context) -> list[Finding]:
     if None in states.values():
         return [Finding(c, item, UNKNOWN, "secret scanning: GitHub doesn't show it to this login (admins only)")]
     off = [key.replace("_", " ") for key, status in states.items() if status != "enabled"]
-    if off:
-        return [_missing(c, item, f"{' and '.join(off)} off on GitHub (Settings → Advanced Security)", blocking=False)]
+    if off:  # init asks to turn them on through the API (review P9-D, change 5; P9-D04 point 3)
+        message = f"{' and '.join(off)} off on GitHub"
+        return [_missing(c, item, message, blocking=False, fix="swerepo init --only github")]
     return [_ok(c, item, "secret scanning and push protection on")]
+
+
+# What SECURITY.md says when it sends reports to GitHub's private vulnerability reporting (review P9-D13)
+GITHUB_REPORTING = ("Report a vulnerability", "/security/advisories")
+
+
+def _private_reporting(ctx: Context) -> list[Finding]:
+    """Private vulnerability reporting on a public repository whose SECURITY.md sends reports to GitHub (review P9-D,
+    change 5; P9-D13): a warning, never blocking. Not reported where reports go elsewhere. GET only."""
+    c, item = "security", "security.private-reporting"
+    if ctx.hub is None:
+        return []
+    path = ctx.detection.documents.get("security") or "SECURITY.md"
+    text = ctx.read(path) if ctx.exists(path) else None
+    if text is not None and not any(sign in text for sign in GITHUB_REPORTING):
+        return []
+    try:
+        if ctx.hub.repo().get("private") is not False:
+            return []
+        answer = ctx.hub.get(f"repos/{ctx.hub.slug}/private-vulnerability-reporting")
+    except github.GitHubError:
+        return []
+    enabled = answer.get("enabled") if isinstance(answer, dict) else None
+    if enabled is False:
+        message = "private vulnerability reporting off on GitHub, where SECURITY.md sends reports"
+        return [_missing(c, item, message, path, blocking=False, fix="swerepo init --only github")]
+    return [_ok(c, item, "private vulnerability reporting on")] if enabled is True else []
 
 
 def _pre_push_hook(ctx: Context) -> Finding:
@@ -834,6 +862,7 @@ def _security(ctx: Context) -> list[Finding]:
     else:
         found.append(_block_finding(c, "security.gitignore", ".gitignore", text))
     found.extend(_secret_scanning(ctx))
+    found.extend(_private_reporting(ctx))
     if ctx.local:
         found.append(_pre_push_hook(ctx))
     hits = privacy.scan(ctx.root, ctx.state.privacy_allow_paths if ctx.state else [])
@@ -862,9 +891,72 @@ def _github(ctx: Context) -> list[Finding]:
     found.append(_codeowners(ctx, d.documents.get("codeowners")))
     found.extend(_code_owner_live(ctx, d.documents.get("codeowners")))
     found.extend(_commit_email(ctx))
+    found.extend(_release_ruleset(ctx))
     found.extend(_github_live(ctx))
+    found.extend(_copilot_on_push(ctx))
     found.append(_dependabot(ctx))
     return found
+
+
+def _protected(ctx: Context) -> tuple[str, list[str]]:
+    """The default branch (recorded, else the clone's) and `[github] protected_branches` as recorded."""
+    recorded = ctx.state.github.get("protected_branches") if ctx.state else None
+    default = branches.default_branch(ctx.root, ctx.state.values.get("default_branch") if ctx.state else None).name
+    return default, [str(name) for name in recorded] if isinstance(recorded, list) else []
+
+
+def _release_ruleset(ctx: Context) -> list[Finding]:
+    """`ruleset-release.json` against the release branches `.swerepo.toml` names (review P9-F02), offline too: missing
+    while some are named; kept with none named, a warning (init keeps it and never applies it, P9-D08 point 3); and
+    naming a branch `ruleset.json` names too, which init refuses to apply."""
+    c, item, path = "github", "github.ruleset-release", github.RELEASE_RULESET_FILE
+    default, protected = _protected(ctx)
+    named = bool(branches.roles(default, protected).merge)
+    if not ctx.exists(path):
+        if named:
+            return [_missing(c, item, f"release ruleset missing ({path})", path)]
+        return []
+    if not named:
+        message = (f"{path} is kept, but no release branches are named now: swerepo init doesn't apply it; delete it "
+                   "if you don't need it")  # fmt: skip
+        return [_missing(c, item + ".unused", message, path, blocking=False, fix=f"delete {path}")]
+    release = _read_json(ctx, path)
+    squash = _read_json(ctx, github.RULESET_FILE) if ctx.exists(github.RULESET_FILE) else None
+    twice = github.overlap(squash, release, default) if release is not None and squash is not None else []
+    if not twice:
+        return []
+    message = (f"{path} and {github.RULESET_FILE} both name {', '.join(twice)}: no merge method would be left there, "
+               "so swerepo init won't apply the release ruleset")  # fmt: skip
+    return [_missing(c, item + ".overlap", message, path, fix="name each branch in one of the two rulesets")]
+
+
+def _copilot_on_push(ctx: Context) -> list[Finding]:
+    """Another ruleset (an organisation's, say) has Copilot review every push on a protected branch while the committed
+    ruleset says not (review P9-D, change 3; P9-D09): a warning. CI waits for each push's review all the same, since it
+    reads the live rules; a difference in SWERepo's own ruleset is `github.ruleset`'s. GET only, never with --ci."""
+    if ctx.hub is None:
+        return []
+    committed = _read_json(ctx, github.RULESET_FILE) if ctx.exists(github.RULESET_FILE) else None
+    rules = [r for r in (committed or {}).get("rules") or [] if isinstance(r, dict)]
+    own = next((r for r in rules if r.get("type") == "copilot_code_review"), None)
+    if own is None or (own.get("parameters") or {}).get("review_on_push") is True:
+        return []
+    recorded = ctx.state.github.get("protected_branches") if ctx.state else None
+    try:
+        default = str(ctx.hub.repo().get("default_branch") or "")
+        mine = ctx.hub.find_ruleset()
+        names = branches.protected_branches(default, [str(n) for n in recorded] if isinstance(recorded, list) else [])
+        others = [rule for name in names if ci.valid_folder(name) for rule in ctx.hub.branch_rules(name)
+                  if rule.get("ruleset_id") != (mine or {}).get("id")]  # fmt: skip
+    except github.GitHubError:
+        return []
+    if not any(r.get("type") == "copilot_code_review" and (r.get("parameters") or {}).get("review_on_push") is True
+               for r in others):  # fmt: skip
+        return []
+    message = ("another ruleset has Copilot review every push here, while ruleset.json says not: CI waits for each "
+               "push's review all the same")  # fmt: skip
+    fix = "swerepo init --only github --copilot-review-on-push"
+    return [_missing("github", "github.copilot-on-push", message, github.RULESET_FILE, blocking=False, fix=fix)]
 
 
 def _read_json(ctx: Context, path: str) -> dict[str, Any] | None:
@@ -889,8 +981,14 @@ def _github_live(ctx: Context) -> list[Finding]:
                    "with --ci)")  # fmt: skip
         return [Finding(c, "github.live", UNKNOWN, message)]
     found: list[Finding] = []
-    pairs = (("github.ruleset", github.RULESET_FILE, "ruleset"), ("github.merge-settings", github.SETTINGS_FILE, None))
+    pairs = (("github.ruleset", github.RULESET_FILE, "ruleset"),
+             ("github.ruleset-release", github.RELEASE_RULESET_FILE, "ruleset-release"),
+             ("github.merge-settings", github.SETTINGS_FILE, None))  # fmt: skip
+    default, protected = _protected(ctx)
     for item, path, kind in pairs:
+        if kind == "ruleset-release" and not branches.roles(default, protected).merge:
+            found.extend(_release_left(ctx, item, path))  # never applied with no release branches named (P9-F02)
+            continue
         if not ctx.exists(path):
             continue  # already reported missing by its own finding (P5-F02)
         committed = _read_json(ctx, path)
@@ -902,18 +1000,34 @@ def _github_live(ctx: Context) -> list[Finding]:
             fix = "fix the settings file SWERepo won't apply"
             found.append(_missing(c, item, f"{path}: {problem}: swerepo init won't apply it", path, fix=fix))
             continue
+        if kind == "ruleset-release" and any(f.item == item + ".overlap" for f in _release_ruleset(ctx)):
+            continue  # init never applies it: `github.ruleset-release.overlap` says why (review P9-F02)
         try:
-            live = ctx.hub.find_ruleset() if kind else ctx.hub.repo()
+            live = ctx.hub.find_ruleset(github.RULESETS[kind][0]) if kind else ctx.hub.repo()
         except github.GitHubError as error:
             found.append(Finding(c, item, UNKNOWN, f"can't read GitHub ({error})", path))
             continue
-        label = f'ruleset "{github.RULESET_NAME}"' if kind else "merge settings"
-        if kind and github.requires_ci_ok(committed):  # the ruleset waits for ci-ok on the branch (P8-S05)
-            waiting = _ruleset_waits(ctx, item, path, live)
-            if waiting is not None:
-                found.append(waiting)
-                if live is None:
-                    continue
+        label = f'ruleset "{github.RULESETS[kind][0]}"' if kind else "merge settings"
+        if kind and github.requires_ci_ok(committed):  # each branch waits for ci-ok there (P8-S05, P9-D01)
+            ready, waits, branch, waiting_refs = _ruleset_ready(ctx, item, path, committed)
+            if ready is None:
+                found.append(waits[0])
+                continue
+            if any(w.status == UNKNOWN for w in waits):
+                found += waits  # init holds the ruleset then: no comparison, so can't tell never blocks (P9-F01)
+                continue
+            if not ready:
+                waiting = _ruleset_waits(ctx, item, path, live, label, waits)
+                if waiting is not None:
+                    found.append(waiting)
+                    if live is None:
+                        continue
+            else:
+                # a branch still waiting, once another is protected: a warning (P9-D answer 5); one GitHub already
+                # protects stays in the ruleset, as init keeps it, and can't merge while live requires ci-ok (P9-F01)
+                kept = github.kept_refs(waiting_refs, live, branch)
+                found += _kept_findings(item, path, live, label, waits, waiting_refs, kept, branch)
+                committed = github.narrowed(committed, ready + kept)
         if live is None:
             found.append(_missing(c, item, f"{label} not applied on GitHub: {APPLY_GITHUB}", path, fix=APPLY))
             continue
@@ -928,30 +1042,103 @@ def _github_live(ctx: Context) -> list[Finding]:
     return found
 
 
-def _ruleset_waits(ctx: Context, item: str, path: str, live: object) -> Finding | None:
-    """While `swerepo-ci.yml` with its `ci-ok` job isn't on the default branch (review P8-S, change 3; P8-S05, P8-S10):
-    before the ruleset is applied, it waits; once a live ruleset is active and requires `ci-ok`, pull requests can't
-    merge. Can't tell is `?`, never blocking, under its own item (P8-S15). None when the workflow is there."""
+def _release_left(ctx: Context, item: str, path: str) -> list[Finding]:
+    """A live `swerepo-release` ruleset while no release branches are named (review P9-F02): a warning, since init
+    never deletes one. GET only."""
+    assert ctx.hub is not None
+    try:
+        live = ctx.hub.find_ruleset(github.RELEASE_RULESET_NAME)
+    except github.GitHubError as error:
+        return [Finding("github", item + ".live", UNKNOWN, f"can't read GitHub ({error})", path)]
+    if live is None:
+        return []
+    message = (f'ruleset "{github.RELEASE_RULESET_NAME}" is still on GitHub, but no release branches are named now: '
+               "delete it on GitHub if you don't need it")  # fmt: skip
+    fix = f'delete the "{github.RELEASE_RULESET_NAME}" ruleset in the repository\'s settings'
+    return [_missing("github", item + ".live", message, path, blocking=False, fix=fix)]
+
+
+def _ruleset_ready(
+    ctx: Context, item: str, path: str, committed: dict[str, Any]
+) -> tuple[list[str] | None, list[Finding], str, list[tuple[str, str, str]]]:
+    """The committed ruleset's ready refs, a finding for each branch still waiting (review P9-D01: a warning, or `?`
+    when its state can't be read, never blocking), GitHub's default branch, and the waiting refs as
+    `GitHub.readiness` gives them. (None, [a `?`], "", []) when GitHub's default branch can't be read."""
     assert ctx.hub is not None
     try:
         branch = str(ctx.hub.repo().get("default_branch") or "")
     except github.GitHubError as error:
-        return Finding("github", item + ".ci-ok", UNKNOWN, f"can't read GitHub ({error})", path)
+        return None, [Finding("github", item + ".ci-ok", UNKNOWN, f"can't read GitHub ({error})", path)], "", []
     if not ci.valid_folder(branch):  # never repeated unchecked, in a message or a fix (review P8-S13)
-        return Finding("github", item + ".ci-ok", UNKNOWN, "GitHub's default branch isn't a plain name", path)
-    status, why = ctx.hub.workflow_on(branch)
-    if status == github.READY:
+        unknown = Finding("github", item + ".ci-ok", UNKNOWN, "GitHub's default branch isn't a plain name", path)
+        return None, [unknown], "", []
+    ready, waiting = ctx.hub.readiness(committed, branch)
+    found = []
+    for ref, status, why in waiting:
+        name = github.ref_branch(ref, branch) or ref
+        if status == github.CANT_TELL:
+            found.append(Finding("github", item + ".ci-ok", UNKNOWN, f"ruleset and ci-ok on {name}: {why}", path))
+        else:
+            message = f"{name} is protected once swerepo-ci.yml is there ({why})"
+            fix = f"merge into {name}, then swerepo init --only github"
+            found.append(_missing("github", item + ".waiting", message, path, blocking=False, fix=fix))
+    return ready, found, branch, waiting
+
+
+def _kept_findings(
+    item: str,
+    path: str,
+    live: object,
+    label: str,
+    waits: list[Finding],
+    waiting: list[tuple[str, str, str]],
+    kept: list[str],
+    default: str,
+) -> list[Finding]:
+    """The waiting branches' findings once another branch is ready (review P9-F01): a branch GitHub already protects,
+    while the live ruleset is active and requires `ci-ok`, is blocking (its pull requests can't merge); the others
+    stay warnings."""
+    blocking = isinstance(live, dict) and live.get("enforcement") == "active" and github.requires_ci_ok(live)
+    found = []
+    for finding, (ref, _, why) in zip(waits, waiting, strict=True):
+        if not (blocking and ref in kept):
+            found.append(finding)
+            continue
+        name = github.ref_branch(ref, default) or ref
+        fix = f"restore swerepo-ci.yml's ci-ok job on {name}, or change the ruleset"
+        message = f"{label} is active on GitHub and requires ci-ok on {name}, but {why}: pull requests can't merge"
+        found.append(_missing("github", item + ".ci-ok", message, path, fix=fix))
+    return found
+
+
+def _ruleset_waits(
+    ctx: Context, item: str, path: str, live: object, label: str, waits: list[Finding]
+) -> Finding | None:
+    """While `swerepo-ci.yml` with its `ci-ok` job is on none of the ruleset's branches (review P8-S, change 3; P8-S05,
+    P8-S10; P9-D01): before the ruleset is applied, it waits; once a live ruleset is active and requires `ci-ok`, pull
+    requests can't merge. Can't tell is `?`, never blocking, under its own item (P8-S15)."""
+    first = waits[0] if waits else None
+    if first is None:
         return None
-    if status == github.CANT_TELL:
+    why = _why(first)
+    if first.status == UNKNOWN:
         return Finding("github", item + ".ci-ok", UNKNOWN, f"ruleset and ci-ok: {why}", path)
     blocking = isinstance(live, dict) and live.get("enforcement") == "active" and github.requires_ci_ok(live)
     if not blocking:  # not applied, not enforced, or not requiring ci-ok yet: applying the committed one waits (P8-S15)
-        message = f'ruleset "{github.RULESET_NAME}" waits: {why}'  # the same words as init's plan (P8-R, change 4)
+        message = f"{label} waits: {why}"  # the same words as init's plan (P8-R, change 4)
         return _missing("github", item, message, path, fix=RULESET_WAITS)
+    branch = first.message.split(" is protected once", 1)[0]
     fix = f"restore swerepo-ci.yml's ci-ok job on {branch}, or change the ruleset"
-    message = (f'ruleset "{github.RULESET_NAME}" is active on GitHub and requires ci-ok, but {why}: pull requests '
-               "can't merge")  # fmt: skip
+    message = f"{label} is active on GitHub and requires ci-ok, but {why}: pull requests can't merge"
     return _missing("github", item + ".ci-ok", message, path, fix=fix)
+
+
+def _why(finding: Finding) -> str:
+    """The reason in a waiting finding: what `GitHub.workflow_on` said, inside the brackets or after the colon."""
+    text = finding.message
+    if text.endswith(")") and " (" in text:
+        return text[text.index(" (") + 2 : -1]
+    return text.split(": ", 1)[-1]
 
 
 def _dependabot(ctx: Context) -> Finding:

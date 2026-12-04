@@ -1,6 +1,6 @@
 [project]
 name = "swerepo"
-version = "0.1.1.dev0"
+version = "0.2.0.dev0"
 description = "Set up a repository the way an AI-assisted team should work, and keep it that way."
 readme = "README.md"
 license = "Apache-2.0"  # ADR-20261119-7384
@@ -40,6 +40,7 @@ swerepo = "swerepo.cli:main"
 [dependency-groups]
 dev = [
     "pytest>=8",
+    "pytest-xdist>=3.6",  # runs the locked rules in parallel, inside SeamSpec's time limit (ADR-20261204-6772)
     "ruff>=0.6",
     "seamspec==0.1.2",  # governs this repository (ADR-20261119-6b94); upgrade on purpose
     "uv_build>=0.9.28,<0.10.0",  # the build backend, so a locked rule builds the wheel offline (ADR-20261124-41e9)
