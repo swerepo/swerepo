@@ -421,6 +421,38 @@
    "template": "ci/workflow@3"
   },
   {
+   "fingerprint": "730889b8242833b91c3d1389380b28dc4bb429ee5ae7c27048ee5286fd856b92",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "protected": "develop,release",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@3"
+  },
+  {
+   "fingerprint": "04bd980ba910d7d18a3b52f7efb9c179fe1e22c396c40a63285a6895ca08c9ae",
+   "inputs": {
+    "copilot_review": "true",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "protected": "develop,release/1.0,on,2026",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@3"
+  },
+  {
    "fingerprint": "fa29587e8e320051443c3e58d94ea843cf8dace25857fc772ff53262af16a134",
    "inputs": {
     "code_owner": "",
@@ -642,6 +674,51 @@
     "mode": "solo",
     "review_on_push": "false",
     "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/repo-settings@1"
+  },
+  {
+   "fingerprint": "a976a268a376b2993244980cd0e64e9ebcab76776819b186e897ee8e391dd834",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash,merge",
+    "merge_refs": "[\"refs/heads/release\"]",
+    "mode": "team",
+    "review_on_push": "true",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
+   },
+   "template": "github/repo-settings@1"
+  },
+  {
+   "fingerprint": "fa29587e8e320051443c3e58d94ea843cf8dace25857fc772ff53262af16a134",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/release/1.0\"]",
+    "mode": "solo",
+    "review_on_push": "true",
+    "squash_refs": "[\"refs/heads/develop\"]"
+   },
+   "template": "github/repo-settings@1"
+  },
+  {
+   "fingerprint": "fa29587e8e320051443c3e58d94ea843cf8dace25857fc772ff53262af16a134",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
    },
    "template": "github/repo-settings@1"
   },
@@ -871,6 +948,51 @@
    "template": "github/repo-settings@2"
   },
   {
+   "fingerprint": "ab4222edb05bd62e993a65ee6451a2dd4c2c99311de793522cc01d561c7f3e24",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash,merge",
+    "merge_refs": "[\"refs/heads/release\"]",
+    "mode": "team",
+    "review_on_push": "true",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
+   },
+   "template": "github/repo-settings@2"
+  },
+  {
+   "fingerprint": "e6157b3d8edfb83bd5ab53d25e0d0ea01f3dcff9e08e32432a1dcbd6dac35f5e",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/release/1.0\"]",
+    "mode": "solo",
+    "review_on_push": "true",
+    "squash_refs": "[\"refs/heads/develop\"]"
+   },
+   "template": "github/repo-settings@2"
+  },
+  {
+   "fingerprint": "e6157b3d8edfb83bd5ab53d25e0d0ea01f3dcff9e08e32432a1dcbd6dac35f5e",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
+   },
+   "template": "github/repo-settings@2"
+  },
+  {
    "fingerprint": "fba78aeded7bea1572a3d4a2781c42173a637a397a6016f26abab2211ab2de87",
    "inputs": {
     "code_owner": "",
@@ -1092,6 +1214,51 @@
     "mode": "solo",
     "review_on_push": "false",
     "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset-release@1"
+  },
+  {
+   "fingerprint": "476e03069aca3b397ecdd6c8c55d17835b0679901d85ad7105c41e165764145b",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash,merge",
+    "merge_refs": "[\"refs/heads/release\"]",
+    "mode": "team",
+    "review_on_push": "true",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
+   },
+   "template": "github/ruleset-release@1"
+  },
+  {
+   "fingerprint": "8a1d13845586e6ab0660e455c79c02f59e65de60c3c9a4dfcd97873c9426407d",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/release/1.0\"]",
+    "mode": "solo",
+    "review_on_push": "true",
+    "squash_refs": "[\"refs/heads/develop\"]"
+   },
+   "template": "github/ruleset-release@1"
+  },
+  {
+   "fingerprint": "626bd173aef14b2f25d04d95da15af730ce3a20cd36e53155feadd3e937db9b8",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
    },
    "template": "github/ruleset-release@1"
   },
@@ -1321,6 +1488,51 @@
    "template": "github/ruleset@1"
   },
   {
+   "fingerprint": "1d22a09432f4e43de196620f780bcc42528e69965f3d4a57baa532c4f098285a",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash,merge",
+    "merge_refs": "[\"refs/heads/release\"]",
+    "mode": "team",
+    "review_on_push": "true",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
+   },
+   "template": "github/ruleset@1"
+  },
+  {
+   "fingerprint": "8fc336a9bf569e6ed67a601b675cfac74d3fedd7d7b38fe9d06e3252b289c0a1",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/release/1.0\"]",
+    "mode": "solo",
+    "review_on_push": "true",
+    "squash_refs": "[\"refs/heads/develop\"]"
+   },
+   "template": "github/ruleset@1"
+  },
+  {
+   "fingerprint": "afabe90df9c156d43f5240fb25b33dd76bec8bd2537768ec76c20fe04cd63741",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
+   },
+   "template": "github/ruleset@1"
+  },
+  {
    "fingerprint": "8fc336a9bf569e6ed67a601b675cfac74d3fedd7d7b38fe9d06e3252b289c0a1",
    "inputs": {
     "code_owner": "",
@@ -1542,6 +1754,51 @@
     "mode": "solo",
     "review_on_push": "false",
     "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@2"
+  },
+  {
+   "fingerprint": "9f45b4b5421941efadaed171373f370121d8657c6eddca5d2e6322f585202103",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash,merge",
+    "merge_refs": "[\"refs/heads/release\"]",
+    "mode": "team",
+    "review_on_push": "true",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
+   },
+   "template": "github/ruleset@2"
+  },
+  {
+   "fingerprint": "1b22ddba80c296ad28b8b90d2f4f26e74413d35af3708a3e9834b73f07dcf1f6",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/release/1.0\"]",
+    "mode": "solo",
+    "review_on_push": "true",
+    "squash_refs": "[\"refs/heads/develop\"]"
+   },
+   "template": "github/ruleset@2"
+  },
+  {
+   "fingerprint": "2ef01ba31992b720bfd053180537b3f604b4e294ce24e3d0d045d432247e612d",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
    },
    "template": "github/ruleset@2"
   }

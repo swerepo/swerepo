@@ -37,14 +37,31 @@ def test_every_input_set_is_kept(tool):
     """Also those that render what another does: which inputs leave a render unchanged was released too (P8-F03)."""
     data = tool.snapshot("0.1.0")
     count = {t: sum(e["template"] == t for e in data["renders"]) for t in {e["template"] for e in data["renders"]}}
-    assert count["ci/workflow@2"] == len(tool._workflows()) and count["ci/pyproject@1"] == 5
+    unprotected = [inputs for inputs in tool._workflows() if not inputs.protected]  # @2 came before Phase 9
+    assert count["ci/workflow@2"] == len(unprotected) and count["ci/pyproject@1"] == 5
+    assert count["ci/workflow@3"] == len(tool._workflows())
     assert count["github/ruleset@1"] == count["github/repo-settings@1"] == len(tool._settings())
     keys = [(e["template"], json.dumps(e["inputs"], sort_keys=True)) for e in data["renders"]]
     assert len(set(keys)) == len(keys)
-    workflow = [e["fingerprint"] for e in data["renders"] if e["template"] == "ci/workflow@2"]
-    assert len(set(workflow)) == len(workflow)  # each workflow input set reaches a branch of its own
+    for version in ("ci/workflow@2", "ci/workflow@3"):
+        workflow = [e["fingerprint"] for e in data["renders"] if e["template"] == version]
+        assert len(set(workflow)) == len(workflow), version  # each workflow input set reaches a branch of its own
     merges = {e["inputs"]["merge_methods"] for e in data["renders"] if e["template"] == "github/repo-settings@1"}
     assert {"squash", "merge,rebase"} <= merges  # with and without squash, and rebase
+
+
+def test_it_covers_protected_branches_and_copilot_on_every_push(tool):
+    """Phase 9's inputs reach the snapshot: protected branches in the workflow, release refs and Copilot reviewing every
+    push in the rulesets (PR #38 review)."""
+    assert any(inputs.protected for inputs in tool._workflows())
+    assert any(inputs.protected and inputs.copilot_review for inputs in tool._workflows())
+    assert any(settings.merge_refs for settings in tool._settings())
+    assert any(len(settings.squash_refs) > 1 for settings in tool._settings())
+    assert any(settings.review_on_push for settings in tool._settings())
+    renders = tool.snapshot("0.2.0")["renders"]
+    assert any(e["inputs"].get("protected") for e in renders if e["template"].startswith("ci/workflow@"))
+    assert any(e["inputs"].get("review_on_push") == "true" for e in renders if e["template"].startswith("github/"))
+    assert any(e["inputs"].get("merge_refs", "[]") != "[]" for e in renders if e["template"].startswith("github/"))
 
 
 def test_it_writes_a_release_once_and_nothing_else(tool, tmp_path: Path, monkeypatch, capsys):

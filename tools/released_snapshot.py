@@ -39,6 +39,10 @@ def _workflows() -> list[ci.Inputs]:
         ci.Inputs("main", "uv sync --locked", base.python, "ruff", copilot_review=True),
         ci.Inputs("main", "uv sync", base.python, "gradual", swerepo="uvx swerepo==0.1.0", projects=[PROJECT],
                   copilot_review=True),
+        # Phase 9: protected branches, without and with the Copilot wait, and names YAML would misread (PR #38 review)
+        ci.Inputs("main", "uv sync --locked", base.python, "ruff", protected=["develop", "release"]),
+        ci.Inputs("main", "uv sync --locked", base.python, "ruff", copilot_review=True,
+                  protected=["develop", "release/1.0", "on", "2026"]),
     ]  # fmt: skip
 
 
@@ -52,7 +56,13 @@ def _settings() -> list[github.Settings]:
         github.Settings("team", "@owner", True, ("lint (web)", "test, macOS"), ("squash", "merge")),
         github.Settings("solo", None, False, (), ("merge", "rebase")),  # no squash, and rebase (review P8-F03)
         github.Settings("solo", "@owner", True, delete_branch_on_merge=True),  # branches deleted (review P8-R04)
-    ]
+        # Phase 9: an integration branch, release branches, Copilot on every push (PR #38 review)
+        github.Settings("team", "@owner", True, merge_methods=("squash", "merge"), review_on_push=True,
+                        squash_refs=(github.DEFAULT_REF, "refs/heads/develop"), merge_refs=("refs/heads/release",)),
+        github.Settings("solo", None, True, review_on_push=True, squash_refs=("refs/heads/develop",),
+                        merge_refs=(github.DEFAULT_REF, "refs/heads/release/1.0")),  # GitFlow's develop,main
+        github.Settings("team", "@org/team", False, squash_refs=(github.DEFAULT_REF, "refs/heads/develop")),
+    ]  # fmt: skip
 
 
 def _inputs(template_id: str) -> list[dict[str, str]]:
