@@ -17,11 +17,9 @@ What is being built now and next. The log of what each change did is in [progres
 ## Next
 
 - **Before the 0.2.0 release:**
-  - the GraphQL read of requested reviewers, checked on a real pull request where Copilot's review doesn't come;
-  - the security writes (private vulnerability reporting, secret scanning, push protection) on a trial repository;
-  - one work repository's `rules/branches/develop` read;
+  - the security contact and Python's build files (ADR-20261204-6fe7), found and checked in the owner's trial runs (rulesets, the Copilot wait, the security writes, the release ruleset, one work repository's rules);
   - then the release pull request (version, changelog, `tests/released/0.2.0.json`) and the tag.
-- **v0.3, Phases 10 to 12** (ADR-20261124-2452, moved from v0.2 by ADR-20261203-5e26).
+- **v0.3, Phases 10 to 12** (ADR-20261124-2452, moved from v0.2 by ADR-20261203-5e26), with the trials' findings for Phases 10 and 11 ([the list](progress/20261205-security-contact-and-gitignore.md#next)).
 - **Owner:**
   - yank `0.0.1` on PyPI (ADR-20261119-d68b), now that 0.1.0 is out;
   - pin the repository on your profile;

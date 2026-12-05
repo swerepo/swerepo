@@ -1079,8 +1079,22 @@ def has_github_remote(root: Path) -> bool:
     return github.repository(root) is not None
 
 
+# a page on the web that says how to report one (an internal page, the organisation's policy): https only, nothing that
+# would break the Markdown link or a terminal (ADR-20261204-6fe7)
+_CONTACT_LINK = re.compile(r"^https://[A-Za-z0-9.-]+(?::[0-9]+)?(?:/[^\s<>()\[\]\"'`\\]*)?$")
+CONTACT_HELP = (
+    "SECURITY.md says how to report a vulnerability privately: 'github' (GitHub's private vulnerability reporting, "
+    "no address published; public repositories only), an email address, a link to your organisation's page "
+    "(https://…), or 'placeholder' to decide later."
+)
+PRIVATE_GITHUB = (
+    "GitHub's private vulnerability reporting is only for public repositories, and this one is private: give an "
+    "email address, a link (https://…), or 'placeholder'"
+)
+
+
 def contact_text(contact: str) -> str:
-    """The reporting paragraph of SECURITY.md (ADR-20261122-a48e point 1)."""
+    """The reporting paragraph of SECURITY.md (ADR-20261122-a48e point 1, ADR-20261204-6fe7: a link too)."""
     if contact == "github":
         return (
             "Please report it privately through GitHub: on this repository's **Security** tab, choose "
@@ -1088,10 +1102,42 @@ def contact_text(contact: str) -> str:
         )
     if _CONTACT_EMAIL.fullmatch(contact):
         return f"Please email {contact}."
+    if _CONTACT_LINK.fullmatch(contact):
+        return f"Please report it privately as described at <{contact}>."
     return (
-        "_How to report a vulnerability privately is still to be decided: give an email address here, or turn on "
-        "GitHub's private vulnerability reporting and point to it._"
+        "_How to report a vulnerability privately is still to be decided: give an email address or a link here, or "
+        "turn on GitHub's private vulnerability reporting (public repositories) and point to it._"
     )
+
+
+def contact_problem(contact: str, private: bool | None) -> str | None:
+    """Why an answer to the security contact question can't be used, or None: it must be `github`, `placeholder`, an
+    email address or an https link, and `github` only where GitHub's private reporting exists (a public repository)."""
+    if contact == "github":
+        return PRIVATE_GITHUB if private is True else None
+    if contact == "placeholder" or _CONTACT_EMAIL.fullmatch(contact) or _CONTACT_LINK.fullmatch(contact):
+        return None
+    return "give 'github', an email address, a link (https://…) or 'placeholder'"
+
+
+def repository_private(root: Path) -> bool | None:
+    """Whether the repository on GitHub is private: True, False, or None without a github.com remote, `gh`, a login,
+    or an answer. GET only."""
+    hub = github.GitHub.connect(root) if has_github_remote(root) else None
+    if hub is None:
+        return None
+    try:
+        private = hub.repo().get("private")
+    except github.GitHubError:
+        return None
+    return private if isinstance(private, bool) else None
+
+
+def contact_default(root: Path, private: bool | None) -> str:
+    """The security contact when none is given: GitHub's private reporting on a public GitHub repository (or one whose
+    visibility can't be read), else a placeholder (ADR-20261204-6fe7: never pointing a private repository at a form that
+    doesn't exist there)."""
+    return "github" if has_github_remote(root) and private is not True else "placeholder"
 
 
 def _security(
@@ -1105,7 +1151,8 @@ def _security(
     if policy or ctx.exists("SECURITY.md"):
         actions.append(Action(c, KEEP, policy or "SECURITY.md", "yours"))
     else:
-        chosen = contact or ("github" if has_github_remote(ctx.root) else "placeholder")
+        private = repository_private(ctx.root) if ctx.read_github and has_github_remote(ctx.root) else None
+        chosen = contact if contact and not contact_problem(contact, private) else contact_default(ctx.root, private)
         action = _starter(ctx, c, "SECURITY.md", "security/policy", {**ctx.values, "contact": contact_text(chosen)})
         actions.append(action)
         if action.verb == CREATE:

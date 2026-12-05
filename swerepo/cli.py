@@ -26,6 +26,7 @@ from swerepo.init import (
     CANT_MERGE,
     CHANGED,
     CONFLICT,
+    CONTACT_HELP,
     CURRENT,
     HOST_NAMES,
     HOSTS,
@@ -41,9 +42,11 @@ from swerepo.init import (
     apply_github,
     apply_seamspec,
     code_owner_refusal,
-    has_github_remote,
+    contact_default,
+    contact_problem,
     make_plan,
     noreply_warning,
+    repository_private,
     resolve_components,
     seamspec_steps,
     write_earned_spec,
@@ -204,13 +207,17 @@ def _ask_lint() -> str:
 
 
 def _ask_contact(root: Path) -> str:
-    """Who to report vulnerabilities to, for SECURITY.md (ADR-20261122-a48e point 1)."""
-    default = "github" if has_github_remote(root) else "placeholder"
-    typer.echo(
-        "SECURITY.md says how to report a vulnerability privately: 'github' (GitHub's private vulnerability "
-        "reporting, no address published), an email address, or 'placeholder' to decide later."
-    )
-    return typer.prompt("Security contact", default=default).strip()
+    """Who to report vulnerabilities to, for SECURITY.md (ADR-20261122-a48e point 1): asked again until the answer is
+    one SECURITY.md can use, and never `github` on a private repository (ADR-20261204-6fe7)."""
+    private = repository_private(root)
+    default = contact_default(root, private)
+    typer.echo(CONTACT_HELP)
+    while True:
+        answer = typer.prompt("Security contact", default=default).strip()
+        problem = contact_problem(answer, private)
+        if problem is None:
+            return answer
+        typer.echo(problem)
 
 
 PROTECTED_HELP = ("github: the branch pull requests merge into, then release branches, comma-separated "

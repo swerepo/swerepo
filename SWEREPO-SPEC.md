@@ -190,7 +190,7 @@ The standard is versioned (`standard = 1` in v0.1) and listed in full here. Each
 
 ### 6.4 Security and privacy (component `security`)
 
-- `SECURITY.md`: how to report a vulnerability. The contact is asked for: GitHub's private vulnerability reporting (the default with a GitHub remote; no address is published, and the owner turns it on in the repository's settings), an email address, or a placeholder to fill in (ADR-20261122-a48e). Written once; the person's from then on.
+- `SECURITY.md`: how to report a vulnerability. The contact is asked for: GitHub's private vulnerability reporting (no address is published; the default with a GitHub remote unless GitHub says the repository is private, since the feature exists on public repositories only), an email address, a link to the team's own page (`https://…`), or a placeholder to fill in (ADR-20261122-a48e, ADR-20261204-6fe7). The question asks again until the answer is one of these, and refuses `github` on a private repository. Written once; the person's from then on.
 - A privacy check (`.github/workflows/swerepo-privacy.yml` and the same check locally as `swerepo check --only security`): no personal email addresses, no home-folder paths, no obvious secrets (private keys and well-known token formats) in tracked files and in untracked files git would add. `[privacy] allow_paths` globs read as git's (`*` within a folder, `**` across folders). Findings name the file and line, never what was found. When every finding is an address or a path, `init`'s plan also says how to clear a placeholder: a reserved example domain, the `swerepo: allow-privacy` marker, or `[privacy] allow_paths` (never with a key among them, and never in `check`'s finding, which names places only; ADR-20261125-5f22). Lesson from SessionWalk, where personal details had to be removed from history. The workflow needs a SWERepo it can install, as the `governance` job does (§15); on pull requests, `governance` reports the same findings inside `ci-ok`.
   - **Allowed by default:** noreply addresses (`users.noreply.github.com`), reserved example domains (`example.com`, `example.org`, …), emails in `[project].authors` and `maintainers` in `pyproject.toml`, the contact in `SECURITY.md`, and placeholder home paths (`/Users/me`, `/home/user`, `C:\Users\you`, `~`).
   - **Allowed by the person:** files or globs listed under `[privacy] allow_paths` in `.swerepo.toml`, and a single line marked with a `swerepo: allow-privacy` comment. Allowances name files, never the addresses themselves, so no personal data goes into `.swerepo.toml`.
@@ -202,7 +202,7 @@ The standard is versioned (`standard = 1` in v0.1) and listed in full here. Each
   - **Fails closed** when SWERepo can't run. `git push --no-verify` skips it on purpose.
   - **Per clone:** hooks aren't tracked, so each clone installs its own; locally, `check` reminds as a warning, never with `--ci`.
 - **GitHub's secret scanning and push protection, and private vulnerability reporting** (free on public repositories): read from GitHub and, when off, each offered with its own request and turned on only after its own yes, like Dependabot's switches (§12, review P9-D change 5); `check` reports whether they are on when it can read the setting.
-- `.gitignore` entries for local secrets and machine-specific files (`.env`, editor and agent machine configs), in a marked block.
+- `.gitignore` entries for local secrets and machine-specific files (`.env`, editor and agent machine configs), and Python's compiled files and virtual environments (`__pycache__/`, `*.py[cod]`, `.venv/`: a compiled file keeps its source's full path, which the privacy scan can't read), in a marked block (`security/gitignore@2`, ADR-20261204-6fe7).
 
 ### 6.5 Documents (component `docs`)
 
@@ -742,6 +742,7 @@ v0.2's Phase 9 and the changes first planned as 0.1.1 (review P9-D; ADR-20261203
 6. **Private vulnerability reporting, secret scanning and push protection** turned on through the API, each after its own yes, where `security` is set up (§6.4, §12; review P9-F04).
 7. **`check` follows `init` on `ruleset-release.json`:** warnings once no release branches are named, a failure for a missing file or one naming a `swerepo` branch (§12; review P9-F02).
 8. **`--protected-branches none`** goes back to the default branch alone (§7; review P9-F05).
+9. **`SECURITY.md`'s contact follows the repository's visibility and takes a link;** the `.gitignore` block ignores Python's compiled files and virtual environments (`security/gitignore@2`) (§6.4; ADR-20261204-6fe7, from the owner's trial before the release).
 
 ### 0.21 → 0.22
 

@@ -16,6 +16,8 @@ All notable changes to this project are documented here. The format is based on 
 - Every workflow SWERepo writes runs on pushes to every protected branch, and the agent instructions name the protected branches and where pull requests go (unchanged without protected branches).
 - CI's `copilot-review` reads the rules of every protected branch, never counts a pending review, and after its 20-minute wait says whether Copilot was asked at all.
 - `check` warns about a `ruleset-release.json`, or a `swerepo-release` ruleset on GitHub, left once no release branches are named, and fails when the two ruleset files name one branch.
+- `SECURITY.md`'s security contact defaults to GitHub's private reporting only on a public repository (the feature doesn't exist on private ones), accepts a link to a team's own page (`https://…`), and is asked again until the answer can be used.
+- SWERepo's `.gitignore` block also ignores Python's compiled files and virtual environments (`__pycache__/`, `*.py[cod]`, `.venv/`): a compiled file keeps its source's full path. `swerepo update` brings it to existing repositories.
 
 ## [0.1.0] - 2026-12-03
 
