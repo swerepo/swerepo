@@ -12,13 +12,15 @@ What is being built now and next. The log of what each change did is in [progres
 
 30 SeamSpec rules are in force.
 
-**v0.2 (0.2.0) is built, not yet released:** Phase 9 and the changes first planned as 0.1.1 (ADR-20261203-5e26) are merged ([PR #33](https://github.com/swerepo/swerepo/pull/33), 2026-12-04): protected `develop` and `release` branches with two rulesets, Copilot on every push, Copilot detection, and the security settings through the API. The design was reviewed as P9-D and accepted (ADR-20261203-f409); Gemini's code review (P9-F, two rounds) and Copilot's review of the pull request are closed ([review](reviews/phase-9.md)). The owner approved `inv_ebe83d45` and `inv_e2e894f0` in place of `inv_58e3f45e` and `inv_b5d32550`, and the locked rules now run in parallel with pytest-xdist (ADR-20261204-6772), each locked test writing only in its own temporary folder (SeamSpec decision ADR-20261204-6669, accepted). The version is `0.2.0.dev0`.
+**v0.2 (0.2.0) is ready for release:** Phase 9 and the changes first planned as 0.1.1 (ADR-20261203-5e26) are merged ([PR #33](https://github.com/swerepo/swerepo/pull/33), 2026-12-04): protected `develop` and `release` branches with two rulesets, Copilot on every push, Copilot detection, and the security settings through the API. The design was reviewed as P9-D and accepted (ADR-20261203-f409); Gemini's code review (P9-F, two rounds) and Copilot's review of the pull request are closed ([review](reviews/phase-9.md)). The owner approved `inv_ebe83d45` and `inv_e2e894f0` in place of `inv_58e3f45e` and `inv_b5d32550`, and the locked rules now run in parallel with pytest-xdist (ADR-20261204-6772), each locked test writing only in its own temporary folder (SeamSpec decision ADR-20261204-6669, accepted). Checked in the owner's trial runs and fixed before release ([PR #37](https://github.com/swerepo/swerepo/pull/37), ADR-20261204-6fe7); `filelock` moved to 4.3.0 for its advisories ([PR #34](https://github.com/swerepo/swerepo/pull/34)). The version is `0.2.0`: the release pull request is open, and the tag and the publish are the owner's.
 
 ## Next
 
-- **Before the 0.2.0 release:**
-  - the security contact and Python's build files (ADR-20261204-6fe7), found and checked in the owner's trial runs (rulesets, the Copilot wait, the security writes, the release ruleset, one work repository's rules);
-  - then the release pull request (version, changelog, `tests/released/0.2.0.json`) and the tag.
+- **The 0.2.0 release (the owner):** merge the release pull request, push the tag `v0.2.0` on the merged commit, approve the `publish` job.
+- **After 0.2.0:**
+  - move the version to `0.3.0.dev0`;
+  - Dependabot's [#31](https://github.com/swerepo/swerepo/pull/31): `uv_build` 0.13 adds `pyproject.toml.orig` to the sdist, which `inv_3f05e701` refuses: keep it out of the sdist, or supersede the rule (the owner's decision);
+  - Dependabot's [#12](https://github.com/swerepo/swerepo/pull/12): its CI ran with the old `copilot-review` job and needs a fresh run (`@dependabot rebase`).
 - **v0.3, Phases 10 to 12** (ADR-20261124-2452, moved from v0.2 by ADR-20261203-5e26), with the trials' findings for Phases 10 and 11 ([the list](progress/20261205-security-contact-and-gitignore.md#next)).
 - **Owner:**
   - yank `0.0.1` on PyPI (ADR-20261119-d68b), now that 0.1.0 is out;
@@ -40,7 +42,7 @@ What is being built now and next. The log of what each change did is in [progres
 | 7 | `seamspec` and the hygiene rule pack | done ([PR #20](https://github.com/swerepo/swerepo/pull/20), [review](reviews/phase-7.md)) |
 | 8 | native `SPEC.md`; six components (no `openspec`, no `release`); this repository's release workflow and rules; dogfooding; `0.1.0` | released as 0.1.0 ([review](reviews/phase-8.md); design: [PR #21](https://github.com/swerepo/swerepo/pull/21); release: [PR #30](https://github.com/swerepo/swerepo/pull/30)) |
 | | **v0.2** (ADR-20261203-5e26) | |
-| 9 | Enterprise multi-branch governance: `develop` and `release` protected, `--protected-branches`, squash and merge commits; with the changes first planned as 0.1.1 | done ([PR #33](https://github.com/swerepo/swerepo/pull/33), [review](reviews/phase-9.md)); release 0.2.0 to come |
+| 9 | Enterprise multi-branch governance: `develop` and `release` protected, `--protected-branches`, squash and merge commits; with the changes first planned as 0.1.1 | done ([PR #33](https://github.com/swerepo/swerepo/pull/33), [review](reviews/phase-9.md)); released as 0.2.0 |
 | | **v0.3** (ADR-20261203-5e26) | |
 | 10 | Multi-service monorepos and federated ADRs: `adr new --scope`, two-tier ADRs | |
 | 11 | Broader Python and ergonomics for agents: Poetry, `requirements.txt`, `--typecheck`, `progress new`, changelog fragments, `--pr`, editor wrappers | |

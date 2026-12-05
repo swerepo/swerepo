@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format is based on 
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-05
+
+Protected `develop` and `release` branches, Copilot's review on every push, and GitHub's security settings, for teams that work through an integration branch. Alpha: the standard may still change before 1.0. Upgrade with `uv tool upgrade swerepo`, then run `swerepo update` in each repository.
+
 ### Added
 
 - **Protected `develop` and `release` branches** (`--protected-branches develop,release` on `init` and `update`; `none` goes back to the default branch alone): `develop` is protected like the default branch, squash merges only; `release` by a second ruleset, `swerepo-release`, merge commits only. `swerepo-setup` starts from `develop`, and the setup pull request targets it. Each ruleset is applied once `swerepo-ci.yml` is on its branches, with only those that have it.
