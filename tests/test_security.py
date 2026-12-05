@@ -55,9 +55,16 @@ class TestPolicy:
         assert expected in (project / "SECURITY.md").read_text()
 
     def test_a_link_is_a_contact_and_github_isnt_one_on_a_private_repository(self):
-        link = "https://security.example.com/report"
-        assert contact_problem(link, True) is None
-        assert contact_text(link) == f"Please report it privately as described at <{link}>."
+        # a query or fragment straight after the host, and a link holding an address, are links (PR #37 review)
+        for link in (
+            "https://security.example.com/report",
+            "https://security.example.com?report=1",
+            "https://security.example.com#report",
+            "https://example.com/report?contact=security@example.com",
+        ):
+            assert contact_problem(link, True) is None, link
+            assert contact_text(link) == f"Please report it privately as described at <{link}>.", link
+        assert contact_text("security@example.com") == "Please email security@example.com."
         assert contact_problem("github", True) == PRIVATE_GITHUB
         assert contact_problem("github", False) is None and contact_problem("github", None) is None
         for typo in ("githb", "http://security.example.com", "https://example.com/a b", "https://x.com/<script>"):

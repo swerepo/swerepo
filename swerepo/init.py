@@ -1081,7 +1081,7 @@ def has_github_remote(root: Path) -> bool:
 
 # a page on the web that says how to report one (an internal page, the organisation's policy): https only, nothing that
 # would break the Markdown link or a terminal (ADR-20261204-6fe7)
-_CONTACT_LINK = re.compile(r"^https://[A-Za-z0-9.-]+(?::[0-9]+)?(?:/[^\s<>()\[\]\"'`\\]*)?$")
+_CONTACT_LINK = re.compile(r"^https://[A-Za-z0-9.-]+(?::[0-9]+)?(?:[/?#][^\s<>()\[\]\"'`\\]*)?$")
 CONTACT_HELP = (
     "SECURITY.md says how to report a vulnerability privately: 'github' (GitHub's private vulnerability reporting, "
     "no address published; public repositories only), an email address, a link to your organisation's page "
@@ -1100,10 +1100,10 @@ def contact_text(contact: str) -> str:
             "Please report it privately through GitHub: on this repository's **Security** tab, choose "
             "**Report a vulnerability**."
         )
+    if _CONTACT_LINK.fullmatch(contact):  # first: a link may hold an address (`?contact=security@example.com`, PR #37)
+        return f"Please report it privately as described at <{contact}>."
     if _CONTACT_EMAIL.fullmatch(contact):
         return f"Please email {contact}."
-    if _CONTACT_LINK.fullmatch(contact):
-        return f"Please report it privately as described at <{contact}>."
     return (
         "_How to report a vulnerability privately is still to be decided: give an email address or a link here, or "
         "turn on GitHub's private vulnerability reporting (public repositories) and point to it._"
