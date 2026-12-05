@@ -15,6 +15,7 @@ from repo_helpers import commit, git, git_init, make
 from typer.testing import CliRunner
 
 from swerepo import branches, ci, github, rebuild
+from swerepo import init as init_module
 from swerepo.check import run_check
 from swerepo.cli import app
 from swerepo.init import apply, apply_github, make_plan
@@ -700,3 +701,17 @@ def test_github_alone_asks_on_a_repository_set_up_with_security(tmp_path: Path, 
     no = make_plan(root, only=["github"], skip=["security"], hosts=[], mode="solo", code_owner="@dev",
                    copilot_review=True, apply_github=True)  # fmt: skip
     assert not SECURITY_SETTINGS & set(no.github_apply)
+
+
+@pytest.mark.parametrize("private", [True, False])
+def test_the_security_contact_reads_the_repositorys_visibility_from_github(tmp_path: Path, monkeypatch, private):
+    # the 0.2 trial: GitHub's private reporting exists on public repositories only, so a private one never defaults
+    # to it (GET only)
+    root = _repo(tmp_path)
+    hub = Hub(tmp_path, monkeypatch)
+    hub.set(f"GET repos/{SLUG}", {**hub.responses[f"GET repos/{SLUG}"], "private": private})
+    assert init_module.repository_private(root) is private
+    plan = make_plan(root, only=["security"], hosts=[])
+    policy = next(a for a in plan.actions if a.path == "SECURITY.md")
+    assert ("still to be decided" in policy.content) is private
+    assert hub.sent() == []

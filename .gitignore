@@ -40,4 +40,8 @@ BRAINDUMP.md
 Thumbs.db
 .idea/
 .claude/settings.local.json
+# Python's compiled files and virtual environments: never committed (a compiled file keeps its source's full path)
+__pycache__/
+*.py[cod]
+.venv/
 # swerepo:end

@@ -39,9 +39,9 @@ written = "43dca72e73e2b799d5a93075eef031b4279518e5d6336627e6d3fd95d35eabf1"
 inputs = {}
 
 [blocks.".gitignore"]
-template = "security/gitignore@1"
-rendered = "ab6e322c5609af224e19b118e3c953fd1ece1b4152c3d61ce7dc095795fa19cd"
-written = "ab6e322c5609af224e19b118e3c953fd1ece1b4152c3d61ce7dc095795fa19cd"
+template = "security/gitignore@2"
+rendered = "0322b81864cd78e3752ac852f5f326a2c6adff7bd8600df1ea485777c07f7461"
+written = "0322b81864cd78e3752ac852f5f326a2c6adff7bd8600df1ea485777c07f7461"
 inputs = {}
 
 [blocks.".github/copilot-instructions.md"]
