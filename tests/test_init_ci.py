@@ -81,7 +81,7 @@ class TestWorkflow:
         inputs = ci.Inputs(values["default_branch"], values["ci_install"], values["python"], values["lint"],
                            swerepo=values["governance_command"], seamspec=state.tools["seamspec"])  # fmt: skip
         template_id, text = ci.render_workflow(TemplateStore(), inputs)
-        assert state.files()[WORKFLOW].template == template_id == "ci/workflow@3"
+        assert state.files()[WORKFLOW].template == template_id == "ci/workflow@4"
         assert (project / WORKFLOW).read_text() == text  # `update` can rebuild it from what's recorded
 
     def test_no_lock_file_no_python_declared_and_missing_tools(self, tmp_path: Path):
@@ -224,11 +224,14 @@ class TestProjects:
         with pytest.raises(UsageError, match="--projects"):
             make_plan(monorepo, only=["ci"], hosts=[], projects=[given])
 
-    def test_projects_need_the_ci_component(self, monorepo: Path):
-        with pytest.raises(UsageError, match="needs the ci component"):
-            make_plan(monorepo, only=["docs"], hosts=[], projects=["services/api"])
-        result = CliRunner().invoke(app, ["init", "--path", str(monorepo), "--only", "docs", "--projects", "x"])
+    def test_projects_need_a_component_that_lists_them(self, monorepo: Path):
+        # review P10-D03 point 1: ci, docs, agents or github take --projects (a staged setup lists them early)
+        with pytest.raises(UsageError, match="needs ci, docs, agents or github"):
+            make_plan(monorepo, only=["security"], hosts=[], projects=["services/api"])
+        result = CliRunner().invoke(app, ["init", "--path", str(monorepo), "--only", "security", "--projects", "x"])
         assert result.exit_code == 2
+        apply(make_plan(monorepo, only=["docs"], hosts=[], projects=["services/api"]), monorepo)
+        assert State.load(monorepo).projects_listed == ["services/api"]
 
 
 class TestCommandLine:

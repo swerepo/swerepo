@@ -678,14 +678,44 @@ class TestTheOwnersAnswers:
         assert "Turn on Dependabot security updates?" not in done.output
         assert "need Dependabot alerts on first: not asked" in done.output and self.puts(fake) == []
 
+    def test_alerts_that_dont_come_on_hold_the_security_updates_question_back(self, tmp_path: Path, monkeypatch):
+        """Review P10-F03: alerts said yes to but refused (a policy: not a stopping refusal), so security updates
+        aren't asked, nor left as a step that can be applied now."""
+        root, fake = self.project(tmp_path, monkeypatch, alerts_first=True)
+        fake.fail(f"PUT repos/{SLUG}/vulnerability-alerts", 422, "Disabled by policy")
+        assert run("init", "--path", str(root), "--only", "github", "--code-owner", "@dev", "--yes").exit_code == 0
+        # Apply? yes; the ruleset no, the merge settings no, Dependabot alerts yes: then nothing more to answer
+        done = run("init", "--path", str(root), "--only", "github", terminal=True, monkeypatch=monkeypatch,
+                   given="y\nn\nn\ny\n")  # fmt: skip
+        assert done.exit_code == 0, done.output
+        assert self.puts(fake) == [f"repos/{SLUG}/vulnerability-alerts"]
+        assert "Turn on Dependabot security updates?" not in done.output
+        assert "need Dependabot alerts on first: not asked" in done.output
+
+    def test_a_held_question_leaves_no_step_to_apply_again(self, tmp_path: Path, monkeypatch):
+        """Review P10-F08: everything said yes to and alerts refused by a policy: security updates are held back, and
+        "What's left" has no "apply GitHub's settings" step, only the alerts' own step by hand."""
+        root, fake = self.project(tmp_path, monkeypatch, alerts_first=True)
+        fake.fail(f"PUT repos/{SLUG}/vulnerability-alerts", 422, "Disabled by policy")
+        assert run("init", "--path", str(root), "--only", "github", "--code-owner", "@dev", "--yes").exit_code == 0
+        # Apply? yes; the ruleset, the merge settings and Dependabot alerts: yes
+        done = run("init", "--path", str(root), "--only", "github", terminal=True, monkeypatch=monkeypatch,
+                   given="y\ny\ny\ny\n")  # fmt: skip
+        assert done.exit_code == 0, done.output
+        assert "need Dependabot alerts on first: not asked" in done.output
+        assert "apply GitHub's settings" not in done.output, done.output
+        assert "by hand: turn on Dependabot alerts (Settings → Advanced Security)" in done.output
+
     def test_refused_alerts_hold_security_updates_back(self, tmp_path: Path, monkeypatch):
         root, fake = self.project(tmp_path, monkeypatch)
         fake.fail(f"PUT repos/{SLUG}/vulnerability-alerts", 403, "Must have admin rights to Repository.")
         done = run(*self.APPLY, "--path", str(root))
-        assert done.exit_code == 0, done.output
+        # missing rights: explained, nothing more sent, and the run fails since applying was asked (review P10-D02)
+        assert done.exit_code == 1, done.output
         assert self.puts(fake) == [f"repos/{SLUG}/vulnerability-alerts"]  # security updates never sent
-        assert "by hand: turn on Dependabot alerts (Settings → Advanced Security)" in done.output
-        assert "Dependabot security updates not turned on: Dependabot alerts must be on first" in done.output
+        assert "Dependabot alerts not applied: needs a repository admin, or a role that can edit rules" in done.output
+        assert "by hand: needs a repository admin, or a role that can edit rules: ask one to run" in done.output
+        assert "What's left" in done.output  # the run still ends with the steps (P10-D09 point 1)
 
     def test_githubs_422_means_alerts_first_not_a_refusal(self, tmp_path: Path, monkeypatch):
         root, fake = self.project(tmp_path, monkeypatch, alerts_first=True)
@@ -721,7 +751,8 @@ class TestTheReminder:
         lines = self.build(before_merge=["add the tools CI runs: uv add --dev pytest"]).render()
         assert lines[:2] == ["What's left", "  Before merging"]
         assert "    3. add the tools CI runs: uv add --dev pytest" in lines and "  After merging" in lines
-        assert lines[-1].endswith("Dependabot and the security settings): swerepo init --only github")
+        # after merging: back to the branch it merged into, up to date, then the command (review P10-D, change B.2)
+        assert lines[-1].endswith("security settings): git switch main && git pull && swerepo init --only github")
 
     def test_the_command_follows_the_run(self):
         assert "--yes --apply-github" in self.build(interactive=False).render()[-1]
@@ -734,7 +765,8 @@ class TestTheReminder:
 
     def test_colour_only_in_a_real_terminal(self, monkeypatch):
         coloured = "\n".join(self.build().render(colour=True))
-        assert "\x1b[1mWhat's left" in coloured and "\x1b[36mswerepo init --only github\x1b[0m" in coloured
+        command = "\x1b[36mgit switch main && git pull && swerepo init --only github\x1b[0m"
+        assert "\x1b[1mWhat's left" in coloured and command in coloured
         assert "\x1b" not in "\n".join(self.build().render(colour=False))
 
         class Tty:

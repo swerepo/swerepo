@@ -16,7 +16,7 @@ import shutil
 import subprocess
 import urllib.parse
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -55,6 +55,58 @@ class GitHubError(RuntimeError):
 
 
 @dataclass(frozen=True)
+class Explained:
+    """A refusal from GitHub in plain words (review P10-D, changes C.3 and D.1): `cause`, the next step, and whether
+    it stops the run's other GitHub writes (`stops`: they would be refused the same way). `kind`: "free", "sso",
+    "rights", "organisation" or "other". An organisation's enforced setting is a note, never a failure."""
+
+    kind: str
+    cause: str
+    next_step: str
+    stops: bool
+
+    @property
+    def failure(self) -> bool:
+        return self.kind != "organisation"
+
+    def text(self) -> str:
+        return f"{self.cause}: {self.next_step}" if self.next_step else self.cause
+
+
+FREE = "Upgrade to GitHub Pro"
+_RIGHTS = ("must have admin rights", "resource not accessible by integration", "resource not accessible by personal")
+_ORGANISATION = (
+    "enforced by",
+    "organization policy",
+    "organisation policy",
+    "security configuration",
+    "set by the organization",
+    "managed by",  # "… managed by the enterprise" (review P10-F, answer 1)
+    "enterprise policy",
+)
+
+
+def explain(error: GitHubError, *, write: bool = False) -> Explained:
+    """What GitHub's refusal means and what to do (review P10-D, change C.3: one place for `init`, `update` and
+    `check`). `write`: the refused request was a change, so a 404 means missing rights (GitHub hides what a person
+    can't change), not a missing thing. Never repeats a token or a local path: the message is gh's, already clean."""
+    text = str(error)
+    lower = text.lower()
+    if FREE in text:
+        step = "make the repository public or upgrade, then run swerepo init --only github"
+        return Explained("free", "rulesets need a public repository or a paid plan (GitHub Free)", step, True)
+    if "saml" in lower:
+        step = "run gh auth refresh -h github.com, then authorise the organisation in the browser"
+        return Explained("sso", "gh isn't authorised for this organisation's single sign-on", step, True)
+    if any(sign in lower for sign in _ORGANISATION):
+        return Explained("organisation", "set by your organisation", "nothing to do here", False)
+    if any(sign in lower for sign in _RIGHTS) or (write and error.status in (403, 404)):
+        step = "ask one to run swerepo init --only github"
+        return Explained("rights", "needs a repository admin, or a role that can edit rules", step, True)
+    return Explained("other", text, "", False)
+
+
+@dataclass(frozen=True)
 class Settings:
     """What the ruleset is built from (recorded in `.swerepo.toml`: `mode`, `[github]`)."""
 
@@ -70,6 +122,20 @@ class Settings:
     squash_refs: tuple[str, ...] = (DEFAULT_REF,)
     merge_refs: tuple[str, ...] = ()
     review_on_push: bool = False
+    # Phase 10: Copilot's review is advisory when chosen: CI waits only while a review is coming, and no ruleset rule
+    # requests it (review P10-D, change E; P10-D01 point 4). Only with `copilot_review`.
+    copilot_advisory: bool = False
+
+    @property
+    def copilot_rule(self) -> bool:
+        """Whether the ruleset requests Copilot's review: chosen, and not advisory (P10-D04 point 4)."""
+        return self.copilot_review and not self.copilot_advisory
+
+    @property
+    def resolve_threads(self) -> bool:
+        """Whether every review thread must be resolved before merging: in team mode, or with Copilot not off, so
+        advisory still asks for it (P10-D04 point 4)."""
+        return self.mode == "team" or self.copilot_review
 
 
 def ref(branch: str, default: str) -> str:
@@ -178,13 +244,86 @@ def _ruleset_release_v1(settings: Settings) -> dict[str, Any]:
     return ruleset
 
 
+def _ruleset_v3(settings: Settings) -> dict[str, Any]:
+    """As @2, with Copilot's review advisory when chosen: no `copilot_code_review` rule, while every review thread
+    must still be resolved (review P10-D, change E; P10-D04 point 4, P10-D08). Without advisory, what @2 builds."""
+    ruleset = _ruleset_v2(replace(settings, copilot_review=settings.copilot_rule, copilot_advisory=False))
+    for rule in ruleset["rules"]:
+        if rule["type"] == "pull_request":
+            rule["parameters"]["required_review_thread_resolution"] = settings.resolve_threads
+    return ruleset
+
+
+def _ruleset_release_v2(settings: Settings) -> dict[str, Any]:
+    """As `ruleset-release@1`, built on `ruleset@3`: Copilot's review advisory when chosen (P10-D08)."""
+    ruleset = _ruleset_v3(settings)
+    for rule in ruleset["rules"]:
+        if rule["type"] == "pull_request":
+            rule["parameters"]["allowed_merge_methods"] = ["merge"]
+    ruleset["name"] = RELEASE_RULESET_NAME
+    ruleset["conditions"]["ref_name"]["include"] = list(settings.merge_refs)
+    return ruleset
+
+
 BUILDERS: dict[str, Callable[[Settings], dict[str, Any]]] = {
     "github/ruleset@1": _ruleset_v1,
     "github/ruleset@2": _ruleset_v2,
+    "github/ruleset@3": _ruleset_v3,
     "github/ruleset-release@1": _ruleset_release_v1,
+    "github/ruleset-release@2": _ruleset_release_v2,
     "github/repo-settings@1": _repo_settings_v1,
     "github/repo-settings@2": _repo_settings_v2,
 }
+
+
+# --- Dependabot, assembled in code from 0.3.0 (review P10-D, change A.7; P10-D03 point 2, P10-D13) ---------------
+
+DEPENDABOT_TEMPLATE = "github/dependabot"
+DEPENDABOT_V3 = f"{DEPENDABOT_TEMPLATE}@3"
+PYTHON_ECOSYSTEMS = ("uv", "pip")
+_DEPENDABOT_HEAD = """\
+# Written by SWERepo (SWEREPO-SPEC §6.1). Weekly updates for GitHub Actions and Python dependencies, the root's and
+# each listed project's, each new version proposed once it is a week old: a broken or malicious release is usually
+# caught and pulled by then (ADR-20261123-cc8d). Security updates don't wait. Python's minor and patch updates come as
+# one pull request per folder; each major version, and each action's update (a new pinned commit that runs in CI),
+# stays a pull request of its own.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+"""
+_DEPENDABOT_PYTHON = """\
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+"""
+
+
+def dependabot_v3(folders: dict[str, list[str]]) -> str:
+    """`github/dependabot@3`: GitHub Actions, then one entry per Python ecosystem with folders (`uv`, then `pip`),
+    each with `directory: /` for a single `/` and `directories:` otherwise. Every line of an entry is indented under
+    it, each with the week-long cooldown (inv_abcc9759)."""
+    text = _DEPENDABOT_HEAD
+    for ecosystem in PYTHON_ECOSYSTEMS:
+        listed = folders.get(ecosystem) or []
+        if not listed:
+            continue
+        text += f"  - package-ecosystem: {ecosystem}\n"
+        if listed == ["/"]:
+            text += "    directory: /\n"
+        else:
+            text += "    directories:\n" + "".join(f"      - {json.dumps(folder)}\n" for folder in listed)
+        text += _DEPENDABOT_PYTHON
+    return text
 
 
 def is_builder(template_id: str) -> bool:
@@ -255,6 +394,82 @@ def readable_owner(token: str) -> bool:
 # here (it exists, and access can be granted: `init` notes it); or can't tell (`init` notes it, `check` shows `?`)
 OWNER_OK, OWNER_WRONG, OWNER_ACCESS, OWNER_UNKNOWN = "ok", "wrong", "access", "unknown"
 REPOSITORY_JSON = "application/vnd.github.v3.repository+json"  # the team-access read's body with permissions
+
+
+MERGE_METHODS = ("merge", "squash", "rebase")
+
+
+def organisation_rules(rules: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The organisation's rules among a branch's active rules (`ruleset_source_type`, read by GET; review P10-D,
+    change D.2): shown, never managed."""
+    return [rule for rule in rules if rule.get("ruleset_source_type") == "Organization"]
+
+
+def describe_rules(rules: list[dict[str, Any]]) -> str:
+    """A branch's organisation rules in a few words: "1 approval, code owners, CodeQL" (change D.2)."""
+    words: list[str] = []
+    for rule in rules:
+        kind, params = rule.get("type"), rule.get("parameters") or {}
+        if kind == "pull_request":
+            count = params.get("required_approving_review_count")
+            if isinstance(count, int) and count > 0:
+                words.append(f"{count} approval{'' if count == 1 else 's'}")
+            if params.get("require_code_owner_review") is True:
+                words.append("code owners")
+            if params.get("required_review_thread_resolution") is True:
+                words.append("resolved threads")
+            methods = params.get("allowed_merge_methods")
+            if isinstance(methods, list) and methods and set(methods) != set(MERGE_METHODS):
+                words.append(" or ".join(str(m) for m in methods) + " only")
+        elif kind == "code_scanning":
+            tools = [str(t.get("tool")) for t in params.get("code_scanning_tools") or [] if isinstance(t, dict)]
+            words.append(", ".join(tools) if tools else "code scanning")
+        elif kind == "required_status_checks":
+            words.append("required checks")
+        elif kind == "copilot_code_review":
+            words.append("Copilot review")
+        elif kind == "deletion":
+            words.append("no deletion")
+        elif kind == "non_fast_forward":
+            words.append("no force push")
+        elif isinstance(kind, str):
+            words.append(kind.replace("_", " "))
+    return ", ".join(dict.fromkeys(words)) or "rules"
+
+
+def organisation_methods(rules: list[dict[str, Any]]) -> set[str]:
+    """The merge methods the organisation's `pull_request` rules leave: all three where a rule doesn't say (an older
+    ruleset without `allowed_merge_methods`, review P10-D05 point 1), intersected across its rules."""
+    allowed = set(MERGE_METHODS)
+    for rule in organisation_rules(rules):
+        if rule.get("type") != "pull_request":
+            continue
+        methods = (rule.get("parameters") or {}).get("allowed_merge_methods")
+        if isinstance(methods, list) and methods:
+            allowed &= {str(m) for m in methods}
+    return allowed
+
+
+def ruleset_methods(ruleset: dict[str, Any]) -> set[str]:
+    """The merge methods a ruleset of SWERepo's leaves: its own `pull_request` rule's, all three if it says none."""
+    for rule in ruleset.get("rules") or []:
+        if isinstance(rule, dict) and rule.get("type") == "pull_request":
+            methods = (rule.get("parameters") or {}).get("allowed_merge_methods")
+            if isinstance(methods, list) and methods:
+                return {str(m) for m in methods}
+    return set(MERGE_METHODS)
+
+
+def requires_codeql(rules: list[dict[str, Any]]) -> bool:
+    """Whether an active `code_scanning` rule asks for CodeQL: it names CodeQL among its tools, or names no tool
+    (review P10-D05 point 3). A rule for another scanner alone isn't met by CodeQL's default setup."""
+    for rule in rules:
+        if rule.get("type") != "code_scanning":
+            continue
+        tools = (rule.get("parameters") or {}).get("code_scanning_tools")
+        if not tools or any(isinstance(t, dict) and str(t.get("tool", "")).lower() == "codeql" for t in tools):
+            return True
+    return False
 
 
 def has_copilot_review(ruleset: dict[str, Any]) -> bool:
@@ -482,6 +697,7 @@ class GitHub:
     slug: str  # owner/name
     command: str = field(default_factory=lambda: shutil.which("gh") or "gh")
     _repo: dict[str, Any] | None = field(default=None, repr=False)
+    _rules: dict[str, list[dict[str, Any]]] = field(default_factory=dict, repr=False)  # per branch (P10-D05)
 
     @classmethod
     def connect(cls, root: Path) -> GitHub | None:
@@ -533,9 +749,13 @@ class GitHub:
         """GitHub's active rules on `branch`, an organisation's included (`ruleset_source_type`). GET only."""
         if not branch:
             raise GitHubError("no branch to read the rules of")
+        if branch in self._rules:  # one read per branch for the GitHub object's life (review P10-D05 point 2)
+            return self._rules[branch]
         path = f"repos/{self.slug}/rules/branches/{urllib.parse.quote(branch, safe='')}?per_page=100"
         rules = self.get(path)
-        return [rule for rule in rules if isinstance(rule, dict)] if isinstance(rules, list) else []
+        found = [rule for rule in rules if isinstance(rule, dict)] if isinstance(rules, list) else []
+        self._rules[branch] = found
+        return found
 
     def branch_requests_copilot(self, branch: str) -> bool:
         """Whether GitHub's active rules on `branch` include Copilot's review: the question CI's copilot-review
@@ -550,21 +770,25 @@ class GitHub:
             for rule in self.branch_rules(branch)
         )
 
-    def copilot_signs(self, branches: list[str], *, own_ruleset: bool) -> bool | None:
-        """Whether Copilot code review is available here (review P9-D, change 4; P9-D07, P9-D12): True on any sign
-        (an active `copilot_code_review` rule, an organisation's, or the repository's own while `ruleset.json` isn't
-        SWERepo's yet; a 200 from `copilot/code-review/settings` for an admin; Copilot among the reviewers of the last
-        30 pull requests); False only when the pull requests were read and showed none; None when GitHub couldn't
-        tell. Reads only: GET, and one GraphQL query."""
+    def copilot_kind(self, branches: list[str], *, own_ruleset: bool) -> str:
+        """How Copilot's review is chosen by default, from what GitHub shows (review P10-D, change E; the owner's
+        answer to question 7): `required` on an active `copilot_code_review` rule (an organisation's, or the
+        repository's own while `ruleset.json` isn't SWERepo's yet) or a 200 from `copilot/code-review/settings` for an
+        admin, and whenever GitHub couldn't tell; `advisory` when every protected branch's rules and the last 30 pull
+        requests were read, nothing asks for Copilot, and Copilot reviewed one of them; `off` when every protected
+        branch's rules and the pull requests were read and Copilot reviewed none (a rule that couldn't be read may
+        ask for Copilot: couldn't tell is never off). Reads only: GET, and one GraphQL query."""
+        unread = False
         for branch in branches:
             try:
                 rules = self.branch_rules(branch)
             except GitHubError:
+                unread = True
                 continue
             for rule in rules:
                 source = rule.get("ruleset_source_type")
                 if rule.get("type") == "copilot_code_review" and (source == "Organization" or not own_ruleset):
-                    return True
+                    return "required"
         try:
             admin = (self.repo().get("permissions") or {}).get("admin") is True
         except GitHubError:
@@ -572,10 +796,13 @@ class GitHub:
         if admin:
             try:
                 self.get(f"repos/{self.slug}/copilot/code-review/settings")
-                return True
+                return "required"
             except GitHubError:
                 pass  # no sign either way: a 404 here is also what a repository without the feature answers
-        return self.copilot_reviewed()
+        reviewed = self.copilot_reviewed()
+        if reviewed is False and not unread:
+            return "off"
+        return "advisory" if reviewed and not unread else "required"
 
     def copilot_reviewed(self) -> bool | None:
         """Whether Copilot reviewed any of the last 30 pull requests: one GraphQL query (P9-D07 point 1). None when
@@ -823,8 +1050,10 @@ class GitHub:
         existing = self.find_ruleset(RULESETS[kind][0])
         if existing is None:
             self._run("POST", f"repos/{self.slug}/rulesets", ruleset)
+            self._rules = {}  # the branches' rules changed
             return "created"
         self._run("PUT", f"repos/{self.slug}/rulesets/{existing['id']}", ruleset)
+        self._rules = {}
         return "updated"
 
     def enable_private_reporting(self) -> None:
@@ -839,6 +1068,17 @@ class GitHub:
             raise GitHubError(f"{key}: not a setting SWERepo turns on")
         self._run("PATCH", f"repos/{self.slug}", {"security_and_analysis": {key: {"status": "enabled"}}})
         self._repo = None
+
+    def codeql_setup(self) -> dict[str, Any]:
+        """CodeQL's default setup: `state` and `languages` (GET only; 403 or 404 for someone who can't see it)."""
+        answer = self.get(f"repos/{self.slug}/code-scanning/default-setup")
+        return answer if isinstance(answer, dict) else {}
+
+    def enable_codeql(self) -> None:
+        """Turn on CodeQL's default setup: exactly `PATCH repos/<repo>/code-scanning/default-setup` with
+        `{"state": "configured"}` (review P10-D, change D.3). GitHub answers 200 or 202 and finishes in a run of its
+        own, so the state may still read `not-configured` for a while."""
+        self._run("PATCH", f"repos/{self.slug}/code-scanning/default-setup", {"state": "configured"})
 
     def apply_settings(self, settings: dict[str, Any]) -> None:
         """Change the repository's merge settings, and only those."""

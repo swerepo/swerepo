@@ -19,7 +19,9 @@ What is being built now and next. The log of what each change did is in [progres
 - **Dependabot:**
   - [#31](https://github.com/swerepo/swerepo/pull/31): `uv_build` 0.13 adds `pyproject.toml.orig` to the sdist, which `inv_3f05e701` refuses: keep it out of the sdist, or supersede the rule (the owner's decision);
   - [#12](https://github.com/swerepo/swerepo/pull/12): its CI ran with the old `copilot-review` job and needs a fresh run (`@dependabot rebase`).
-- **v0.3, Phases 10 to 12** (ADR-20261124-2452, moved from v0.2 by ADR-20261203-5e26), with the trials' findings for Phases 10 and 11 ([the list](progress/20261205-security-contact-and-gitignore.md#next)).
+- **v0.3 (0.3.0): Phase 10 and the twelve trial findings** (ADR-20261204-a8d1). The design (review P10-D, three rounds) is accepted, with P10-D12 option B (ADR-20261204-8a90, ADR-20261204-a8d1), built and reviewed (`docs/reviews/phase-10.md`, P10-F01 to F09, all fixed), with its SeamSpec rules locked; next a trial run (one on an organisation's repository) and the release.
+- **v0.4: Phases 11 and 12** (moved from v0.3 by ADR-20261204-a8d1), with monorepo CI without a root `pyproject.toml` in Phase 11.
+- **v0.5: Phase 13,** Go and Rust stacks (spec §20).
 - **Owner:**
   - yank `0.0.1` on PyPI (ADR-20261119-d68b), now that 0.1.0 is out;
   - pin the repository on your profile;
@@ -41,7 +43,10 @@ What is being built now and next. The log of what each change did is in [progres
 | 8 | native `SPEC.md`; six components (no `openspec`, no `release`); this repository's release workflow and rules; dogfooding; `0.1.0` | released as 0.1.0 ([review](reviews/phase-8.md); design: [PR #21](https://github.com/swerepo/swerepo/pull/21); release: [PR #30](https://github.com/swerepo/swerepo/pull/30)) |
 | | **v0.2** (ADR-20261203-5e26) | |
 | 9 | Enterprise multi-branch governance: `develop` and `release` protected, `--protected-branches`, squash and merge commits; with the changes first planned as 0.1.1 | done ([PR #33](https://github.com/swerepo/swerepo/pull/33), [review](reviews/phase-9.md)); released as 0.2.0 |
-| | **v0.3** (ADR-20261203-5e26) | |
-| 10 | Multi-service monorepos and federated ADRs: `adr new --scope`, two-tier ADRs | |
+| | **v0.3** (ADR-20261204-a8d1) | |
+| 10 | Multi-service monorepos and federated ADRs: `adr new --scope`, two-tier ADRs and specs; with the trial findings (v0.3) | built and reviewed; pull request open |
+| | **v0.4** (ADR-20261204-a8d1) | |
 | 11 | Broader Python and ergonomics for agents: Poetry, `requirements.txt`, `--typecheck`, `progress new`, changelog fragments, `--pr`, editor wrappers | |
 | 12 | TypeScript and polyglot monorepos; SeamSpec's OpenSpec importer | |
+| | **v0.5** (spec §20) | |
+| 13 | Go and Rust stacks | |

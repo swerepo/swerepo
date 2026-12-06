@@ -87,7 +87,7 @@ class TestSetUp:
         assert all("--accept-auto-run" not in call["args"] for call in fake.calls())
         assert "seamspec" in State.load(repo).components
         proposals = [json.loads(call["body"]) for call in fake.calls() if call["args"][:1] == ["propose"]]
-        assert {p["origin_ref"] for p in proposals} == {f"swerepo:hygiene/{n}@1" for n in ssc.HYGIENE}
+        assert {p["origin_ref"] for p in proposals} == {rule.origin_ref for rule in ssc.HYGIENE.values()}
         assert fake.ran("verify") == [["verify", *[a for i in ids for a in ("--proposed", i)]]]
 
     def test_not_installed_says_how_and_never_installs(self, repo: Path):

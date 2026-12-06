@@ -19,7 +19,7 @@ GITHUB_STEP = "apply GitHub's settings (rulesets, merge settings, Dependabot and
 GITHUB_NAMES = {"ruleset": "the ruleset", "ruleset-release": "the release ruleset", "settings": "merge settings",
                 "alerts": "Dependabot alerts", "security_updates": "Dependabot security updates",
                 "private_reporting": "private vulnerability reporting", "secret_scanning": "secret scanning",
-                "secret_scanning_push_protection": "push protection"}  # fmt: skip
+                "secret_scanning_push_protection": "push protection", "codeql": "CodeQL's default setup"}  # fmt: skip
 
 
 @dataclass
@@ -99,15 +99,25 @@ def build(
     asides: list[str],
     protected: list[str] | None = None,
     integration: str = "",
+    slug: str | None = None,
+    folder: str | None = None,
+    release: list[str] | None = None,
+    ask_copilot_release: bool = False,
 ) -> Reminder:
     """The steps left. `branch`: the branch the files were written on (None: a detached HEAD). `github_waits`:
     GitHub's settings aren't all applied (waiting, held, declined, or `gh` missing). `github_left`: each change not
     applied, "now" or "after" the setup pull request merges; those that can be applied now come first, before the
     pull request runs CI (`dependency-review` needs Dependabot alerts), and only the waiting ruleset comes after
     (review P8-R05). `asides`: lines shown unnumbered before merging (the Copilot note). `protected`: every protected
-    branch, none of which takes a commit of its own; `integration`: the one the pull request merges into (Phase 9)."""
+    branch, none of which takes a commit of its own; `integration`: the one the pull request merges into (Phase 9).
+    `slug` and `folder`: the repository on GitHub and where to `cd` first, for the merge commands; `release`: the
+    release branches, in order; `ask_copilot_release`: Copilot is required and no active rule asks for it on the
+    first release branch yet, so its first pull request needs the review asked by hand (review P10-D, change B.3)."""
     kept = protected or [default_branch]
     reminder = Reminder()
+    there = f"cd {shlex.quote(folder)} && " if folder else ""
+    repo = f" --repo {shlex.quote(slug)}" if slug else ""
+    back = ""  # after a pull request merges: back to the branch it merged into, up to date (change B.2)
     if not wrote_files:  # nothing to commit, so no commit, push or pull request to suggest (review P8-S11)
         reminder.nothing_written = True
     elif command == "init" and not has_commits:  # a new repository: its first commit goes straight to the branch
@@ -128,12 +138,16 @@ def build(
         push = shlex.quote(where) if where != "<name>" else where  # safe to paste (Copilot on PR #26)
         if github_remote and pr_command:  # one ready command, so gh asks nothing (review P8-R, change 7)
             reminder.before.append(f"push and open the pull request: {pr_command}")
+            # the merge method, before the ruleset limits it: GitHub offers a merge commit first (change B.1)
+            reminder.before.append(f"once CI passes, merge it with Squash and merge: {there}gh pr merge {push}{repo} "
+                                   "--squash")  # fmt: skip
         elif github_remote:
             reminder.before.append(f"push and open the pull request: git push -u origin {push}, gh pr create")
         elif has_origin:
             reminder.before.append(f"push it and open a pull request: git push -u origin {push}")
         else:
             reminder.before.append("push it and open a pull request")
+        back = f"{there}git switch {shlex.quote(integration or default_branch)} && git pull && "
     reminder.before += list(dict.fromkeys(before_merge))
     reminder.before += [f"({aside})" for aside in asides]
     how = "swerepo init --only github" if interactive else "swerepo init --only github --yes --apply-github"
@@ -143,20 +157,37 @@ def build(
         if now:
             reminder.before.insert(0, f"apply {_listing(now)} on GitHub now: {how}")
         if left.get("ruleset") == "after":
-            reminder.after.append(f"apply the ruleset: {how}")
+            reminder.after.append(f"apply the ruleset: {back}{how}")
             reminder.after_merge = True
         if left.get("ruleset-release") == "after":  # once swerepo-ci.yml reaches a release branch (review P9-D01)
-            first = integration or "the integration branch"
-            reminder.after.append(f"once {first} is merged into a release branch, apply the release ruleset: {how}")
+            reminder.after += _release_steps(integration or default_branch, release or [], how, there, repo,
+                                             ask_copilot=ask_copilot_release)  # fmt: skip
             reminder.after_merge = True
     elif github_waits:
         if github_remote and not gh_ready:
             reminder.after.append(f"{GITHUB_STEP}, with gh installed and logged in (gh auth login): "
                                   "swerepo init --only github")  # fmt: skip
         else:
-            reminder.after.append(f"{GITHUB_STEP}: {how}")
+            reminder.after.append(f"{GITHUB_STEP}: {back}{how}")
     reminder.after += [f"by hand: {step}" for step in dict.fromkeys(by_hand)]
     return reminder
+
+
+def _release_steps(integration: str, release: list[str], how: str, there: str, repo: str, *,
+                   ask_copilot: bool) -> list[str]:  # fmt: skip
+    """The first pull request into the release branch, step by step (change B.3): `swerepo-release` can't exist
+    before it, so GitHub asks Copilot on it only through a rule already there; CI's job reads every protected branch's
+    rules whatever the base (ADR-20261126-c228), so where Copilot is required the review is asked by hand, once."""
+    if not release:
+        return [f"once {integration} is merged into a release branch, apply the release ruleset: {there}{how}"]
+    first, base = shlex.quote(release[0]), shlex.quote(integration)
+    steps = [f"open the pull request from {integration} into {release[0]}: {there}gh pr create{repo} --base {first} "
+             f"--head {base} --fill"]  # fmt: skip
+    if ask_copilot:
+        steps.append(f"ask Copilot to review it: {there}gh pr edit <number>{repo} --add-reviewer @copilot")
+    steps.append(f"once CI passes, merge it with Create a merge commit: {there}gh pr merge <number>{repo} --merge")
+    steps.append(f"apply the release ruleset: {there}git switch {base} && git pull && {how}")
+    return steps
 
 
 def _listing(names: list[str]) -> str:

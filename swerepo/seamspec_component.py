@@ -71,13 +71,15 @@ HYGIENE = {
             "never what was found.",
             ("**/*",),
         ),
-        Hygiene(
-            "adr-index", "docs", 1,
-            "Every ADR is listed in the ADR index, and the index lists no ADR without a file",
+        Hygiene(  # @2: each listed project's own index too, with service docs (review P10-D11)
+            "adr-index", "docs", 2,
+            "Every ADR is listed in its ADR index, and no index lists an ADR without a file",
             "Every ADR file (ADR-YYYYMMDD-xxxx-title.md) in the ADR folder ([adopted] adr_dir in .swerepo.toml, else "
-            "docs/adr) is listed once in its README.md's index between the swerepo:adr-index markers, by its own row's "
-            "link to the file ([ADR-YYYYMMDD-xxxx](file.md) in the first cell; an ID named elsewhere in a row doesn't "
-            "count), and the index links no file that doesn't exist.",
+            "docs/adr), and, while [projects] service_docs is true, in each listed project's own ADR folder "
+            "([projects.adopted.\"<project>\"] adr_dir, else <project>/docs/adr), is listed once in its folder's "
+            "README.md index between the swerepo:adr-index markers, by its own row's link to the file "
+            "([ADR-YYYYMMDD-xxxx](file.md) in the first cell; an ID named elsewhere in a row doesn't count), and no "
+            "index links a file that doesn't exist.",
             ("docs/adr/", ".swerepo.toml"),
         ),
         Hygiene(
@@ -184,16 +186,28 @@ def _text(root: Path, path: str) -> str | None:
         return None
 
 
-def applies(root: Path, name: str, adr_dir: str) -> bool:
+def index_intact(root: Path, adr_dir: str) -> bool:
+    """Whether an ADR folder's README.md has one intact index."""
+    readme = _text(root, f"{adr_dir.rstrip('/')}/README.md")
+    try:
+        return readme is not None and find_block(readme, style=HTML, marker=ADR_INDEX) is not None
+    except BlockError:
+        return False
+
+
+def indexed_services(root: Path, services: list[str], own: set[str]) -> list[str]:
+    """The listed projects' ADR folders the adr-index rule covers: a project's own folder only while its README has
+    SWERepo's index, as the rule's test skips it otherwise (review P10-F02)."""
+    return [folder for folder in services if folder not in own or index_intact(root, folder)]
+
+
+def applies(root: Path, name: str, adr_dir: str, services: list[str] | tuple[str, ...] = ()) -> bool:
     """Whether a hygiene rule has its subject in the repository as it is, so its test can pass from the start
-    (review P7-F06): the ADR README with one intact index, a CHANGELOG.md with `## [Unreleased]`, swerepo-ci.yml.
-    The same answer for `init` (with what its plan creates) and `check`."""
+    (review P7-F06): the ADR README with one intact index (and each listed project's, with service docs: P10-D11), a
+    CHANGELOG.md with `## [Unreleased]`, swerepo-ci.yml. The same answer for `init` (with what its plan creates) and
+    `check`."""
     if name == "adr-index":
-        readme = _text(root, f"{adr_dir.rstrip('/')}/README.md")
-        try:
-            return readme is not None and find_block(readme, style=HTML, marker=ADR_INDEX) is not None
-        except BlockError:
-            return False
+        return all(index_intact(root, folder) for folder in (adr_dir, *services))
     if name == "changelog":
         changelog = _text(root, "CHANGELOG.md")
         return changelog is not None and _UNRELEASED.search(changelog) is not None

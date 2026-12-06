@@ -224,6 +224,9 @@ PROTECTED_HELP = ("github: the branch pull requests merge into, then release bra
                   "(develop,release), or none for the default branch alone; each is protected once swerepo-ci.yml "
                   "is on it.")  # fmt: skip
 ON_PUSH_HELP = "github: Copilot reviews every push, and merges wait for its review of the latest commit."
+SERVICE_DOCS_HELP = "docs: each listed project keeps its own ADRs (docs/adr/) and SPEC.md."
+ADVISORY_HELP = ("github: CI waits for Copilot's review only while one is coming, and no rule requests it; "
+                 "--no-copilot-advisory makes every pull request wait for one.")  # fmt: skip
 
 
 def _parse_protected(text: str | None) -> list[str] | None:
@@ -273,6 +276,8 @@ def _ask_github(
             typer.echo(f"{answer}: {refusal}")
         answers["code_owner"] = answer
     if "copilot_review" in ask:  # review P9-D, change 4: what GitHub showed is the default
+        if ask.get("copilot_note"):  # the evidence, and what a yes means (review P10-D01 point 5)
+            typer.echo(ask["copilot_note"])
         answers["copilot_review"] = typer.confirm("Copilot reviews pull requests here?",
                                                   default=ask["copilot_review"] == "yes")  # fmt: skip
     return answers
@@ -371,6 +376,18 @@ def _security_body(name: str) -> str:
     return json.dumps({"security_and_analysis": {name: {"status": "enabled"}}})
 
 
+def _copilot_wait(path: Path) -> bool:
+    """Whether CI waits for Copilot's review on every pull request, as recorded: not when advisory (P10-D06 point 2:
+    the first release pull request asks it)."""
+    try:
+        state = State.load(path)
+    except StateError:
+        return False
+    if state is None or state.values.get("ci_copilot_review") != "true":
+        return False
+    return state.values.get("ci_copilot_advisory") != "true"
+
+
 def _copilot_note(plan, path: Path, declined: bool) -> list[str]:
     """The note that CI doesn't wait for Copilot yet: where init or update leaves the ruleset unapplied (held for
     --apply-github, said no to in a terminal, or gh missing or logged out) and the workflow waits for Copilot's review
@@ -381,6 +398,8 @@ def _copilot_note(plan, path: Path, declined: bool) -> list[str]:
         return []
     if state is None or state.values.get("ci_copilot_review") != "true":
         return []
+    if state.values.get("ci_copilot_advisory") == "true":
+        return []  # advisory: nothing waits for a rule (P10-D06 point 3)
     waiting = any(a.verb == "waiting" and a.component == "github" for a in plan.actions)
     logged_out = waiting and plan.github_remote is not None and plan.github_slug is None
     waits = bool(plan.github_wait or plan.github_wait_release)  # either ruleset (review P9-F06)
@@ -411,6 +430,7 @@ def _apply_github(plan, path: Path, yes: bool) -> tuple[list[str], bool]:
         "private_reporting": "Turn on private vulnerability reporting?",
         "secret_scanning": "Turn on secret scanning?",
         "secret_scanning_push_protection": "Turn on push protection?",
+        "codeql": "Turn on CodeQL's default setup?",
     }
     slug = plan.github_slug
     requests = {  # no body of SWERepo's own to show: the request itself is what's shown (review P8-S, P9-D change 5)
@@ -424,19 +444,24 @@ def _apply_github(plan, path: Path, yes: bool) -> tuple[list[str], bool]:
         "committed here)",
         "secret_scanning_push_protection": f"PATCH repos/{slug}  {_security_body('secret_scanning_push_protection')}"
         "   (pushes holding a secret are blocked)",
+        "codeql": f'PATCH repos/{slug}/code-scanning/default-setup  {{"state": "configured"}}   (GitHub runs CodeQL on '
+        "pushes and pull requests; a rule here requires code scanning)",
     }
-    chosen = []
+    chosen: list[str] = []
+    done: list[str] = []
+    held: set[str] = set()  # held back because the setting it needs was said yes to and didn't come on
     for name, data in plan.github_apply.items():
-        if name == "security_updates" and "alerts" in plan.github_apply and "alerts" not in chosen:
-            # GitHub refuses security updates while alerts are off (422; the owner's check, 2026-11-27): not asked
-            typer.echo("Dependabot security updates need Dependabot alerts on first: not asked")
-            continue
-        if (
-            name == "secret_scanning_push_protection"
-            and not plan.secret_scanning_on
-            and "secret_scanning" not in chosen
-        ):
-            typer.echo("Push protection needs secret scanning on first: not asked")  # P9-D04 point 1
+        # GitHub refuses security updates while alerts are off (422; the owner's check, 2026-11-27), and push
+        # protection while secret scanning is off (P9-D04 point 1): not asked when the one they need was said no to,
+        # or was sent and didn't come on (review P10-F03)
+        needs = {"security_updates": ("alerts", plan.dependabot_alerts_on, "Dependabot security updates need "
+                                      "Dependabot alerts on first"),
+                 "secret_scanning_push_protection": ("secret_scanning", plan.secret_scanning_on, "Push protection "
+                                                     "needs secret scanning on first")}.get(name)  # fmt: skip
+        if needs is not None and needs[0] in plan.github_apply and not needs[1]:
+            typer.echo(f"{needs[2]}: {'not sent' if yes else 'not asked'}")
+            if needs[0] in chosen:
+                held.add(name)
             continue
         if not yes:
             if name in requests:
@@ -446,14 +471,22 @@ def _apply_github(plan, path: Path, yes: bool) -> tuple[list[str], bool]:
             if not typer.confirm(labels[name], default=False):
                 continue
         chosen.append(name)
+        # sent as soon as it's said yes to, so a refusal ends the questions (review P10-D09 point 2)
+        done += apply_github(plan, path, [name])
+        if plan.github_stopped:
+            break
     declined = any(name in plan.github_apply and name not in chosen for name in ("ruleset", "ruleset-release"))
-    if set(plan.github_apply) - set(chosen):
-        plan.github_incomplete = True
-    for name in set(plan.github_apply) - set(chosen):  # said no to or not asked: can be applied now (P8-R05)
-        plan.github_left[name] = "now"
+    if not plan.github_stopped:  # after a refusal the step is the admin's, said in "What's left" (P10-D02, P10-F03)
+        # said no to or not asked: can be applied now (P8-R05); one held back waits for the one it needs, which is
+        # already a step of its own, or set by the organisation with nothing left to do (review P10-F08)
+        remaining = set(plan.github_apply) - set(chosen) - held
+        if remaining:
+            plan.github_incomplete = True
+        for name in remaining:
+            plan.github_left[name] = "now"
     if not chosen:
         return ["GitHub: nothing applied (run `swerepo init --only github` again to apply)"], declined
-    return [f"GitHub: {line}" for line in apply_github(plan, path, chosen)], declined
+    return [f"GitHub: {line}" for line in done], declined
 
 
 @app.command(context_settings=EXTRA_ARGS, epilog=SHORTHAND)
@@ -479,6 +512,12 @@ def init(
     ] = None,
     copilot_review_on_push: Annotated[
         bool | None, typer.Option("--copilot-review-on-push/--no-copilot-review-on-push", help=ON_PUSH_HELP)
+    ] = None,
+    copilot_advisory: Annotated[
+        bool | None, typer.Option("--copilot-advisory/--no-copilot-advisory", help=ADVISORY_HELP)
+    ] = None,
+    service_docs: Annotated[
+        bool | None, typer.Option("--service-docs/--no-service-docs", help=SERVICE_DOCS_HELP)
     ] = None,
     protected_branches: Annotated[str | None, typer.Option("--protected-branches", help=PROTECTED_HELP)] = None,
     adopt: Annotated[
@@ -509,6 +548,8 @@ def init(
             "code_owner": code_owner,
             "copilot_review": copilot_review,
             "copilot_review_on_push": copilot_review_on_push,
+            "copilot_advisory": copilot_advisory,
+            "service_docs": service_docs,
             "protected_branches": _parse_protected(protected_branches),
             "adopt": _parse_adopt(adopt),
             "terminal": interactive and not dry_run,
@@ -534,10 +575,16 @@ def init(
                 asked["lint"] = _ask_lint()
             if plan.contact_question:
                 asked["contact"] = _ask_contact(path.resolve())
+            if plan.service_docs_question:  # review P10-D, change A: asked once, default no
+                asked["service_docs"] = typer.confirm("Give each service its own ADRs and spec?", default=False)
             if plan.github_question:
                 refuse = lambda owner: code_owner_refusal(path, owner)  # noqa: E731
                 ask, teams = _owner_default(path, plan.github_ask)
+                if plan.copilot_ask_note:
+                    ask = {**ask, "copilot_note": plan.copilot_ask_note}
                 asked.update(_ask_github(ask, refuse, teams))  # asks only what no flag or record decided
+                if asked.get("copilot_review") is True and copilot_advisory is None:
+                    asked["copilot_advisory"] = plan.copilot_advisory_default  # a yes takes the kind GitHub showed
             declined = plan.seamspec_question and not _ask_seamspec()  # change 1
             if plan.seamspec_question:
                 asked["seamspec_declined"] = declined
@@ -556,7 +603,7 @@ def init(
         if dry_run or not plan.changes:
             if as_json:
                 typer.echo(json.dumps(plan.to_dict(applied=False), indent=2, ensure_ascii=False))
-            raise typer.Exit(0)
+            raise typer.Exit(0 if dry_run else _refused_exit(plan, apply_github))
         if not yes and not interactive:
             if as_json:
                 typer.echo(json.dumps(plan.to_dict(applied=False), indent=2, ensure_ascii=False))
@@ -591,12 +638,15 @@ def init(
             "next": reminder.to_dict(),
         }
         typer.echo(json.dumps(result, indent=2, ensure_ascii=False))
-        raise typer.Exit(0)
+        raise typer.Exit(_refused_exit(plan, apply_github))
     created = sum(1 for a in plan.changes if a.verb == "create")
     blocks = sum(1 for a in plan.changes if a.verb == "add block")
     rewritten = sum(1 for a in plan.changes if a.verb == "rewrite")
     again = f", {rewritten} rewritten" if rewritten else ""
-    typer.echo(f"Applied: {created} file(s) created, {blocks} block(s) added{again}.")
+    if _nothing_applied(plan):
+        typer.echo(f"Nothing applied: {plan.github_refused.text()}")
+    else:
+        typer.echo(f"Applied: {created} file(s) created, {blocks} block(s) added{again}.")
     for line in [*github_lines, *seamspec_lines]:
         typer.echo(one_line(line))
     if pull:  # the title and the description's start, never asked for (review P8-R, change 7)
@@ -614,6 +664,24 @@ def init(
     warning = noreply_warning(path.resolve())
     if warning:
         typer.echo(warning)
+    if code := _refused_exit(plan, apply_github):
+        raise typer.Exit(code)
+
+
+def _refused_exit(plan, asked: bool) -> int:
+    """1 when GitHub refused what the person asked to apply (review P10-D02 point 2): a write refused in this run (asked
+    with --apply-github or a terminal's yes), or a refusal on reading with --apply-github. Never for an organisation's
+    enforced setting, for --yes alone, or while a ruleset waits."""
+    refused = plan.github_refused
+    if refused is None or not refused.failure:
+        return 0
+    return 1 if plan.github_write_refused or asked else 0
+
+
+def _nothing_applied(plan) -> bool:
+    """Neither a file nor a GitHub setting was applied, and GitHub refused: "Nothing applied: <cause>" (P10-D09)."""
+    return (plan.github_refused is not None and plan.github_refused.failure and not _writes(plan)
+            and not plan.github_done)  # fmt: skip
 
 
 def _writes(plan) -> bool:
@@ -826,6 +894,10 @@ def _reminder(
         before_merge=plan.before_merge,
         by_hand=plan.by_hand,
         asides=_copilot_note(plan, path, declined),
+        slug=plan.github_slug or plan.github_remote or github.repository(root),
+        folder=_elsewhere(path),
+        release=plan.release_branches,
+        ask_copilot_release=_copilot_wait(path) and not plan.copilot_on_release,
     )
     # rules SeamSpec still holds as proposed, in a run that set SeamSpec up or proposed them: approved, and the earned
     # spec refreshed, before the commit, so CI's spec check passes (review P8-T, change 2; P8-T03)
@@ -874,6 +946,12 @@ def update(
     copilot_review_on_push: Annotated[
         bool | None, typer.Option("--copilot-review-on-push/--no-copilot-review-on-push", help=ON_PUSH_HELP)
     ] = None,
+    copilot_advisory: Annotated[
+        bool | None, typer.Option("--copilot-advisory/--no-copilot-advisory", help=ADVISORY_HELP)
+    ] = None,
+    service_docs: Annotated[
+        bool | None, typer.Option("--service-docs/--no-service-docs", help=SERVICE_DOCS_HELP)
+    ] = None,
     as_json: Annotated[bool, typer.Option("--json", help="Print one JSON result instead of text.")] = False,
     path: Annotated[Path, typer.Option("--path", help="The repository to update.")] = Path("."),
 ) -> None:
@@ -887,7 +965,9 @@ def update(
                             editors=editors, apply_github=apply_github or interactive,
                             default_branch=_default_branch(path),  # one resolver, as init (review P8-T04)
                             protected_branches=_parse_protected(protected_branches),
-                            copilot_review_on_push=copilot_review_on_push)  # P9-D06 point 6  # fmt: skip
+                            copilot_review_on_push=copilot_review_on_push,  # P9-D06 point 6
+                            copilot_advisory=copilot_advisory,  # review P10-D, change E
+                            service_docs=service_docs)  # change A  # fmt: skip
     except UsageError as error:
         raise _fail(error, 2, "update") from error
     except InitError as error:
@@ -900,7 +980,7 @@ def update(
     if dry_run or not plan.changes:
         if as_json:
             typer.echo(json.dumps(plan.to_dict(applied=False), indent=2, ensure_ascii=False))
-        raise typer.Exit(0)
+        raise typer.Exit(0 if dry_run else _refused_exit(plan, apply_github))
     if not yes and not interactive:
         if as_json:
             typer.echo(json.dumps(plan.to_dict(applied=False), indent=2, ensure_ascii=False))
@@ -922,10 +1002,13 @@ def update(
         result = {**plan.to_dict(applied=True), "github": github_lines, "seamspec": seamspec_lines, "branch": None,
                   "next": reminder.to_dict()}  # fmt: skip
         typer.echo(json.dumps(result, indent=2, ensure_ascii=False))
-        raise typer.Exit(0)
+        raise typer.Exit(_refused_exit(plan, apply_github))
     counts = {verb: sum(1 for a in plan.changes if a.verb == verb) for verb in (REWRITE, MERGE, "create", "add block")}
-    typer.echo(f"Applied: {counts[REWRITE]} updated, {counts[MERGE]} merged, "
-               f"{counts['create'] + counts['add block']} added.")  # fmt: skip
+    if _nothing_applied(plan):
+        typer.echo(f"Nothing applied: {plan.github_refused.text()}")
+    else:
+        typer.echo(f"Applied: {counts[REWRITE]} updated, {counts[MERGE]} merged, "
+                   f"{counts['create'] + counts['add block']} added.")  # fmt: skip
     for line in [*github_lines, *seamspec_lines]:
         typer.echo(one_line(line))
     left = sum(1 for a in plan.actions if a.verb in (CONFLICT, CANT_MERGE))
@@ -933,6 +1016,8 @@ def update(
         typer.echo(f"{left} file(s) left as they are: swerepo diff shows the change to make by hand.")
     for line in reminder.render(colour=colour_ok(as_json=as_json)):
         typer.echo(one_line(line))
+    if code := _refused_exit(plan, apply_github):
+        raise typer.Exit(code)
 
 
 @app.command()
@@ -1023,24 +1108,41 @@ def _repository(path: Path, command: str) -> tuple[Path, State | None]:
         raise _fail(error, 1, command) from error
 
 
-def _adr_folder(path: Path, command: str) -> tuple[Path, str]:
-    """The ADR folder, and its repository-relative name for messages. A folder or README that is a link out of
-    the repository is refused: the ADR commands never write outside it (review: Copilot on PR #6)."""
+def _adr_folders(path: Path, command: str, scope: str | None = None) -> list[tuple[Path, str]]:
+    """The ADR folders, each with its repository-relative name for messages: the root's, then each listed project's
+    while service docs are on (review P10-D, change A); `scope`: one project's only. A folder or README that is a
+    link out of the repository is refused: the ADR commands never write outside it (review: Copilot on PR #6)."""
     root, state = _repository(path, command)
-    folder = str((state.adopted.get("adr_dir") if state else None) or standard.ADR_DIR)
-    for target in (root / folder, root / folder / "README.md"):
-        if not inside(root, target):
-            raise _fail(AdrError(f"{target.relative_to(root).as_posix()} leads out of the repository"), 1, command)
-    return root / folder, folder
+    services = state.service_adr_dirs() if state else {}
+    if scope is not None:
+        project = scope.strip().strip("/")
+        if state is None or not state.service_docs:
+            raise _fail(UsageError("--scope: service docs are off here (swerepo init --service-docs)"), 2, command)
+        if project not in services:
+            listed = ", ".join(services) or "none"
+            raise _fail(UsageError(f"--scope: not a listed project (listed: {listed})"), 2, command)
+        folders = [services[project]]
+    else:
+        folders = [str((state.adopted.get("adr_dir") if state else None) or standard.ADR_DIR), *services.values()]
+    for folder in folders:
+        for target in (root / folder, root / folder / "README.md"):
+            if not inside(root, target):
+                error = AdrError(f"{target.relative_to(root).as_posix()} leads out of the repository")
+                raise _fail(error, 1, command)
+    return [(root / folder, folder) for folder in folders]
+
+
+SCOPE_HELP = "A listed project's own ADR folder (with --service-docs), instead of the root's."
 
 
 @adr_app.command("new")
 def adr_new(
     title: Annotated[str, typer.Argument(help="One line that states the decision.")],
+    scope: Annotated[str | None, typer.Option("--scope", help=SCOPE_HELP)] = None,
     path: Annotated[Path, typer.Option("--path", help="The repository.")] = Path("."),
 ) -> None:
     """Create an ADR from the template, with a fresh ADR-YYYYMMDD-xxxx name, and update the index."""
-    folder, label = _adr_folder(path, "adr new")
+    folder, label = _adr_folders(path, "adr new", scope)[0]
     try:
         created = new_adr(folder, title, label=label)
     except AdrError as error:
@@ -1054,14 +1156,39 @@ def adr_new(
 
 
 @adr_app.command("index")
-def adr_index(path: Annotated[Path, typer.Option("--path", help="The repository.")] = Path(".")) -> None:
-    """Regenerate the ADR index in the ADR folder's README.md (rerun it after a merge conflict there)."""
-    folder, label = _adr_folder(path, "adr index")
-    try:
-        changed = write_index(folder, label=label)
-    except AdrError as error:
-        raise _fail(error, 1, "adr index") from error
-    typer.echo("Index updated." if changed else "Index already current.")
+def adr_index(
+    scope: Annotated[str | None, typer.Option("--scope", help="Only this listed project's index.")] = None,
+    path: Annotated[Path, typer.Option("--path", help="The repository.")] = Path("."),
+) -> None:
+    """Regenerate the ADR index in each ADR folder's README.md: the root's, and each listed project's with service
+    docs (rerun it after a merge conflict there)."""
+    folders = _adr_folders(path, "adr index", scope)
+    if len(folders) == 1:
+        folder, label = folders[0]
+        try:
+            changed = write_index(folder, label=label)
+        except AdrError as error:
+            raise _fail(error, 1, "adr index") from error
+        typer.echo("Index updated." if changed else "Index already current.")
+        return
+    failed = False
+    root, state = _repository(path, "adr index")
+    own = state.own_service_adr_dirs() if state else set()
+    if state and state.adopted.get("adr_dir"):  # the root's own folder too (review P10-F09)
+        own.add(str(state.adopted["adr_dir"]))
+    for folder, label in folders:  # each on its own: one broken index never stops the others
+        if label in own and not ssc.index_intact(root, label):
+            typer.echo(one_line(f"{label}: its own ADR folder, with no SWERepo index: kept as it is"))
+            continue  # review P10-F02
+        try:
+            changed = write_index(folder, label=label)
+        except AdrError as error:
+            failed = True
+            typer.echo(one_line(f"{label}: {error}"), err=True)
+            continue
+        typer.echo(one_line(f"{label}: {'index updated' if changed else 'index already current'}"))
+    if failed:
+        raise typer.Exit(1)
 
 
 @app.command()

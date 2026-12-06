@@ -96,6 +96,27 @@ def _dependencies(text: str | None) -> tuple[set[str], list[str]]:
     return names, bad
 
 
+def _new_dependencies(
+    ctx: Context, merge_base: str, project: str, adr: bool, ok, missing, scoped: bool = False
+) -> list[Finding]:
+    """New runtime dependencies in `<project>/pyproject.toml` (the root's for ""), each needing an ADR (spec §6.5)."""
+    c, path = "pr", f"{project}/pyproject.toml" if project else "pyproject.toml"
+    item = f"pr.dependencies.{project}" if project else "pr.dependencies"
+    old, _ = _dependencies(ctx.git("show", f"{merge_base}:{path}"))
+    new, bad = _dependencies(ctx.read(path))
+    found = [Finding(c, item, UNKNOWN, f"can't read dependencies: {e}", path) for e in bad]
+    added = sorted(new - old)
+    if added:
+        names = ", ".join(added)
+        where = f" in {project}" if project else ""
+        if adr:
+            found.append(ok(item, f"new dependency {names}{where} with an ADR", path))
+        else:
+            fix = f"record an ADR (swerepo adr new, or swerepo adr new --scope {project})" if scoped else ADR
+            found.append(missing(item, f"new dependency {names}{where} needs an ADR", path, fix))
+    return found
+
+
 def _pull_request_head(ctx: Context, base: str) -> str:
     """The pull request's own tip. In CI the checkout is GitHub's merge of the pull request into its base (first
     parent the base, second the pull request): that merge is GitHub's, not a commit on the pull request."""
@@ -154,25 +175,25 @@ def pr_findings(ctx: Context, *, base: str, author: str | None, skip_progress: b
     else:
         found.append(missing("pr.progress", f"no progress entry added in {progress_dir}/", progress_dir, PROGRESS))
 
-    adr_dir = str(ctx.adopted.get("adr_dir") or standard.ADR_DIR).rstrip("/")
-    adr_changed = any(
-        s in ("A", "M")
-        and PurePosixPath(p).parent.as_posix() == adr_dir
-        and p.endswith(".md")
-        and PurePosixPath(p).name.lower() not in standard.NOT_ADRS
-        for s, p in changes
-    )
+    def adr_in(folder: str) -> bool:
+        folder = folder.rstrip("/")
+        return any(
+            s in ("A", "M")
+            and PurePosixPath(p).parent.as_posix() == folder
+            and p.endswith(".md")
+            and PurePosixPath(p).name.lower() not in standard.NOT_ADRS
+            for s, p in changes
+        )
 
-    old, _ = _dependencies(ctx.git("show", f"{merge_base}:pyproject.toml"))
-    new, bad = _dependencies(ctx.read("pyproject.toml"))
-    found.extend(Finding(c, "pr.dependencies", UNKNOWN, f"can't read dependencies: {e}", "pyproject.toml") for e in bad)
-    added = sorted(new - old)
-    if added:
-        names = ", ".join(added)
-        if adr_changed:
-            found.append(ok("pr.dependencies", f"new dependency {names} with an ADR", "pyproject.toml"))
-        else:
-            found.append(missing("pr.dependencies", f"new dependency {names} needs an ADR", "pyproject.toml", ADR))
+    adr_changed = adr_in(str(ctx.adopted.get("adr_dir") or standard.ADR_DIR))
+
+    found.extend(_new_dependencies(ctx, merge_base, "", adr_changed, ok, missing))
+    # each listed project's own pyproject.toml, on its own: the root's ADR folder satisfies any project; a project's
+    # own folder only that project, and only while service docs are on (review P10-D03 point 4)
+    services = state.service_adr_dirs() if state else {}
+    for project in state.projects_listed if state else []:
+        own = project in services and adr_in(services[project])
+        found.extend(_new_dependencies(ctx, merge_base, project, adr_changed or own, ok, missing, project in services))
 
     recorded = state.files() if state else {}
     workflows = []

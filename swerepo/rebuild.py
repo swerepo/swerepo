@@ -43,6 +43,8 @@ def workflow_inputs(inputs: ci.Inputs) -> dict[str, str]:
         "copilot_review": _flag(inputs.copilot_review),
         "projects": json.dumps(projects, sort_keys=True, separators=(",", ":")),
         **({"protected": ",".join(inputs.protected)} if inputs.protected else {}),
+        # recorded only when on, so every earlier record and render stays as it was (review P10-D08 point 1)
+        **({"copilot_advisory": "true"} if inputs.copilot_advisory else {}),
     }
 
 
@@ -60,6 +62,7 @@ def workflow_from(inputs: Mapping[str, str]) -> ci.Inputs:
         inputs["default_branch"], inputs["install"], python, inputs["lint"],
         _listed(inputs["linters"]), inputs["swerepo"], inputs["seamspec"], projects,
         inputs["copilot_review"] == "true", _listed(inputs.get("protected", "")),
+        inputs.get("copilot_advisory", "false") == "true",
     )  # fmt: skip
 
 
@@ -80,6 +83,8 @@ def github_inputs(settings: github.Settings) -> dict[str, str]:
         "squash_refs": json.dumps(list(settings.squash_refs), separators=(",", ":")),
         "merge_refs": json.dumps(list(settings.merge_refs), separators=(",", ":")),
         "review_on_push": _flag(settings.review_on_push),
+        # recorded only when on, so every earlier record stays as it was (review P10-D08)
+        **({"copilot_advisory": "true"} if settings.copilot_advisory else {}),
     }
 
 
@@ -104,10 +109,13 @@ def _github_from(inputs: Mapping[str, str]) -> github.Settings:
     push = inputs.get("review_on_push", "false")
     if push not in ("true", "false"):
         raise ValueError("review_on_push is true or false")
+    advisory = inputs.get("copilot_advisory", "false")  # recorded before Phase 10: absent, never advisory
+    if advisory not in ("true", "false"):
+        raise ValueError("copilot_advisory is true or false")
     return github.Settings(
         inputs["mode"], inputs["code_owner"] or None, inputs["copilot_review"] == "true",
         tuple(_checks(inputs["extra_checks"])), tuple(_listed(inputs["merge_methods"])), delete == "true",
-        tuple(squash), tuple(merge), push == "true",
+        tuple(squash), tuple(merge), push == "true", advisory == "true",
     )  # fmt: skip
 
 
@@ -118,6 +126,21 @@ def _refs(text: str | None, default: list[str]) -> list[str]:
     if not isinstance(found, list) or not all(isinstance(name, str) for name in found):
         raise ValueError("a ruleset's branches aren't a list of refs")
     return found
+
+
+def dependabot_inputs(folders: dict[str, list[str]]) -> dict[str, str]:
+    """`github/dependabot@3`'s inputs: each Python ecosystem's folders, as JSON lists (review P10-D13)."""
+    return {name: json.dumps(folders.get(name) or [], separators=(",", ":")) for name in github.PYTHON_ECOSYSTEMS}
+
+
+def dependabot_from(inputs: Mapping[str, str]) -> dict[str, list[str]]:
+    folders = {}
+    for name in github.PYTHON_ECOSYSTEMS:
+        found = json.loads(inputs[name])
+        if not isinstance(found, list) or not all(isinstance(f, str) and f.startswith("/") for f in found):
+            raise ValueError(f"{name}: not a list of folders")
+        folders[name] = found
+    return folders
 
 
 def rebuild(store: TemplateStore, template_id: str, inputs: Mapping[str, str]) -> str | None:
@@ -136,6 +159,8 @@ def rebuild(store: TemplateStore, template_id: str, inputs: Mapping[str, str]) -
             return block[1] if block else None
         if github.is_builder(template_id):
             return github.render(name, _github_from(inputs), template_id)[1]
+        if template_id == github.DEPENDABOT_V3:
+            return github.dependabot_v3(dependabot_from(inputs))
         return store.get(template_id).render(inputs)
     except (TemplateError, KeyError, ValueError, TypeError):
         return None
