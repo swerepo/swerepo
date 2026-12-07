@@ -264,29 +264,29 @@ def compute_values(
         found["test"] = [" ".join([found["test"][0], *(f"--ignore={folder}" for folder in projects)])]
     found_here = [p.path for p in detection.projects if p.path != "." and p.kind == "python"]
     own = _project_commands(root, projects or ([] if at_root else found_here))
-    if not at_root and own:  # nothing at the root to install, test or lint: the projects' own commands
-        found = {**found, "install": [], "test": [], "lint": []}
-        for runs in own.values():
-            found["install"].append(runs[0])
-            found["test"].append(runs[1])
-            found["lint"] += runs[2:]
     root_lines = at_root or not own  # with nothing better, the root's commands, as before (review P10-T01)
     listed = [
         *([f"- Install: {_code(found['install'])}"] if found["install"] and root_lines else []),
         *([f"- Test: {_code(found['test'])}"] if found["test"] and root_lines else []),
         *([f"- Lint: {_code(found['lint'])}"] if found["lint"] and root_lines else []),
-        *(f"- In `{folder}`: {_code(runs)}" for folder, runs in own.items()),
+        *(f"- In `{folder}`: {_code([run for key in _KINDS for run in runs[key]])}" for folder, runs in own.items()),
         f"- Check the standard: {_code(found['check'])}",
     ]
+    # README, CONTRIBUTING and prepare-pr.md name every command in one place: the root's (when it has a project),
+    # then each project's, so following them tests the projects the root's pytest leaves out (Copilot on PR #41)
+    every = {
+        kind: [*(found[kind] if root_lines else []), *(run for runs in own.values() for run in runs[kind])]
+        for kind in _KINDS
+    }
     return {
         "project": _project_name(root),
         "adr_dir": adr_dir,
         "progress_dir": progress_dir,
         "spec": spec,  # the spec the agents' rule names (ADR-20261124-4d76)
         "commands": "\n".join(listed),
-        "test_inline": _code(found["test"] + found["lint"]),
-        "install": "\n".join(found["install"]),
-        "test_lines": "\n".join(found["test"] + found["lint"]),
+        "test_inline": _code(every["test"] + every["lint"]),
+        "install": "\n".join(every["install"]),
+        "test_lines": "\n".join(every["test"] + every["lint"]),
     }
 
 
@@ -306,21 +306,28 @@ def project_lint(root: Path, folder: str) -> tuple[str, list[str]]:
     return ("ruff", []) if own_ruff or not others else ("kept", others)
 
 
-def _project_commands(root: Path, projects: list[str]) -> dict[str, list[str]]:
+_KINDS = ("install", "test", "lint")
+
+
+def _project_commands(root: Path, projects: list[str]) -> dict[str, dict[str, list[str]]]:
     """Each listed project's install, test and lint commands, run from the repository's root with `--directory`: what
     its jobs run in its folder. A project uv doesn't install (Poetry's, or one with no `[project]`) gets what it uses,
-    run in its folder (review P10-T01)."""
-    own = {}
+    in a subshell that enters its folder, so the next command still starts at the root (review P10-T01; Copilot on PR
+    #41). A folder whose name isn't a plain one (`ci.valid_folder`: no spaces, `;` or `..`) gets none: its name would
+    run as a command of its own (Copilot on PR #41); `--projects` refuses it, and detection can find it."""
+    own: dict[str, dict[str, list[str]]] = {}
     for folder in projects:
+        if not ci.valid_folder(folder):
+            continue
         install, _ = ci.install_command(root, folder)
         if install is None or not install.startswith("uv sync"):
             theirs = commands(root / folder, detect(root / folder))
-            own[folder] = [f"cd {folder} && {run}" for key in ("install", "test", "lint") for run in theirs[key]]
+            own[folder] = {kind: [f"(cd {folder} && {run})" for run in theirs[kind]] for kind in _KINDS}
             continue
         where = f"--directory {folder}"
         lint, linters = project_lint(root, folder)
         runs = [run.replace("uv run ", f"uv run {where} ", 1) for run in ci.lint_runs(lint, linters)]
-        own[folder] = [f"uv sync {where}", f"uv run {where} pytest", *runs]
+        own[folder] = {"install": [f"uv sync {where}"], "test": [f"uv run {where} pytest"], "lint": runs}
     return own
 
 
@@ -2874,7 +2881,9 @@ def make_plan(
         listed = [p for p in (state.projects_listed if state else []) if (root / p).is_dir()] if docs_on else []
     if service_docs and not listed:
         raise UsageError("--service-docs gives listed projects their own ADRs and spec: list them with --projects")
-    ctx.listed = listed or [p for p in (state.projects_listed if state else []) if (root / p).is_dir()]
+    # `--projects ''` lists none, on purpose: only an omitted flag keeps the recorded ones (Copilot on PR #41)
+    recorded_projects = [p for p in (state.projects_listed if state else []) if (root / p).is_dir()]
+    ctx.listed = listed if projects is not None else (listed or recorded_projects)
     ctx.projects_changed = projects is not None and set(listed) != set(state.projects_listed if state else [])
     # the commands once the listed projects are known: each one's own, and the root's tests without them (the
     # services trial, 2026-12-06)

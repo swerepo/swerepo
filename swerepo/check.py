@@ -582,8 +582,9 @@ def _ci(ctx: Context) -> list[Finding]:
         )
     else:
         install, why = ci.install_command(ctx.root)
-        if install is None and "test" in workflow_jobs(text):
-            # the root's jobs install a project that is gone: moved into services/, say (ADR-20261207-b1dd)
+        if install is None and "test" in workflow_jobs(text) and _ci_unchanged(ctx) is not None:
+            # the root's jobs install a project that is gone: moved into services/, say (ADR-20261207-b1dd); only
+            # while the workflow is SWERepo's, since an edited one may install elsewhere now (Copilot on PR #41)
             message = f"swerepo-ci.yml installs the root project ({why.split(':')[0]} now): every pull request fails"
             fix = (
                 "give the root a project again (a pyproject.toml with a [project] table, and a first test), or "

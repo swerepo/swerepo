@@ -203,8 +203,8 @@ def test_a_project_uv_doesnt_install_gets_its_own_commands(tmp_path: Path, files
     _run(root, "--only", "docs,agents,github", "--projects", api, "--service-docs", "--mode", "solo",
          "--code-owner", "none", "--yes")  # fmt: skip
     line = next(line for line in _commands(root) if line.startswith(f"- In `{api}`"))
-    assert f"`cd {api} && {install}`" in line
-    assert f"`cd {api} && " in (root / ".github/pull_request_template.md").read_text()
+    assert f"`(cd {api} && {install})`" in line
+    assert f"`(cd {api} && " in (root / ".github/pull_request_template.md").read_text()
 
 
 def test_a_rust_root_isnt_a_python_project(rootless: Path):

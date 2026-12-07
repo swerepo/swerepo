@@ -2,6 +2,8 @@
 the owner's questions after the multi-service trial, 2026-12-07."""
 
 import json
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -289,3 +291,107 @@ def test_a_backfilled_service_entry_counts(services: Path):
     git(services, "checkout", "-q", "-b", "backfill")
     make(services, {f"{ORDERS}/docs/progress/20261207-backfill.md": "# Backfill\n"})
     assert _findings(services, "--only", "docs", "--base", "main")["pr.progress"]["status"] == "ok"
+
+
+# --- Copilot's review of PR #41 ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("scope", [ORDERS, None], ids=["service", "root"])
+def test_a_progress_entry_linked_out_of_the_repository_is_never_shown(services: Path, tmp_path: Path, scope):
+    """An ordinary progress folder holding an entry linked to a file outside the repository: `swerepo progress`
+    printed that file, for a service (`--scope`) and for the root alike."""
+    outside = tmp_path / "secret.md"
+    outside.write_text("# Not this repository's\n")
+    folder = services / (f"{scope}/docs/progress" if scope else "docs/progress")
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "20991231-entry.md").symlink_to(outside)
+    refused = _cli("progress", "--path", str(services), *(["--scope", scope] if scope else []))
+    assert refused.exit_code == 1, refused.output
+    assert "Not this repository's" not in refused.output and "leads out of the repository" in refused.output
+
+
+def test_a_folder_name_that_isnt_plain_never_becomes_a_command(tmp_path: Path):
+    """With no root project, plain init named every Python project it found, unchecked: a folder called
+    `services/api;echo INJECTED` gave `uv sync --directory services/api;echo INJECTED`, a second command."""
+    bad = "services/api;echo INJECTED"
+    files = {f"{folder}/{name}": text for folder in (bad, ORDERS) for name, text in _service("svc").items()}
+    root = make(git_init(tmp_path / "rootless"), files)
+    done = _cli("init", "--path", str(root), "--only", "docs,agents", "--editors", "none", "--yes")
+    assert done.exit_code == 0, done.output
+    for name in ("AGENTS.md", "README.md", "CONTRIBUTING.md", "docs/agents/prepare-pr.md"):
+        text = (root / name).read_text()
+        assert "INJECTED" not in text, name
+    assert f"uv sync --directory {ORDERS}" in (root / "AGENTS.md").read_text()
+
+
+def test_an_edited_workflow_that_tests_the_services_is_not_failed(grown: Path):
+    """After the code moved into a service, a workflow the person changed to install and test there was still failed
+    as one that installs the gone root project, with a fix that deleted it."""
+    workflow = grown / ".github/workflows/swerepo-ci.yml"
+    text = workflow.read_text()
+    assert "- run: uv sync --locked\n" in text and "- run: uv run pytest\n" in text
+    text = text.replace("- run: uv sync --locked\n", f"- run: uv sync --locked --directory {ORDERS}\n")
+    workflow.write_text(text.replace("- run: uv run pytest\n", f"- run: uv run --directory {ORDERS} pytest\n"))
+    found = _findings(grown)["ci.workflow"]
+    assert found["status"] == "ok", found
+
+
+def test_readme_contributing_and_prepare_pr_name_the_services_commands(tmp_path: Path):
+    """With a root project and a listed service, AGENTS.md named the service's commands, but README, CONTRIBUTING and
+    prepare-pr.md named only the root's, whose pytest leaves the service out: following them never tested it."""
+    root = make(
+        git_init(tmp_path / "shop"), {**_service("shop"), **{f"{ORDERS}/{n}": t for n, t in _service("orders").items()}}
+    )
+    done = _cli(
+        "init", "--path", str(root), "--only", "docs,agents", "--editors", "none", "--projects", ORDERS, "--yes"
+    )
+    assert done.exit_code == 0, done.output
+    test = f"uv run --directory {ORDERS} pytest"
+    assert f"uv sync --directory {ORDERS}" in (root / "README.md").read_text()
+    assert test in (root / "README.md").read_text()
+    for name in ("CONTRIBUTING.md", "docs/agents/prepare-pr.md"):
+        text = (root / name).read_text()
+        assert test in text and f"--ignore={ORDERS}" in text, name  # the root's, then the service's
+
+
+def test_each_services_commands_start_at_the_root(tmp_path: Path):
+    """In a repository without a root project, two Poetry services' install lines (`cd services/a && poetry install`,
+    then `cd services/b && …`) left the shell in the first folder, so the second failed."""
+    poetry = '[tool.poetry]\nname = "{name}"\n[tool.pytest.ini_options]\n'
+    files = {f"{folder}/{name}": text for folder in (ORDERS, PAYMENTS)
+             for name, text in {"pyproject.toml": poetry.format(name=folder), "poetry.lock": "# poetry\n",
+                                "tests/test_ok.py": TEST}.items()}  # fmt: skip
+    root = make(git_init(tmp_path / "rootless"), files)
+    done = _cli("init", "--path", str(root), "--only", "docs", "--yes")
+    assert done.exit_code == 0, done.output
+    readme = (root / "README.md").read_text()
+    lines = [line for line in readme.splitlines() if "poetry install" in line]
+    assert len(lines) == 2, readme
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "ran.log"
+    (bin_dir / "poetry").write_text(f'#!/bin/sh\npwd >> "{log}"\n')
+    (bin_dir / "poetry").chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    ran = subprocess.run(
+        ["sh", "-ec", "\n".join(lines)], cwd=root, env=env, capture_output=True, text=True, check=False
+    )
+    assert ran.returncode == 0, ran.stderr
+    assert [Path(p).resolve() for p in log.read_text().split()] == [(root / f).resolve() for f in (ORDERS, PAYMENTS)]
+
+
+def test_an_empty_project_list_drops_the_listed_ones(tmp_path: Path):
+    """`init --projects ''` cleared the CI jobs and the recorded list, but AGENTS.md kept `--ignore=<service>` and the
+    service's commands, and dependabot.yml kept the service."""
+    root = make(git_init(tmp_path / "shop"), _service("shop"))
+    make(root, {f"{ORDERS}/{name}": text for name, text in _service("orders").items()})
+    github = ["--mode", "solo", "--code-owner", "none", "--no-copilot-review"]
+    for projects in (ORDERS, ""):
+        done = _cli("init", "--path", str(root), "--only", "agents,github", "--editors", "none", *github,
+                    "--projects", projects, "--yes")  # fmt: skip
+        assert done.exit_code == 0, done.output
+        if projects:
+            assert f"--ignore={ORDERS}" in (root / "AGENTS.md").read_text()
+            commit(root, "Listed")
+    assert ORDERS not in (root / "AGENTS.md").read_text()
+    assert f'"/{ORDERS}"' not in (root / ".github/dependabot.yml").read_text()

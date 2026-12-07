@@ -51,7 +51,7 @@ from swerepo.init import (
     seamspec_steps,
     write_earned_spec,
 )
-from swerepo.progress import report
+from swerepo.progress import ProgressError, report
 from swerepo.reminder import colour_ok
 from swerepo.state import COMPONENTS, State, StateError
 
@@ -1210,17 +1210,20 @@ def progress(
         root, state = _repository(path, "progress")
         project = scope.strip().strip("/")
         file, entries = standard.service_progress(root, project, state.service_adr_dirs()[project] if state else "")
-        for name in (file, entries):
-            if not inside(root, root / name):
-                raise _fail(UsageError(f"{name} leads out of the repository"), 1, "progress")
-        typer.echo(report(root, progress_dir=entries, count=count, progress_file=file), nl=False)
+        typer.echo(_progress_report(root, progress_dir=entries, count=count, progress_file=file), nl=False)
         return
     root, state = _repository(path, "progress")
     adopted = state.adopted.get("progress_dir") if state else None
-    for name in (standard.PROGRESS_FILE, str(adopted or standard.PROGRESS_DIR)):  # never read out of it (P10-T11)
-        if not inside(root, root / name):
-            raise _fail(UsageError(f"{name} leads out of the repository"), 1, "progress")
-    typer.echo(report(root, progress_dir=str(adopted) if adopted else None, count=count), nl=False)
+    typer.echo(_progress_report(root, progress_dir=str(adopted) if adopted else None, count=count), nl=False)
+
+
+def _progress_report(root: Path, **options: Any) -> str:
+    """`report`, refused with exit 1 when the progress file, its folder or an entry it would show leads out of the
+    repository (review P10-T11; Copilot on PR #41: an entry linked out of it too)."""
+    try:
+        return report(root, **options)
+    except ProgressError as error:
+        raise _fail(UsageError(str(error)), 1, "progress") from error
 
 
 @app.command()

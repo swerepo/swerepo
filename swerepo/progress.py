@@ -10,6 +10,12 @@ import re
 from pathlib import Path
 
 from swerepo import standard
+from swerepo.blocks import inside
+
+
+class ProgressError(ValueError):
+    """A progress file or entry that leads out of the repository: never read (review: Copilot on PR #41)."""
+
 
 _SECTION = re.compile(r"^##\s+(?P<name>.+?)\s*$")
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
@@ -60,10 +66,20 @@ def latest_entries(folder: Path, count: int) -> list[Path]:
 
 def report(root: Path, *, progress_dir: str | None = None, count: int = 3, progress_file: str | None = None) -> str:
     """The text `swerepo progress` prints. `progress_file` and `progress_dir`: a listed service's own, with `--scope`
-    (ADR-20261207-b1dd); the root's by default."""
+    (ADR-20261207-b1dd); the root's by default. Raises ProgressError, reading nothing, when the file, the folder or a
+    chosen entry leads out of the repository, through a link of its own or of a folder."""
     out: list[str] = []
+    root = root.resolve()
     name_shown = progress_file or standard.PROGRESS_FILE
     file = root / name_shown
+    folder = progress_dir or standard.PROGRESS_DIR
+    for name in (name_shown, folder):  # never read out of the repository (review P10-T11)
+        if not inside(root, root / name):
+            raise ProgressError(f"{name} leads out of the repository")
+    entries = latest_entries(root / folder, count)
+    for entry in entries:  # an entry linked out of it, too (Copilot on PR #41): checked before any is read
+        if not inside(root, entry):
+            raise ProgressError(f"{folder}/{entry.name} leads out of the repository")
     text = _read(file) if file.is_file() else None
     if text is not None:
         for name, body in sections(text):
@@ -72,8 +88,6 @@ def report(root: Path, *, progress_dir: str | None = None, count: int = 3, progr
         out += [f"({name_shown} can't be read)", ""]
     else:
         out += [f"({name_shown} is missing: swerepo init --only docs creates it)", ""]
-    folder = progress_dir or standard.PROGRESS_DIR
-    entries = latest_entries(root / folder, count)
     if entries:
         out += [f"## Latest entries in {folder}/", ""]
         for entry in entries:
