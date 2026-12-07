@@ -43,6 +43,9 @@ def _workflows() -> list[ci.Inputs]:
         ci.Inputs("main", "uv sync --locked", base.python, "ruff", protected=["develop", "release"]),
         ci.Inputs("main", "uv sync --locked", base.python, "ruff", copilot_review=True,
                   protected=["develop", "release/1.0", "on", "2026"]),
+        # Phase 10: Copilot's review advisory (review P10-D, change E)
+        ci.Inputs("main", "uv sync --locked", base.python, "ruff", copilot_review=True, copilot_advisory=True,
+                  protected=["develop", "release"]),
     ]  # fmt: skip
 
 
@@ -62,6 +65,10 @@ def _settings() -> list[github.Settings]:
         github.Settings("solo", None, True, review_on_push=True, squash_refs=("refs/heads/develop",),
                         merge_refs=(github.DEFAULT_REF, "refs/heads/release/1.0")),  # GitFlow's develop,main
         github.Settings("team", "@org/team", False, squash_refs=(github.DEFAULT_REF, "refs/heads/develop")),
+        # Phase 10: Copilot's review advisory, solo and with release branches (review P10-D08)
+        github.Settings("solo", "@owner", True, copilot_advisory=True),
+        github.Settings("team", "@org/team", True, merge_methods=("squash", "merge"), copilot_advisory=True,
+                        squash_refs=(github.DEFAULT_REF, "refs/heads/develop"), merge_refs=("refs/heads/release",)),
     ]  # fmt: skip
 
 
@@ -77,13 +84,25 @@ def _inputs(template_id: str) -> list[dict[str, str]]:
             for length in ((None, "100") if ruff else (None,))  # a line length is ruff's setting
             if ruff or pytest  # neither: no block at all
         ]
+    if template_id == github.DEPENDABOT_V3:  # one ecosystem or both, one folder or several (review P10-D13)
+        return [rebuild.dependabot_inputs(folders) for folders in _dependabot()]
     return [rebuild.github_inputs(settings) for settings in _settings()]
+
+
+def _dependabot() -> list[dict[str, list[str]]]:
+    return [
+        {"uv": ["/", "/services/orders"]},
+        {"uv": ["/services/orders", "/services/payments"]},
+        {"pip": ["/services/legacy"]},
+        {"uv": ["/"], "pip": ["/services/legacy"]},
+        {},  # no Python files anywhere: GitHub Actions only
+    ]
 
 
 def assembled_ids(store: TemplateStore) -> list[str]:
     """Template ids whose render is put together in code: the `github` builders, every `ci/workflow` and
     `ci/pyproject` version."""
-    ids = set(github.BUILDERS)
+    ids = set(github.BUILDERS) | {github.DEPENDABOT_V3}
     for family in (ci.WORKFLOW, ci.PYPROJECT):
         component, name = family.split("/")
         ids |= {f"{family}@{v}" for v in store.versions(component, name)}

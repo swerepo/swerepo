@@ -291,6 +291,7 @@ def _docs(ctx: Context) -> list[Finding]:
         found.append(_missing(c, "docs.progress-entries", f"{progress_dir}/ missing (one entry per PR)", progress_dir))
 
     found.append(_spec(ctx))
+    found.extend(_service_docs(ctx))
 
     changelog = d.documents.get("changelog")
     if not changelog:
@@ -316,7 +317,48 @@ def _docs(ctx: Context) -> list[Finding]:
     return found
 
 
-def _adr_index(ctx: Context, adr_dir: str) -> list[Finding]:
+def _service_docs(ctx: Context) -> list[Finding]:
+    """With service docs on, each listed project's ADR folder, its index and its spec, like the root's (review P10-D,
+    change A). Off: nothing asked, whatever stays on disk (P10-D03 point 1)."""
+    c, found = "docs", []
+    services = ctx.state.service_adr_dirs() if ctx.state else {}
+    adopted = ctx.state.project_adopted if ctx.state else {}
+    for project, adr_dir in services.items():
+        own = adopted.get(project, {})
+        if not inside(ctx.root, ctx.root / adr_dir):
+            found.append(_missing(c, f"docs.adr.{project}", f"{adr_dir} leads out of the repository", adr_dir,
+                                  fix=f'fix [projects.adopted."{project}"] adr_dir in .swerepo.toml'))  # fmt: skip
+            continue
+        if (ctx.root / adr_dir).is_dir():
+            pattern = "*.md" if own.get("adr_dir") else "ADR-*.md"  # its own folder: its own names (review P10-F02)
+            records = [p for p in (ctx.root / adr_dir).glob(pattern)
+                       if p.is_file() and p.name.lower() not in standard.NOT_ADRS]  # fmt: skip
+            count = len(records)
+            found.append(_ok(c, f"docs.adr.{project}", f"{project}'s ADRs ({adr_dir}, {count} files)", adr_dir))
+            if not own.get("adr_dir"):
+                found.extend(_adr_index(ctx, adr_dir, f"docs.adr-index.{project}"))
+        else:
+            message = f"{project}'s ADR folder missing ({adr_dir})"
+            found.append(_missing(c, f"docs.adr.{project}", message, adr_dir, fix="swerepo init --only docs"))
+        spec = specs.find_in(ctx.root, project, own.get("spec"), list(ctx.detection.files))
+        item = f"docs.spec.{project}"
+        if spec.several:
+            found.append(_missing(c, item, specs.how_to_choose(spec.several, project), fix="choose the project's spec"))
+        elif spec.path is None:
+            path = f"{project}/{specs.DEFAULT}"
+            message = f"{path} missing (what {project} does)"
+            found.append(_missing(c, item, message, path, fix="swerepo init --only docs"))
+        elif not specs.within(ctx.root, f"{project}/{spec.path}"):
+            path = f"{project}/{spec.path}"
+            message = f'{path} missing or outside the repository (`[projects.adopted."{project}"] spec` names it)'
+            found.append(_missing(c, item, message, path, fix=f'fix [projects.adopted."{project}"] spec'))
+        else:
+            path = f"{project}/{spec.path}"
+            found.append(_ok(c, item, f"{project}'s spec ({'adopted: ' if spec.adopted else ''}{path})", path))
+    return found
+
+
+def _adr_index(ctx: Context, adr_dir: str, item: str = "docs.adr-index") -> list[Finding]:
     readme = f"{adr_dir}/README.md"
     text = ctx.read(readme)
     if text is None:
@@ -325,24 +367,24 @@ def _adr_index(ctx: Context, adr_dir: str) -> list[Finding]:
         block = find_block(text, style=HTML, marker="swerepo:adr-index")
     except BlockError as error:
         message = f"{readme}: ADR index markers are broken ({error})"
-        return [_missing("docs", "docs.adr-index", message, readme, fix="fix the ADR index markers")]
+        return [_missing("docs", item, message, readme, fix="fix the ADR index markers")]
     if block is None:
         # init adopts a folder of the person's own, but keeps a README it wrote and the person edited (P8-A09)
         recorded = ctx.state is not None and readme in ctx.state.files()
         fix = "put the ADR index markers back in the ADR README, then swerepo adr index" if recorded else INIT
-        return [_missing("docs", "docs.adr-index", f"{readme} has no generated ADR index", readme, fix=fix)]
+        return [_missing("docs", item, f"{readme} has no generated ADR index", readme, fix=fix)]
     on_disk = {m.group(0) for p in (ctx.root / adr_dir).glob("ADR-*.md") if (m := _ADR_ID.match(p.name))}
     listed = set(_ADR_ID.findall(block.content))
     unlisted, stale = sorted(on_disk - listed), sorted(listed - on_disk)
     if not unlisted and not stale:
-        return [_ok("docs", "docs.adr-index", f"ADR index matches ({len(on_disk)} ADRs)", readme)]
+        return [_ok("docs", item, f"ADR index matches ({len(on_disk)} ADRs)", readme)]
     problems = []
     if unlisted:
         problems.append("not listed: " + ", ".join(unlisted))
     if stale:
         problems.append("listed without a file: " + ", ".join(stale))
     message = f"ADR index out of date ({'; '.join(problems)})"
-    return [_missing("docs", "docs.adr-index", message, readme, fix="swerepo adr index")]
+    return [_missing("docs", item, message, readme, fix="swerepo adr index")]
 
 
 MARKERS = "fix the broken SWERepo block markers"
@@ -544,10 +586,14 @@ def _ci(ctx: Context) -> list[Finding]:
     # The wait belongs to the github component: without it, a ruleset is the person's own (review P5-F10).
     github_chosen = ctx.state is not None and "github" in ctx.state.components
     committed = _read_json(ctx, github.RULESET_FILE) if github_chosen and ctx.exists(github.RULESET_FILE) else None
+    # advisory: recorded so, with no Copilot rule in the committed ruleset (review P10-D01 point 3)
+    advisory = github_chosen and ctx.state.github.get("copilot_advisory") is True
     if text is not None and committed is not None:  # the committed ruleset decides
-        found.append(_copilot_wait(github.has_copilot_review(committed), text))
+        rule = github.has_copilot_review(committed)
+        found.append(_copilot_wait(rule or advisory, text, advisory and not rule))
     elif text is not None and github_chosen and "copilot_review" in ctx.state.github:
-        found.append(_copilot_wait(ctx.state.github["copilot_review"] is True, text))
+        on = ctx.state.github["copilot_review"] is True
+        found.append(_copilot_wait(on, text, on and advisory))
     return found
 
 
@@ -587,10 +633,22 @@ def workflow_jobs(text: str) -> dict[str, list[str]]:
     return jobs
 
 
-def _copilot_wait(review_on: bool, text: str) -> Finding:
-    """swerepo-ci.yml waits for Copilot's review exactly when the github component turned it on (ADR-a359, P5-F01)."""
+ADVISORY_STEP = "wait for Copilot's review while one is coming"  # the advisory job's own step (ci/job-copilot-advisory)
+
+
+def _copilot_wait(review_on: bool, text: str, advisory: bool = False) -> Finding:
+    """swerepo-ci.yml waits for Copilot's review exactly when the github component turned it on (ADR-a359, P5-F01),
+    with the job for the kind chosen: required or advisory (review P10-D01 point 3)."""
     c, item = "ci", "ci.copilot-review"
     waits = "copilot-review" in workflow_jobs(text).get("ci-ok", [])
+    job_advisory = waits and ADVISORY_STEP in job_blocks(text).get("copilot-review", "")
+    if review_on and waits and job_advisory and not advisory:
+        message = ("swerepo-ci.yml's copilot-review is advisory, but the ruleset requires Copilot's review: pull "
+                   "requests could merge without it")  # fmt: skip
+        return _missing(c, item, message, standard.CI_WORKFLOW, fix="swerepo init --only github,ci")
+    if review_on and waits and advisory and not job_advisory:
+        message = "swerepo-ci.yml's copilot-review isn't the advisory one recorded in .swerepo.toml"
+        return _missing(c, item, message, standard.CI_WORKFLOW, blocking=False, fix="swerepo init --only github,ci")
     if review_on and not waits:
         message = "swerepo-ci.yml doesn't wait for the Copilot review the ruleset requests: swerepo init --only github"
         return _missing(c, item, message, standard.CI_WORKFLOW, fix="swerepo init --only github")
@@ -599,6 +657,8 @@ def _copilot_wait(review_on: bool, text: str) -> Finding:
         fix = "make swerepo-ci.yml and the ruleset agree on Copilot's review"
         return _missing(c, item, message, standard.CI_WORKFLOW, fix=fix)
     message = "waits for Copilot's review" if waits else "no Copilot review to wait for"
+    if waits and job_advisory:
+        message = "waits for Copilot's review while one is coming (advisory)"
     return _ok(c, item, message, standard.CI_WORKFLOW)
 
 
@@ -613,7 +673,7 @@ def _dependency_graph(ctx: Context) -> Finding:
         if ctx.hub.dependency_graph():
             return _ok(c, item, "GitHub's dependency graph is on (dependency-review needs it)")
     except github.GitHubError as error:
-        return Finding(c, item, UNKNOWN, f"dependency graph: can't read GitHub ({error})")
+        return Finding(c, item, UNKNOWN, f"dependency graph: can't read GitHub ({github.explain(error).text()})")
     message = "GitHub's dependency graph is off: dependency-review fails ci-ok (Settings → Advanced Security)"
     return _missing(c, item, message, fix="turn on GitHub's dependency graph (Settings → Advanced Security)")
 
@@ -780,7 +840,7 @@ def _secret_scanning(ctx: Context) -> list[Finding]:
     try:
         analysis = ctx.hub.repo().get("security_and_analysis") or {}
     except github.GitHubError as error:
-        return [Finding(c, item, UNKNOWN, f"secret scanning: can't read GitHub ({error})")]
+        return [Finding(c, item, UNKNOWN, f"secret scanning: can't read GitHub ({github.explain(error).text()})")]
     keys = ("secret_scanning", "secret_scanning_push_protection")
     states = {key: (analysis.get(key) or {}).get("status") for key in keys}
     if None in states.values():
@@ -985,6 +1045,7 @@ def _github_live(ctx: Context) -> list[Finding]:
              ("github.ruleset-release", github.RELEASE_RULESET_FILE, "ruleset-release"),
              ("github.merge-settings", github.SETTINGS_FILE, None))  # fmt: skip
     default, protected = _protected(ctx)
+    swerepo_live: object = None  # the `swerepo` ruleset on GitHub, read first: the release ruleset's wait (P10-D B.5)
     for item, path, kind in pairs:
         if kind == "ruleset-release" and not branches.roles(default, protected).merge:
             found.extend(_release_left(ctx, item, path))  # never applied with no release branches named (P9-F02)
@@ -1005,9 +1066,11 @@ def _github_live(ctx: Context) -> list[Finding]:
         try:
             live = ctx.hub.find_ruleset(github.RULESETS[kind][0]) if kind else ctx.hub.repo()
         except github.GitHubError as error:
-            found.append(Finding(c, item, UNKNOWN, f"can't read GitHub ({error})", path))
+            found.append(Finding(c, item, UNKNOWN, f"can't read GitHub ({github.explain(error).text()})", path))
             continue
         label = f'ruleset "{github.RULESETS[kind][0]}"' if kind else "merge settings"
+        if kind == "ruleset":
+            swerepo_live = live
         if kind and github.requires_ci_ok(committed):  # each branch waits for ci-ok there (P8-S05, P9-D01)
             ready, waits, branch, waiting_refs = _ruleset_ready(ctx, item, path, committed)
             if ready is None:
@@ -1027,7 +1090,11 @@ def _github_live(ctx: Context) -> list[Finding]:
                 if kept and _enforced(live):
                     found += _kept_findings(item, path, live, label, waits, waiting_refs, kept, branch)
                 else:
-                    found.append(_ruleset_waits(item, path, label, waits))
+                    roles = branches.roles(default, protected)
+                    if kind == "ruleset-release" and isinstance(swerepo_live, dict) and roles.merge:
+                        found.append(_release_waits(item, path, label, waits, roles.integration, roles.merge[0]))
+                    else:
+                        found.append(_ruleset_waits(item, path, label, waits))
                 continue
             found += _kept_findings(item, path, live, label, waits, waiting_refs, kept, branch)
             committed = github.narrowed(committed, ready + kept)
@@ -1042,7 +1109,61 @@ def _github_live(ctx: Context) -> list[Finding]:
             found.append(_missing(c, item, message, path, fix=APPLY))
         else:
             found.append(_ok(c, item, f"{label} on GitHub {'matches' if kind else 'match'} {path}", path))
+    found += _organisation(ctx, default, protected)
     return found
+
+
+def _organisation(ctx: Context, default: str, protected: list[str]) -> list[Finding]:
+    """The organisation's rules on each protected branch (review P10-D, change D.2): shown as information, never as
+    missing or drift; a ruleset of SWERepo's that leaves a branch no merge method beside them fails
+    (`github.ruleset.clash`); and a rule that requires CodeQL with nothing running it warns (`github.codeql`, change
+    D.3). GET only, one per branch; a branch that can't be read says nothing (P10-D02 point 3)."""
+    assert ctx.hub is not None
+    c, found, every = "github", [], []
+    roles = branches.roles(default, protected)
+    for kind, names in (("ruleset", roles.squash), ("ruleset-release", roles.merge)):
+        name, path = github.RULESETS[kind]
+        committed = _read_json(ctx, path) if ctx.exists(path) else None
+        for branch in names:
+            try:
+                rules = ctx.hub.branch_rules(branch)
+            except github.GitHubError:
+                continue
+            every += rules
+            theirs = github.organisation_rules(rules)
+            if theirs and not any(f.item == f"github.organisation.{branch}" for f in found):
+                message = f"organisation rules on {branch}: {github.describe_rules(theirs)} (shown, not managed)"
+                found.append(_ok(c, f"github.organisation.{branch}", message))
+            if not isinstance(committed, dict):
+                continue
+            allowed, mine = github.organisation_methods(rules), github.ruleset_methods(committed)
+            if allowed & mine:
+                continue
+            ours, theirs_text = " or ".join(sorted(mine)), " or ".join(sorted(allowed)) or "no method"
+            message = (f'ruleset "{name}" allows {ours} on {branch}, and the organisation allows only {theirs_text}: '
+                       "no merge method would be left")  # fmt: skip
+            fix = f"set allowed_merge_methods in {path} to a method the organisation allows; swerepo init --only github"
+            found.append(_missing(c, "github.ruleset.clash", message, path, fix=fix))
+    found += _codeql(ctx, every)
+    return found
+
+
+def _codeql(ctx: Context, rules: list[dict[str, Any]]) -> list[Finding]:
+    """CodeQL where a rule requires it (change D.3; P10-D05 point 3): a warning while nothing runs it."""
+    if ctx.hub is None or not github.requires_codeql(rules):
+        return []
+    c, item = "github", "github.codeql"
+    if github.runs_codeql(ctx.root):
+        return [_ok(c, item, "a rule requires CodeQL; a workflow of the repository's runs it")]
+    try:
+        state = ctx.hub.codeql_setup().get("state")
+    except github.GitHubError:
+        return [Finding(c, item, UNKNOWN, "a rule requires CodeQL: can't tell whether its default setup is on")]
+    if state == "configured":
+        return [_ok(c, item, "a rule requires CodeQL; its default setup is on")]
+    message = "a rule requires CodeQL code scanning and nothing runs it"
+    fix = "swerepo init --only github (offers CodeQL's default setup)"
+    return [_missing(c, item, message, blocking=False, fix=fix)]
 
 
 def _release_left(ctx: Context, item: str, path: str) -> list[Finding]:
@@ -1052,7 +1173,7 @@ def _release_left(ctx: Context, item: str, path: str) -> list[Finding]:
     try:
         live = ctx.hub.find_ruleset(github.RELEASE_RULESET_NAME)
     except github.GitHubError as error:
-        return [Finding("github", item + ".live", UNKNOWN, f"can't read GitHub ({error})", path)]
+        return [Finding("github", item + ".live", UNKNOWN, f"can't read GitHub ({github.explain(error).text()})", path)]
     if live is None:
         return []
     message = (f'ruleset "{github.RELEASE_RULESET_NAME}" is still on GitHub, but no release branches are named now: '
@@ -1071,7 +1192,8 @@ def _ruleset_ready(
     try:
         branch = str(ctx.hub.repo().get("default_branch") or "")
     except github.GitHubError as error:
-        return None, [Finding("github", item + ".ci-ok", UNKNOWN, f"can't read GitHub ({error})", path)], "", []
+        message = f"can't read GitHub ({github.explain(error).text()})"
+        return None, [Finding("github", item + ".ci-ok", UNKNOWN, message, path)], "", []
     if not ci.valid_folder(branch):  # never repeated unchecked, in a message or a fix (review P8-S13)
         unknown = Finding("github", item + ".ci-ok", UNKNOWN, "GitHub's default branch isn't a plain name", path)
         return None, [unknown], "", []
@@ -1128,6 +1250,16 @@ def _ruleset_waits(item: str, path: str, label: str, waits: list[Finding]) -> Fi
     return _missing("github", item, f"{label} waits: {why}", path, fix=RULESET_WAITS)  # init's words (P8-R, change 4)
 
 
+def _release_waits(item: str, path: str, label: str, waits: list[Finding], integration: str, release: str) -> Finding:
+    """The release ruleset waiting while `swerepo` is applied (review P10-D, change B.5): the normal state until the
+    first merge into the release branch, so a warning, like a single branch waiting (spec §15)."""
+    why = _why(waits[0]) if waits else "it names no branch"
+    fix = (f"once {integration} is merged into {release}: git switch {shlex.quote(integration)} && git pull && "
+           "swerepo init --only github")  # fmt: skip
+    return _missing("github", item + ".waiting", f"{label} waits for the first merge into {release}: {why}", path,
+                    blocking=False, fix=fix)  # fmt: skip
+
+
 def _why(finding: Finding) -> str:
     """The reason in a waiting finding: what `GitHub.workflow_on` said, inside the brackets or after the colon."""
     text = finding.message
@@ -1145,7 +1277,7 @@ def _dependabot(ctx: Context) -> Finding:
     try:
         states = {name: ctx.hub.dependabot(name) for name in github.DEPENDABOT_NAMES}
     except github.GitHubError as error:
-        return Finding(c, item, UNKNOWN, f"Dependabot alerts: can't read GitHub ({error})")
+        return Finding(c, item, UNKNOWN, f"Dependabot alerts: can't read GitHub ({github.explain(error).text()})")
     off = [github.DEPENDABOT_NAMES[n] for n, state in states.items() if state == github.OFF]
     unknown = [github.DEPENDABOT_NAMES[n] for n, state in states.items() if state == github.UNKNOWN]
     if off:
@@ -1308,10 +1440,21 @@ def _seamspec_rules(ctx: Context) -> list[Finding]:
     adr_dir = str(ctx.adopted.get("adr_dir") or "docs/adr")
     for rule in ssc.HYGIENE.values():
         status, rule_id = ledger.hygiene(rule.name, adopted)
-        if rule.component not in chosen or (status == "missing" and not ssc.applies(ctx.root, rule.name, adr_dir)):
+        services = (ssc.indexed_services(ctx.root, list(ctx.state.service_adr_dirs().values()),
+                                         ctx.state.own_service_adr_dirs()) if ctx.state else [])  # fmt: skip
+        if rule.component not in chosen or (
+            status == "missing" and not ssc.applies(ctx.root, rule.name, adr_dir, services)
+        ):
             continue  # no subject here yet: init wouldn't propose it either (review P7-F06)
         item, label = f"seamspec.hygiene.{rule.name}", f"hygiene/{rule.name}"
-        if status in ("locked", "adopted", "declined"):
+        older = ledger.older(rule) if status == "locked" and rule.name == "adr-index" and services else None
+        if older and (older[1] is None or older[1].status == "PROPOSED"):  # @1 checks the root's index only (PR #40)
+            then = (f"@{rule.version} ({older[1].id}) waiting for seamspec review to replace it" if older[1] else
+                    f"swerepo init --only seamspec proposes @{rule.version} to replace it")  # fmt: skip
+            message = f"{label}: the locked rule ({older[0]}) checks only the root's ADR index, not the listed " \
+                      f"projects': {then}"  # fmt: skip
+            found.append(_missing(c, item, message, blocking=False))
+        elif status in ("locked", "adopted", "declined"):
             word = {"locked": "locked", "adopted": "adopted", "declined": "declined by you"}[status]
             found.append(_ok(c, item, f"{label}: {word} ({rule_id})"))
         elif status == "proposed":

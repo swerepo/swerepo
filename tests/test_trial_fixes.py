@@ -95,6 +95,10 @@ class TestChange1TheRunner:
                 "uv add --dev pytest, then uv sync",
             ),
             ({"setup.py": "\n"}, "install the project's dev dependencies (with pytest)"),
+            (  # a monorepo of services with nothing at the root (review P10-F06)
+                {"services/a/pyproject.toml": PYPROJECT},
+                "install pytest at the repository root, where SeamSpec runs it (a .venv there, or on PATH)",
+            ),
             (  # uv sync leaves the dev group out (Copilot on PR #29)
                 {"pyproject.toml": PYPROJECT + "[tool.uv]\ndefault-groups = []\n", "uv.lock": "version = 1\n"},
                 'uv add --dev pytest, add "dev" to [tool.uv] default-groups, then uv sync',

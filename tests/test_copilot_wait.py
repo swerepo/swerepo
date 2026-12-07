@@ -330,8 +330,8 @@ class TestTheJob:
         assert result.returncode == 0, result.stdout + result.stderr
         warnings = [line for line in result.stdout.splitlines() if line.startswith("::warning")]
         assert warnings == [
-            "::warning title=SWERepo::Nothing requests Copilot's review on main yet. If GitHub's "
-            "settings aren't applied, run swerepo init --only github once this workflow is on main."
+            "::warning title=SWERepo::Nothing requests Copilot's review on main yet. Once this workflow is on the "
+            "branch a pull request merges into, run swerepo init --only github there."  # review P10-D, change C.1
         ]
         assert len(rules) == 1 and not reviews and not paused  # the one read it already made, nothing more
 

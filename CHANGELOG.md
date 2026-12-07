@@ -4,6 +4,23 @@ All notable changes to this project are documented here. The format is based on 
 
 ## [Unreleased]
 
+### Added
+
+- **Services keep their own ADRs and specs** (`--service-docs` on `init` and `update`, opt-in; in a terminal, asked when two or more projects are listed): each project listed with `--projects` gets `docs/adr/` with its own index and a `SPEC.md`, and the root spec lists the services and the contracts between them. `swerepo adr new --scope <project>` writes into a project's folder; `swerepo adr index` regenerates every index, or one with `--scope`. `check` covers each project. A service whose ADRs already live in a folder of its own (`doc/decisions`, say) keeps it: SWERepo records it and follows it, adding nothing.
+- **Copilot's review can be advisory** (`--copilot-advisory`): for organisations where each person's own Copilot reviews their pull requests, no rule requests the review, and CI waits only while one is coming, passing with a warning when none comes. A yes to "Copilot reviews pull requests here?" takes what GitHub shows: required where a rule or the settings ask for Copilot, advisory where Copilot reviewed recent pull requests without a rule.
+- **Organisations:** GitHub's refusals (GitHub Free, single sign-on, missing rights, an organisation's enforced setting) are explained with the next step; the organisation's own rules on each protected branch are shown; a SWERepo ruleset that would leave a branch no merge method beside them is refused; CodeQL's default setup is offered, after its own yes, where a rule requires CodeQL and nothing runs it.
+
+### Changed
+
+- Dependabot covers every listed project's folder (`uv` or `pip`, each where it has its files); a repository without listed projects keeps its file as it is.
+- A new dependency in a listed project's `pyproject.toml` needs an ADR, like one at the root (a warning until `[pr] enforce` is on).
+- `--projects` works with `docs`, `agents` or `github` in the run, not only `ci`.
+- "What's left" says to merge the setup pull request with Squash and merge, gives the whole command after each merge, and spells out the first pull request into a release branch. `check` warns, rather than fails, while the release ruleset waits for that first merge.
+- A run asked to apply GitHub's settings that GitHub refused exits 1 and says why, instead of "Nothing to do.".
+- CI's `copilot-review` warning, while nothing requests Copilot, lists the protected branches and says where to run `swerepo init --only github`.
+- New setups' `CONTRIBUTING.md` starts with **After cloning**. It is a starter file, so an existing one keeps its text: add the section by hand if you want it, with `swerepo hook install` (where the `security` component is set up) and, where SeamSpec is, `uv tool install seamspec==<pin>` then `seamspec trust`.
+- In a monorepo, `swerepo-ci.yml` still needs a root Python project (`pyproject.toml`); CI for monorepos without one comes in 0.4.
+
 ## [0.2.0] - 2026-12-05
 
 Protected `develop` and `release` branches, Copilot's review on every push, and GitHub's security settings, for teams that work through an integration branch. Alpha: the standard may still change before 1.0. Upgrade with `uv tool upgrade swerepo`, then run `swerepo update` in each repository.

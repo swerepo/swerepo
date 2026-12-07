@@ -87,7 +87,7 @@ class TestSetUp:
         assert all("--accept-auto-run" not in call["args"] for call in fake.calls())
         assert "seamspec" in State.load(repo).components
         proposals = [json.loads(call["body"]) for call in fake.calls() if call["args"][:1] == ["propose"]]
-        assert {p["origin_ref"] for p in proposals} == {f"swerepo:hygiene/{n}@1" for n in ssc.HYGIENE}
+        assert {p["origin_ref"] for p in proposals} == {rule.origin_ref for rule in ssc.HYGIENE.values()}
         assert fake.ran("verify") == [["verify", *[a for i in ids for a in ("--proposed", i)]]]
 
     def test_not_installed_says_how_and_never_installs(self, repo: Path):
@@ -189,7 +189,9 @@ class TestHygiene:
 
     def test_the_adr_index_rule_covers_the_adopted_adr_folder(self):
         rule = ssc.HYGIENE["adr-index"]
-        assert ssc.proposal(rule, "", adr_dir="doc/decisions")["scope_paths"] == ["doc/decisions/", ".swerepo.toml"]
+        # PR #40 review: every Markdown file too, so a listed project's own ADR folder is in scope wherever it is
+        scope = ssc.proposal(rule, "", adr_dir="doc/decisions")["scope_paths"]
+        assert scope == ["doc/decisions/", "**/*.md", ".swerepo.toml"]
         assert ssc.proposal(ssc.HYGIENE["changelog"], "")["scope_paths"] == ["CHANGELOG.md"]
 
     def test_rules_follow_their_components(self, tmp_path: Path, fake: FakeSeamspec):

@@ -78,7 +78,18 @@ def find(root: Path, adopted: object = None, files: list[str] | None = None) -> 
     return Found(only, adopt=None if only == DEFAULT else only)
 
 
-def how_to_choose(several: tuple[str, ...]) -> str:
-    """The plan's and `check`'s words when there are several candidates."""
+def how_to_choose(several: tuple[str, ...], project: str | None = None) -> str:
+    """The plan's and `check`'s words when there are several candidates. `project`: a listed project's own spec,
+    whose candidates are relative to it (review P10-D03 point 3)."""
     listed = ", ".join(several)
+    if project is not None:
+        table = f'`[projects.adopted."{project}"]`'
+        return f"{project}: several specs ({listed}): record the one to follow as `spec` under {table} in .swerepo.toml"
     return f"several specs ({listed}): record the one to follow as `spec` under `[adopted]` in .swerepo.toml"
+
+
+def find_in(root: Path, project: str, adopted: object, files: list[str]) -> Found:
+    """A listed project's spec, relative to the project (review P10-D03 point 3): `files` is the repository's list
+    already read, so git isn't asked again for each project."""
+    prefix = f"{project}/"
+    return find(root / project, adopted, [path[len(prefix) :] for path in files if path.startswith(prefix)])

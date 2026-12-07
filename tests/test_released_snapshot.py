@@ -39,11 +39,13 @@ def test_every_input_set_is_kept(tool):
     count = {t: sum(e["template"] == t for e in data["renders"]) for t in {e["template"] for e in data["renders"]}}
     unprotected = [inputs for inputs in tool._workflows() if not inputs.protected]  # @2 came before Phase 9
     assert count["ci/workflow@2"] == len(unprotected) and count["ci/pyproject@1"] == 5
-    assert count["ci/workflow@3"] == len(tool._workflows())
+    before_advisory = [inputs for inputs in tool._workflows() if not inputs.copilot_advisory]  # @4 brought it
+    assert count["ci/workflow@3"] == len(before_advisory) and count["ci/workflow@4"] == len(tool._workflows())
+    assert count["github/dependabot@3"] == len(tool._dependabot())  # assembled in code from 0.3.0 (P10-D13)
     assert count["github/ruleset@1"] == count["github/repo-settings@1"] == len(tool._settings())
     keys = [(e["template"], json.dumps(e["inputs"], sort_keys=True)) for e in data["renders"]]
     assert len(set(keys)) == len(keys)
-    for version in ("ci/workflow@2", "ci/workflow@3"):
+    for version in ("ci/workflow@2", "ci/workflow@3", "ci/workflow@4"):
         workflow = [e["fingerprint"] for e in data["renders"] if e["template"] == version]
         assert len(set(workflow)) == len(workflow), version  # each workflow input set reaches a branch of its own
     merges = {e["inputs"]["merge_methods"] for e in data["renders"] if e["template"] == "github/repo-settings@1"}

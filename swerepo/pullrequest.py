@@ -55,6 +55,8 @@ class Summary:
             lines.append(f"- GitHub: {', '.join(self.github_applied)} applied.")
         if self.github_left:
             lines.append(f"- GitHub, still to apply: {', '.join(self.github_left)} (`swerepo init --only github`).")
+        # GitHub's button offers a merge commit first, or the method used last (review P10-D, change B.1)
+        lines.append("- Merge it with **Squash and merge**.")
         return "\n".join(lines)
 
 

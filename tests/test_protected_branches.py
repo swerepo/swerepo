@@ -559,6 +559,8 @@ def _reviews(*logins: tuple[str, str]) -> dict:
 def test_copilot_review_follows_what_github_shows_before_the_ruleset_exists(tmp_path, monkeypatch, graphql, copilot):
     root = _repo(tmp_path)
     hub = Hub(tmp_path, monkeypatch)
+    if not copilot:  # off needs the branch's rules read too: one that couldn't be read is never off (Phase 10; read
+        hub.set(f"GET repos/{SLUG}/rules/branches/main", [])  # with Copilot reviewing, that is advisory: tested there)
     if graphql is not None:
         hub.set("graphql", graphql)
     plan = make_plan(root, only=["github"], hosts=[], mode="solo", code_owner="@dev")

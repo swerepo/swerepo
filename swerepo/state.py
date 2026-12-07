@@ -29,11 +29,14 @@ FILE_NAME = ".swerepo.toml"
 SUPPORTED_STANDARD = 1
 # Standard 1's six components (ADR-20261124-152d): no `openspec`, no `release`.
 COMPONENTS = ("docs", "agents", "ci", "security", "github", "seamspec")
-GITHUB_FLAGS = ("applied", "copilot_review", "copilot_review_on_push")  # `[github]`'s true-or-false settings
+# `[github]`'s true-or-false settings; `copilot_advisory` from Phase 10 (review P10-D01 point 4)
+GITHUB_FLAGS = ("applied", "copilot_review", "copilot_review_on_push", "copilot_advisory")
 # The hygiene rules SWERepo proposes as SeamSpec rules (spec §6.8, ADR-20261124-cd64).
 HYGIENE_RULES = ("privacy", "adr-index", "changelog", "ci-tests")
 # `[adopted]` keys that name a repository-relative path: two folders and the spec file (ADR-20261124-4d76).
 ADOPTED_PATHS = ("adr_dir", "progress_dir", "spec")
+# a listed project's own conventions, relative to the project (`[projects.adopted."<project>"]`, review P10-D03)
+PROJECT_ADOPTED_PATHS = ("adr_dir", "spec")
 _RULE_ID = re.compile(r"^inv_[0-9a-f]{8}$")
 MODES = ("solo", "team")
 DEFAULT_EXEMPT_AUTHORS = ("dependabot[bot]",)
@@ -192,6 +195,41 @@ class State:
         return {} if inputs is None else {str(k): dict(v) for k, v in inputs.unwrap().items()}
 
     @property
+    def service_docs(self) -> bool:
+        """Each listed project keeps its own ADRs and spec (`[projects] service_docs`, review P10-D, change A)."""
+        projects = self.doc.get("projects")
+        return projects is not None and projects.get("service_docs") is True
+
+    @property
+    def service_docs_recorded(self) -> bool | None:
+        """`[projects] service_docs` as recorded, or None when it never was (the terminal asks once)."""
+        projects = self.doc.get("projects")
+        value = projects.get("service_docs") if projects is not None else None
+        return value if isinstance(value, bool) else None
+
+    @property
+    def project_adopted(self) -> dict[str, dict[str, str]]:
+        """A listed project's own ADR folder or spec, relative to the project (`[projects.adopted."<project>"]`)."""
+        projects = self.doc.get("projects")
+        adopted = projects.get("adopted") if projects is not None else None
+        return {} if adopted is None else {str(k): {str(n): str(v) for n, v in dict(t).items()}
+                                           for k, t in adopted.unwrap().items()}  # fmt: skip
+
+    def service_adr_dirs(self) -> dict[str, str]:
+        """With service docs on, each listed project's ADR folder, repository-relative: its own when recorded under
+        `[projects.adopted."<project>"]`, else `<project>/docs/adr` (review P10-D, change A)."""
+        if not self.service_docs:
+            return {}
+        adopted = self.project_adopted
+        return {p: f"{p}/{adopted.get(p, {}).get('adr_dir') or 'docs/adr'}" for p in self.projects_listed}
+
+    def own_service_adr_dirs(self) -> set[str]:
+        """The listed projects' ADR folders that are their own (`[projects.adopted."<project>"] adr_dir`),
+        repository-relative: followed as they are, with no index of SWERepo's unless they have one (review P10-F02)."""
+        adopted = self.project_adopted
+        return {f"{p}/{adopted[p]['adr_dir']}" for p in self.service_adr_dirs() if adopted.get(p, {}).get("adr_dir")}
+
+    @property
     def projects_not_covered(self) -> list[str]:
         """Project roots knowingly outside every required check (`[projects] not_covered`, spec §11)."""
         projects = self.doc.get("projects")
@@ -205,8 +243,8 @@ class State:
 
     @property
     def github(self) -> dict[str, Any]:
-        """`[github]`: applied, copilot_review, copilot_review_on_push, extra_required_checks, protected_branches
-        (spec §9, §12)."""
+        """`[github]`: applied, copilot_review, copilot_review_on_push, copilot_advisory, extra_required_checks,
+        protected_branches (spec §9, §12)."""
         table = self.doc.get("github")
         return {} if table is None else table.unwrap()
 
@@ -362,6 +400,23 @@ class State:
         array.extend(check_path(folder, key="projects.listed") for folder in folders)
         self._table("projects")["listed"] = array
 
+    def set_service_docs(self, on: bool) -> None:
+        """Record whether each listed project keeps its own ADRs and spec (`[projects] service_docs`)."""
+        self._table("projects")["service_docs"] = bool(on)
+
+    def set_project_adopted(self, project: str, name: str, value: str) -> None:
+        """Record a listed project's own ADR folder or spec, relative to it (`[projects.adopted."<project>"]`)."""
+        if name not in PROJECT_ADOPTED_PATHS:
+            raise StateError(f"projects.adopted.{name}: not a path setting")
+        check_path(project, key="projects.adopted")
+        projects = self._table("projects")
+        if "adopted" not in projects:
+            projects["adopted"] = tomlkit.table(is_super_table=True)
+        adopted = projects["adopted"]
+        if project not in adopted:
+            adopted[project] = tomlkit.table()
+        adopted[project][name] = check_path(value, key=f"projects.adopted.{name}")
+
     def set_project_inputs(self, inputs: dict[str, dict[str, Any]]) -> None:
         """Record each listed project's rendering inputs, replacing those of projects no longer listed."""
         table = tomlkit.table(is_super_table=True)
@@ -380,7 +435,8 @@ class State:
         self._table("projects")["inputs"] = table
 
     def set_github(self, name: str, value: bool | list[str]) -> None:
-        """Set one `[github]` setting: `applied`, `copilot_review` or `copilot_review_on_push` (true or false),
+        """Set one `[github]` setting: `applied`, `copilot_review`, `copilot_review_on_push` or `copilot_advisory`
+        (true or false),
         `extra_required_checks` or `protected_branches` (lists of names; Phase 9)."""
         if name in GITHUB_FLAGS and isinstance(value, bool):
             self._table("github")[name] = value
@@ -596,6 +652,19 @@ def _validate(doc: TOMLDocument, running: str = __version__) -> None:
             raise StateError(f"projects.{key}: must be a list of folders")
         for folder in folders:
             check_path(folder, key=f"projects.{key}")
+    if "service_docs" in projects and not isinstance(projects["service_docs"], bool):
+        raise StateError("projects.service_docs: must be true or false")
+    adopted = projects.get("adopted", {})
+    if not isinstance(adopted, dict):
+        raise StateError("projects.adopted: must be a table of projects")
+    for folder, paths in adopted.items():
+        check_path(folder, key="projects.adopted")
+        if not isinstance(paths, dict):
+            raise StateError("projects.adopted: each project's entry must be a table")
+        for name, value in paths.items():
+            if name not in PROJECT_ADOPTED_PATHS:
+                raise StateError(f"projects.adopted.{name}: not a path setting ({', '.join(PROJECT_ADOPTED_PATHS)})")
+            check_path(value, key=f"projects.adopted.{name}")  # relative to the project: never out of it
     github = data.get("github", {})
     if not isinstance(github, dict):
         raise StateError("github: must be a table")

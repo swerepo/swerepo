@@ -117,7 +117,7 @@ def default_branch(root: Path) -> str:
 INSTALLS = ("uv sync", "uv sync --locked")
 
 
-def _workspace_root(root: Path, base: Path) -> Path | None:
+def workspace_root(root: Path, base: Path) -> Path | None:
     """The uv workspace above `base` (up to the repository root) that has it as a member, if any: `uv sync` in a
     member uses the workspace's lock file, while a project outside every workspace has its own (review P4-F01)."""
     for folder in base.parents:
@@ -147,7 +147,7 @@ def install_command(root: Path, folder: str = ".") -> tuple[str | None, str]:
         return None, f"no {where}pyproject.toml: swerepo-ci.yml installs the project with uv"
     if not isinstance(data.get("project"), dict):
         return None, f"{where}pyproject.toml has no [project] table: uv can't install it"
-    workspace = _workspace_root(root, base) if folder != "." else None
+    workspace = workspace_root(root, base) if folder != "." else None
     locked = (base / "uv.lock").is_file() or (workspace is not None and (workspace / "uv.lock").is_file())
     if (base / "poetry.lock").is_file() and not locked:
         return None, f"{where}poetry.lock: swerepo-ci.yml installs with uv; Poetry projects come in a later version"
@@ -680,6 +680,8 @@ class Inputs:
     # the protected branches besides the default one (Phase 9): pushes to them run CI, and the Copilot wait reads
     # their rules too (review P9-D, changes 1 and 2)
     protected: list[str] = field(default_factory=list)
+    # Copilot's review is advisory (review P10-D, change E): the job waits only while a review is coming, never failing
+    copilot_advisory: bool = False
 
 
 def lint_runs(lint: str, linters: list[str]) -> list[str]:
@@ -720,8 +722,13 @@ def render_workflow(store: TemplateStore, inputs: Inputs, version: int | None = 
     if inputs.copilot_review:
         if template.version < 2:
             raise TemplateError(f"{template.id} has no copilot-review job: it comes with ci/workflow@2")
-        protected = {"protected": " ".join(inputs.protected)} if template.version >= 3 else {}
-        jobs.append(_fragment(store, "job-copilot-review", template.version, protected))
+        if inputs.copilot_advisory and template.version < 4:
+            raise TemplateError(f"{template.id} has no advisory copilot-review job: it comes with ci/workflow@4")
+        if inputs.copilot_advisory:  # its own fragment, its env reading nothing new (P10-D01 point 1)
+            jobs.append(_fragment(store, "job-copilot-advisory", template.version, {}))
+        else:
+            protected = {"protected": " ".join(inputs.protected)} if template.version >= 3 else {}
+            jobs.append(_fragment(store, "job-copilot-review", template.version, protected))
         needs.append("copilot-review")
     for project in inputs.projects:
         project_values = {

@@ -16,7 +16,7 @@
     ],
     "tags": []
   },
-  "status": "LOCKED",
+  "status": "SUPERSEDED",
   "origin": {
     "type": "manual",
     "text": "Replaces inv_58e3f45e (review P9-D, changes 1 and 5; the owner's go-ahead to build 0.2.0, 2026-12-03). Two rulesets (swerepo, squash only; swerepo-release, merge commits only), each sent with only the branches swerepo-ci.yml with ci-ok is on; and private vulnerability reporting, secret scanning and push protection through the API, each after its own yes. Every check of inv_58e3f45e is kept; its terminal test now types the default answer to the new Copilot question (change 4). Two tests are added: the rulesets with protected branches, and the three security writes. On this branch all 19 pass; the locked inv_58e3f45e fails only its terminal test, from the new question. Strengthened after SeamSpec's reviewer: a terminal yes to swerepo-release, swerepo-release updated in place, partial and full readiness through init and update, the waiting line's reason, the Copilot question shown, secret scanning already on, a private repository, another SECURITY.md contact, and no security component; each security setting's own conditions stated. All 22 pass.",
@@ -24,7 +24,7 @@
   },
   "verification": {
     "runner": "pytest",
-    "harness_path": ".seamspec/tests/test_inv_ebe83d45.py",
+    "harness_path": ".seamspec/retired/inv_ebe83d45/test_inv_ebe83d45.py",
     "harness_sha256": "c4026d36de942a9869afe95571ca8598f106dda80d1c33b60d4aa622dc31156b",
     "assertion_sha256": "44673032bc0ae814b9b9b5f90553212eb63fb96ac6d57a7ebc56914c31ed6930"
   },
@@ -32,8 +32,8 @@
   "created_at": "2026-12-04T06:06:25.237502Z",
   "approved_at": "2026-12-04T09:06:17.601232Z",
   "approved_by": "Vamshidhar Pandrapagada <25401978+vamshidhar-pandrapagada@users.noreply.github.com>",
-  "superseded_by": null,
-  "status_reason": null,
+  "superseded_by": "inv_85e2dc65",
+  "status_reason": "Phase 10 (review P10-D, ADR-20261204-8a90 points 4 and 5, accepted by the owner on 2026-12-05) adds one GitHub write, CodeQL's default setup, sent only after its own yes and only where a rule requires CodeQL; new GET reads of each branch's rules and of CodeQL's setup; and refusal cases: a refused write stops the run's other writes and exits 1 when applying was asked, an organisation's enforced setting is a note. The replacement keeps every case of inv_ebe83d45 word for word and adds three tests (29 pass). inv_ebe83d45 itself still passes, so this is about stating the new writes and refusals, not fixing a failure.",
   "decided_via": "terminal",
   "critical": true
 }

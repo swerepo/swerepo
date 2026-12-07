@@ -402,6 +402,12 @@ def _workflows(root: Path, files: list[str]) -> tuple[Workflow, ...]:
     return tuple(found)
 
 
+def adr_dirs_in(files: list[str]) -> tuple[AdrDir, ...]:
+    """The ADR folders among `files`, relative to the folder they were listed from (a listed project's own, review
+    P10-F02), found as the root's are."""
+    return _adr_dirs(files)
+
+
 def _adr_dirs(files: list[str]) -> tuple[AdrDir, ...]:
     found = []
     for folder in ADR_DIRS:
