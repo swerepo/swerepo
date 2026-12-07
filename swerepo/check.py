@@ -292,6 +292,7 @@ def _docs(ctx: Context) -> list[Finding]:
 
     found.append(_spec(ctx))
     found.extend(_service_docs(ctx))
+    found.extend(_grown_services(ctx))
 
     changelog = d.documents.get("changelog")
     if not changelog:
@@ -336,7 +337,7 @@ def _service_docs(ctx: Context) -> list[Finding]:
             count = len(records)
             found.append(_ok(c, f"docs.adr.{project}", f"{project}'s ADRs ({adr_dir}, {count} files)", adr_dir))
             if not own.get("adr_dir"):
-                found.extend(_adr_index(ctx, adr_dir, f"docs.adr-index.{project}"))
+                found.extend(_adr_index(ctx, adr_dir, f"docs.adr-index.{project}", f"{project}'s "))
         else:
             message = f"{project}'s ADR folder missing ({adr_dir})"
             found.append(_missing(c, f"docs.adr.{project}", message, adr_dir, fix="swerepo init --only docs"))
@@ -355,10 +356,21 @@ def _service_docs(ctx: Context) -> list[Finding]:
         else:
             path = f"{project}/{spec.path}"
             found.append(_ok(c, item, f"{project}'s spec ({'adopted: ' if spec.adopted else ''}{path})", path))
+        progress, _ = standard.service_progress(ctx.root, project, adr_dir)  # its own Now and Next (ADR-20261207-b1dd)
+        if not inside(ctx.root, ctx.root / progress):  # a link out of the repository, as the ADRs' (review P10-T11)
+            message, fix = f"{progress} leads out of the repository", "make it a file in the repository"
+            found.append(_missing(c, f"docs.progress.{project}", message, progress, fix=fix))
+        elif ctx.exists(progress):
+            found.append(_ok(c, f"docs.progress.{project}", f"{project}'s progress ({progress})", progress))
+        else:
+            message = f"{progress} missing (what {project} is working on)"
+            found.append(_missing(c, f"docs.progress.{project}", message, progress, fix="swerepo init --only docs"))
     return found
 
 
-def _adr_index(ctx: Context, adr_dir: str, item: str = "docs.adr-index") -> list[Finding]:
+def _adr_index(ctx: Context, adr_dir: str, item: str = "docs.adr-index", whose: str = "") -> list[Finding]:
+    """Whether the ADR index in `adr_dir` lists every ADR file there and nothing else; `whose`: a listed project's
+    name for the message, so each project's line says which it is (the services trial)."""
     readme = f"{adr_dir}/README.md"
     text = ctx.read(readme)
     if text is None:
@@ -377,13 +389,13 @@ def _adr_index(ctx: Context, adr_dir: str, item: str = "docs.adr-index") -> list
     listed = set(_ADR_ID.findall(block.content))
     unlisted, stale = sorted(on_disk - listed), sorted(listed - on_disk)
     if not unlisted and not stale:
-        return [_ok("docs", item, f"ADR index matches ({len(on_disk)} ADRs)", readme)]
+        return [_ok("docs", item, f"{whose}ADR index matches ({len(on_disk)} ADRs)", readme)]
     problems = []
     if unlisted:
         problems.append("not listed: " + ", ".join(unlisted))
     if stale:
         problems.append("listed without a file: " + ", ".join(stale))
-    message = f"ADR index out of date ({'; '.join(problems)})"
+    message = f"{whose}ADR index out of date ({'; '.join(problems)})"  # whose, as when current (review P10-T07)
     return [_missing("docs", item, message, readme, fix="swerepo adr index")]
 
 
@@ -540,22 +552,52 @@ def _ci_fix(ctx: Context) -> str:
     return "make the project one CI can install: swerepo init --only ci --dry-run says why it can't"
 
 
+WAIT_FOR_ROOT = "give the root a project again (a pyproject.toml with a [project] table), or wait for v0.4's CI"
+
+
+def _waits_for_root(ctx: Context) -> bool:
+    """A set-up repository with no swerepo-ci.yml, no project at its root at all (no `pyproject.toml`, nor any other
+    project file there) and Python projects below it: v0.3's path for a monorepo without a root project, where CI
+    comes in v0.4. Its listed projects' CI then warns, never fails, as on a repository set up that way from the start
+    (review P10-T08). A root with a project of any kind isn't waiting: its CI fails as before (review P10-T12)."""
+    if ctx.state is None or ctx.exists(standard.CI_WORKFLOW) or (ctx.root / "pyproject.toml").exists():
+        return False
+    projects = ctx.detection.projects
+    return not any(p.path == "." for p in projects) and any(p.path != "." and p.kind == "python" for p in projects)
+
+
 def _ci(ctx: Context) -> list[Finding]:
     c, d = "ci", ctx.detection
     found: list[Finding] = []
     text = ctx.read(standard.CI_WORKFLOW)
-    if text is None:
+    waiting = _waits_for_root(ctx)
+    if text is None and waiting:
+        message = "swerepo-ci.yml not written: there is no root project to install (CI without one comes in v0.4)"
+        found.append(_missing(c, "ci.workflow", message, standard.CI_WORKFLOW, blocking=False, fix=WAIT_FOR_ROOT))
+    elif text is None:
         others = [w.path.rsplit("/", 1)[-1] for w in d.workflows if w.runs_pytest]
         note = f" (you run pytest in {', '.join(others)}: kept)" if others else ""
         found.append(
             _missing(c, "ci.workflow", f"swerepo-ci.yml missing{note}", standard.CI_WORKFLOW, fix=_ci_fix(ctx))
         )
     else:
-        found.append(_ok(c, "ci.workflow", "swerepo-ci.yml", standard.CI_WORKFLOW))
+        install, why = ci.install_command(ctx.root)
+        if install is None and "test" in workflow_jobs(text) and _ci_unchanged(ctx) is not None:
+            # the root's jobs install a project that is gone: moved into services/, say (ADR-20261207-b1dd); only
+            # while the workflow is SWERepo's, since an edited one may install elsewhere now (Copilot on PR #41)
+            message = f"swerepo-ci.yml installs the root project ({why.split(':')[0]} now): every pull request fails"
+            fix = (
+                "give the root a project again (a pyproject.toml with a [project] table, and a first test), or "
+                "delete swerepo-ci.yml and run swerepo init --only github (CI without a root project comes in v0.4)"
+            )
+            found.append(_missing(c, "ci.workflow", message, standard.CI_WORKFLOW, fix=fix))
+        else:
+            found.append(_ok(c, "ci.workflow", "swerepo-ci.yml", standard.CI_WORKFLOW))
         found.append(_ci_ok(text))
         found.extend(_python_matrix(ctx, text))
         files = list(ctx.detection.files)
-        if not ci.project_has_tests(ctx.root, files):  # the test job fails without (ADR-20261125-5f22)
+        listed = ctx.state.projects_listed if ctx.state else []  # the root's pytest leaves them out (P10-T05)
+        if not ci.project_has_tests(ctx.root, files, ignore=listed):  # the test job fails without (ADR-5f22)
             message = "no tests yet: the test job fails until there is one (a real test: docs/agents/prepare-pr.md)"
             found.append(_missing(c, "ci.tests", message, blocking=False))
         for folder in ctx.state.projects_listed if ctx.state else []:  # each listed project's own job (P8-G01)
@@ -567,7 +609,9 @@ def _ci(ctx: Context) -> list[Finding]:
     detected = {linter.name for linter in d.linters}
     kept = [str(name) for name in ctx.adopted.get("linters", [])]
     unfound = [name for name in kept if name not in detected]
-    if "ruff" in detected:
+    if waiting:
+        pass  # nothing at the root to lint: each project's lint comes with its CI, in v0.4
+    elif "ruff" in detected:
         found.append(_ok(c, "ci.linter", "linting: ruff"))
     elif kept and unfound:
         message = f"linting: {', '.join(unfound)} kept, but no configuration found (pyproject, own files, pre-commit)"
@@ -580,7 +624,7 @@ def _ci(ctx: Context) -> list[Finding]:
     if d.seamspec:
         found.append(_seamspec_excluded(ctx, detected))
     if d.is_monorepo or (ctx.state is not None and ctx.state.projects_listed):
-        found.extend(_projects_covered(ctx, text or ""))
+        found.extend(_projects_covered(ctx, text or "", waiting))
     if text is not None and "dependency-review:" in text:
         found.append(_dependency_graph(ctx))
     # The wait belongs to the github component: without it, a ruleset is the person's own (review P5-F10).
@@ -749,7 +793,7 @@ def _python_matrix(ctx: Context, text: str) -> list[Finding]:
     return found
 
 
-def _projects_covered(ctx: Context, text: str) -> list[Finding]:
+def _projects_covered(ctx: Context, text: str, waiting: bool = False) -> list[Finding]:
     """Every project root covered by a SWERepo job or recorded as not covered (spec §11)."""
     c = "ci"
     listed = ctx.state.projects_listed if ctx.state else []
@@ -760,11 +804,15 @@ def _projects_covered(ctx: Context, text: str) -> list[Finding]:
     found: list[Finding] = []
     # every project root detection found, and every listed folder, also those it skips (`tools/`; P4-F06)
     folders = dict.fromkeys([*(p.path for p in ctx.detection.projects if p.path != "."), *listed])
+    kinds = {p.path: p.kind for p in ctx.detection.projects}
     for folder in folders:
         item = f"ci.projects:{folder}"
         job = ci.Project(folder, "", []).job
         if folder in listed and f"lint-{job}" in jobs and f"test-{job}" in jobs:
             found.append(_ok(c, item, f"{folder}/ has its own jobs in swerepo-ci.yml", folder))
+        elif folder in listed and waiting:  # its jobs need a root project until v0.4 (review P10-T08)
+            message = f"{folder}/ is listed; its CI jobs wait for a root project (v0.4)"
+            found.append(_missing(c, item, message, folder, blocking=False, fix=WAIT_FOR_ROOT))
         elif folder in listed:
             command = f"swerepo init --only ci --projects {','.join(listed)}"
             message = f"{folder}/ is listed, but swerepo-ci.yml lacks its lint or test job: {command}"
@@ -774,10 +822,37 @@ def _projects_covered(ctx: Context, text: str) -> list[Finding]:
         elif extra:
             message = f"{folder}/: whether [github] extra_required_checks cover it can't be told from files"
             found.append(Finding(c, item, UNKNOWN, message, folder))
-        else:
-            fix = "give each project CI jobs (--projects), or record it as not covered"
-            found.append(_missing(c, item, f"{folder}/ not covered by any required check", folder, fix=fix))
+        elif kinds.get(folder, "python") != "python":  # --projects lists Python projects only (the services trial)
+            fix = f"record {folder} under [projects] not_covered, or its checks in [github] extra_required_checks"
+            message = f"{folder}/ ({kinds[folder]}) not covered by any required check"
+            found.append(_missing(c, item, message, folder, fix=fix))
+        else:  # the whole command, every Python project named (a repository that grew services, ADR-20261207-b1dd)
+            python = [p.path for p in ctx.detection.projects if p.kind == "python" and p.path not in (".", *skipped)]
+            command = f"swerepo init --projects {','.join(dict.fromkeys([*listed, *python]))}"
+            gives = "Dependabot now and CI jobs in v0.4" if waiting else "CI jobs"
+            fix = f"{command} gives it {gives}, or record it under [projects] not_covered"
+            message = f"{folder}/ not covered by any required check"
+            found.append(_missing(c, item, message, folder, fix=fix))  # until listed or recorded (review P10-T12)
     return found
+
+
+def _grown_services(ctx: Context) -> list[Finding]:
+    """A repository that grew Python projects of its own (code moved into `services/`, a new service) while nobody
+    has said whether they keep their own ADRs, spec and progress: `init --projects … --service-docs` says how; a
+    warning, never a failure, and `--no-service-docs` answers it (ADR-20261207-b1dd)."""
+    state = ctx.state
+    if state is None or "docs" not in state.components or state.service_docs_recorded is not None:
+        return []
+    skipped = set(state.projects_not_covered)
+    python = [p.path for p in ctx.detection.projects if p.kind == "python" and p.path not in (".", *skipped)]
+    if not python:
+        return []
+    projects = ",".join(dict.fromkeys([*state.projects_listed, *python]))
+    fix = f"swerepo init --projects {projects} --service-docs"
+    what = "is a project of its own" if len(python) == 1 else "are projects of their own"
+    message = (f"{', '.join(python)} {what}: {fix} gives each its own ADRs, spec and progress "
+               "(swerepo init --only docs --no-service-docs if they share the root's)")  # fmt: skip
+    return [_missing("docs", "docs.services", message, blocking=False, fix=fix)]
 
 
 def _seamspec_excluded(ctx: Context, linters: set[str]) -> Finding:
@@ -1665,8 +1740,12 @@ def _record_findings(ctx: Context, chosen: list[str], store: TemplateStore) -> l
 def _record(ctx: Context, kind: str, path: str, record: Record, component: str, store: TemplateStore) -> Finding:
     item = f"{component}.{kind}:{path}"
     text = ctx.read(path)
+    if text is None and component == "ci" and path in ("pyproject.toml", standard.CI_WORKFLOW) and _waits_for_root(ctx):
+        message = f"{path} gone with the root project (SWERepo wrote it)"  # review P10-T08
+        return _missing(component, item, message, path, blocking=False, fix=WAIT_FOR_ROOT)
     if text is None:
-        return _missing(component, item, f"{path} removed (SWERepo wrote it)", path)
+        fix = _ci_fix(ctx) if component == "ci" else INIT  # no CI for a project init can't install (P10-T12)
+        return _missing(component, item, f"{path} removed (SWERepo wrote it)", path, fix=fix)
     label = path if kind == "file" else f"{path} (SWERepo block)"
     if kind == "block":
         try:

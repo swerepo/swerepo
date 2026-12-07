@@ -125,6 +125,9 @@ class Settings:
     # Phase 10: Copilot's review is advisory when chosen: CI waits only while a review is coming, and no ruleset rule
     # requests it (review P10-D, change E; P10-D01 point 4). Only with `copilot_review`.
     copilot_advisory: bool = False
+    # whether the repository has `swerepo-ci.yml`, whose `ci-ok` the ruleset requires: without it (a monorepo with no
+    # root project, until v0.4) `ruleset@3` requires no check, so the branch is still protected (the services trial)
+    ci_ok: bool = True
 
     @property
     def copilot_rule(self) -> bool:
@@ -246,16 +249,26 @@ def _ruleset_release_v1(settings: Settings) -> dict[str, Any]:
 
 def _ruleset_v3(settings: Settings) -> dict[str, Any]:
     """As @2, with Copilot's review advisory when chosen: no `copilot_code_review` rule, while every review thread
-    must still be resolved (review P10-D, change E; P10-D04 point 4, P10-D08). Without advisory, what @2 builds."""
+    must still be resolved (review P10-D, change E; P10-D04 point 4, P10-D08). Without `swerepo-ci.yml`, no `ci-ok`
+    required, and no checks rule when nothing else is required. Otherwise what @2 builds."""
     ruleset = _ruleset_v2(replace(settings, copilot_review=settings.copilot_rule, copilot_advisory=False))
     for rule in ruleset["rules"]:
         if rule["type"] == "pull_request":
             rule["parameters"]["required_review_thread_resolution"] = settings.resolve_threads
+        if rule["type"] == "required_status_checks" and not settings.ci_ok:
+            checks = rule["parameters"]["required_status_checks"]
+            checks[:] = [check for check in checks if check["context"] != "ci-ok"]
+    ruleset["rules"] = [
+        rule
+        for rule in ruleset["rules"]
+        if rule["type"] != "required_status_checks" or rule["parameters"]["required_status_checks"]
+    ]
     return ruleset
 
 
 def _ruleset_release_v2(settings: Settings) -> dict[str, Any]:
-    """As `ruleset-release@1`, built on `ruleset@3`: Copilot's review advisory when chosen (P10-D08)."""
+    """As `ruleset-release@1`, built on `ruleset@3`: Copilot's review advisory when chosen (P10-D08), and no `ci-ok`
+    required without `swerepo-ci.yml` (ADR-20261206-408d)."""
     ruleset = _ruleset_v3(settings)
     for rule in ruleset["rules"]:
         if rule["type"] == "pull_request":
@@ -503,13 +516,18 @@ def has_copilot_review(ruleset: dict[str, Any]) -> bool:
 def requires_ci_ok(ruleset: object) -> bool:
     """Whether a ruleset requires the `ci-ok` check, which only `swerepo-ci.yml` reports. Applied before that workflow
     is on the branch, it locks every pull request (review P8-S, change 3; P8-S05)."""
+    return "ci-ok" in required_checks(ruleset)
+
+
+def required_checks(ruleset: object) -> list[str]:
+    """The status checks a ruleset requires, by name, in its order."""
     rules = ruleset.get("rules") if isinstance(ruleset, dict) else None
+    names: list[str] = []
     for rule in rules or []:
         if isinstance(rule, dict) and rule.get("type") == "required_status_checks":
             checks = (rule.get("parameters") or {}).get("required_status_checks") or []
-            if any(isinstance(check, dict) and check.get("context") == "ci-ok" for check in checks):
-                return True
-    return False
+            names += [str(check["context"]) for check in checks if isinstance(check, dict) and "context" in check]
+    return names
 
 
 # The last 30 pull requests' reviewers, in one query (review P9-D07 point 1)

@@ -69,6 +69,11 @@ def _settings() -> list[github.Settings]:
         github.Settings("solo", "@owner", True, copilot_advisory=True),
         github.Settings("team", "@org/team", True, merge_methods=("squash", "merge"), copilot_advisory=True,
                         squash_refs=(github.DEFAULT_REF, "refs/heads/develop"), merge_refs=("refs/heads/release",)),
+        # the services trial: no swerepo-ci.yml, so no ci-ok; alone, and beside a check of the person's own, with
+        # release branches (ADR-20261206-408d, review P10-T06)
+        github.Settings("solo", "@owner", True, ci_ok=False),
+        github.Settings("team", "@org/team", True, ("cargo-test",), ("squash", "merge"), ci_ok=False,
+                        squash_refs=(github.DEFAULT_REF, "refs/heads/develop"), merge_refs=("refs/heads/release",)),
     ]  # fmt: skip
 
 

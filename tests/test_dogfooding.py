@@ -94,8 +94,9 @@ class TestNoTests:
 
     def test_the_runbook_tells_agents_to_write_one_never_to_mask_the_job(self):
         runbook = TemplateStore().latest("agents", "prepare-pr")
-        assert runbook.id == "agents/prepare-pr@4"
-        values = {"test_inline": "`uv run pytest`", "progress_dir": "docs/progress", "spec": "SPEC.md"}
+        assert runbook.id == "agents/prepare-pr@5"  # @5: a service's own progress entry (ADR-20261207-b1dd)
+        values = {"test_inline": "`uv run pytest`", "progress_dir": "docs/progress", "spec": "SPEC.md",
+                  "progress_where": ""}  # fmt: skip
         text = runbook.render({**values, **branches.wording("main")})
         assert "no tests collected" in text and "write a real test" in text
         assert "Never make the test job pass by masking it, skipping it or removing it" in text

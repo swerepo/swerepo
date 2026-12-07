@@ -51,7 +51,7 @@ from swerepo.init import (
     seamspec_steps,
     write_earned_spec,
 )
-from swerepo.progress import report
+from swerepo.progress import ProgressError, report
 from swerepo.reminder import colour_ok
 from swerepo.state import COMPONENTS, State, StateError
 
@@ -1200,11 +1200,30 @@ def adr_index(
 def progress(
     count: Annotated[int, typer.Option("-n", help="How many of the latest progress entries to show.")] = 3,
     path: Annotated[Path, typer.Option("--path", help="The repository.")] = Path("."),
+    scope: Annotated[
+        str | None, typer.Option("--scope", help="A listed project's own progress (with --service-docs).")
+    ] = None,
 ) -> None:
     """Now, Next and the latest progress entries, for people and agents. Changes nothing."""
+    if scope is not None:  # a service's own progress (ADR-20261207-b1dd), refused as `adr --scope` refuses
+        _adr_folders(path, "progress", scope)  # a listed project with service docs, or exit 2
+        root, state = _repository(path, "progress")
+        project = scope.strip().strip("/")
+        file, entries = standard.service_progress(root, project, state.service_adr_dirs()[project] if state else "")
+        typer.echo(_progress_report(root, progress_dir=entries, count=count, progress_file=file), nl=False)
+        return
     root, state = _repository(path, "progress")
     adopted = state.adopted.get("progress_dir") if state else None
-    typer.echo(report(root, progress_dir=str(adopted) if adopted else None, count=count), nl=False)
+    typer.echo(_progress_report(root, progress_dir=str(adopted) if adopted else None, count=count), nl=False)
+
+
+def _progress_report(root: Path, **options: Any) -> str:
+    """`report`, refused with exit 1 when the progress file, its folder or an entry it would show leads out of the
+    repository (review P10-T11; Copilot on PR #41: an entry linked out of it too)."""
+    try:
+        return report(root, **options)
+    except ProgressError as error:
+        raise _fail(UsageError(str(error)), 1, "progress") from error
 
 
 @app.command()
