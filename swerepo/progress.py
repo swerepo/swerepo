@@ -58,18 +58,20 @@ def latest_entries(folder: Path, count: int) -> list[Path]:
     return list(reversed(entries[-count:]))
 
 
-def report(root: Path, *, progress_dir: str | None = None, count: int = 3) -> str:
-    """The text `swerepo progress` prints."""
+def report(root: Path, *, progress_dir: str | None = None, count: int = 3, progress_file: str | None = None) -> str:
+    """The text `swerepo progress` prints. `progress_file` and `progress_dir`: a listed service's own, with `--scope`
+    (ADR-20261207-b1dd); the root's by default."""
     out: list[str] = []
-    progress_file = root / standard.PROGRESS_FILE
-    text = _read(progress_file) if progress_file.is_file() else None
+    name_shown = progress_file or standard.PROGRESS_FILE
+    file = root / name_shown
+    text = _read(file) if file.is_file() else None
     if text is not None:
         for name, body in sections(text):
             out += [f"## {name}", "", body or "(empty)", ""]
-    elif progress_file.is_file():
-        out += [f"({standard.PROGRESS_FILE} can't be read)", ""]
+    elif file.is_file():
+        out += [f"({name_shown} can't be read)", ""]
     else:
-        out += [f"({standard.PROGRESS_FILE} is missing: swerepo init --only docs creates it)", ""]
+        out += [f"({name_shown} is missing: swerepo init --only docs creates it)", ""]
     folder = progress_dir or standard.PROGRESS_DIR
     entries = latest_entries(root / folder, count)
     if entries:

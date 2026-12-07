@@ -40,7 +40,7 @@ jobs:
           version: "0.9.28"
           python-version: ${{ matrix.python }}
       - run: @@install@@
-      - run: uv run pytest
+      - run: @@root_pytest@@
 
   # macOS minutes cost about ten times more on private repositories: pushes only (spec §6.2).
   test-macos:
@@ -56,7 +56,7 @@ jobs:
           version: "0.9.28"
           python-version: "@@python_main@@"
       - run: @@install@@
-      - run: uv run pytest
+      - run: @@root_pytest@@
 
   # A static security audit of every workflow in .github/workflows/.
   workflow-audit:

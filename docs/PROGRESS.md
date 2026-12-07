@@ -10,20 +10,19 @@ What is being built now and next. The log of what each change did is in [progres
 - SWERepo's own release workflow (ADR-20261124-4699) and two rules guarding the shipped package (ADR-20261124-41e9);
 - dogfooding on two established repositories and a fresh copy, which shaped the setup flow (PRs #23 to #29: ADR-20261125-5f22, ADR-20261126-c228, ADR-20261126-a7ce, ADR-20261126-df4d, ADR-20261201-dc05).
 
-30 SeamSpec rules are in force.
+32 SeamSpec rules are in force (after Phase 10).
 
 **v0.2 is released:** `swerepo 0.2.0` is on PyPI and GitHub (2026-12-05; [release v0.2.0](https://github.com/swerepo/swerepo/releases/tag/v0.2.0), from [PR #38](https://github.com/swerepo/swerepo/pull/38)), published after the owner's approval. Phase 9 and the changes first planned as 0.1.1 (ADR-20261203-5e26) are merged ([PR #33](https://github.com/swerepo/swerepo/pull/33), 2026-12-04): protected `develop` and `release` branches with two rulesets, Copilot on every push, Copilot detection, and the security settings through the API. The design was reviewed as P9-D and accepted (ADR-20261203-f409); Gemini's code review (P9-F, two rounds) and Copilot's review of the pull request are closed ([review](reviews/phase-9.md)). The owner approved `inv_ebe83d45` and `inv_e2e894f0` in place of `inv_58e3f45e` and `inv_b5d32550`, and the locked rules now run in parallel with pytest-xdist (ADR-20261204-6772), each locked test writing only in its own temporary folder (SeamSpec decision ADR-20261204-6669, accepted). Checked in the owner's trial runs and fixed before release ([PR #37](https://github.com/swerepo/swerepo/pull/37), ADR-20261204-6fe7); `filelock` moved to 4.3.0 for its advisories ([PR #34](https://github.com/swerepo/swerepo/pull/34)). The version is now `0.3.0.dev0`.
 
 ## Next
 
-- **Dependabot:**
+- **Dependabot,** left open until after the 0.3.0 release (the owner, 2026-12-06):
   - [#31](https://github.com/swerepo/swerepo/pull/31): `uv_build` 0.13 adds `pyproject.toml.orig` to the sdist, which `inv_3f05e701` refuses: keep it out of the sdist, or supersede the rule (the owner's decision);
   - [#12](https://github.com/swerepo/swerepo/pull/12): its CI ran with the old `copilot-review` job and needs a fresh run (`@dependabot rebase`).
-- **v0.3 (0.3.0): Phase 10 and the twelve trial findings** (ADR-20261204-a8d1). The design (review P10-D, three rounds) is accepted, with P10-D12 option B (ADR-20261204-8a90, ADR-20261204-a8d1), built and reviewed (`docs/reviews/phase-10.md`, P10-F01 to F09, all fixed), with its SeamSpec rules locked; next a trial run (one on an organisation's repository) and the release.
-- **v0.4: Phases 11 and 12** (moved from v0.3 by ADR-20261204-a8d1), with monorepo CI without a root `pyproject.toml` in Phase 11.
+- **v0.3 (0.3.0): Phase 10 and the twelve trial findings** (ADR-20261204-a8d1), merged in [PR #40](https://github.com/swerepo/swerepo/pull/40) (2026-12-07): the design (P10-D, three rounds), Gemini's code review (P10-F01 to F09, `docs/reviews/phase-10.md`) and Copilot's review of the pull request are closed, and its SeamSpec rules are locked. The owner's multi-service trial found two blockers and four gaps, fixed on `phase-10/trial-fixes` with Gemini's review (P10-T), where services also keep their own progress and a repository that grows services is told what to run (ADR-20261206-408d, ADR-20261207-b1dd). Gemini's review (P10-T) is closed (`docs/reviews/phase-10-trial.md`). Next that pull request, a trial on an organisation's repository (CodeQL's setup and an organisation's enforced settings), and the release.
+- **v0.4: Phases 11 and 12** (moved from v0.3 by ADR-20261204-a8d1), with monorepo CI without a root `pyproject.toml` in Phase 11. SeamSpec's OpenSpec importer is no longer in Phase 12: it is under Later, with no phase (ADR-20261206-d2d7).
 - **v0.5: Phase 13,** Go and Rust stacks (spec §20).
 - **Owner:**
-  - yank `0.0.1` on PyPI (ADR-20261119-d68b), now that 0.1.0 is out;
   - pin the repository on your profile;
   - delete the merged `phase-0/skeleton` branch on GitHub.
 - **Notes for later phases:** strict mode running the locked rules twice with `ci` (v0.2, ADR-20261124-cd64 point 3); Poetry projects in the CI template (Phase 11); the `[pr] skip_progress_label` input; `adr new` cutting slugs at a word boundary.
@@ -44,9 +43,11 @@ What is being built now and next. The log of what each change did is in [progres
 | | **v0.2** (ADR-20261203-5e26) | |
 | 9 | Enterprise multi-branch governance: `develop` and `release` protected, `--protected-branches`, squash and merge commits; with the changes first planned as 0.1.1 | done ([PR #33](https://github.com/swerepo/swerepo/pull/33), [review](reviews/phase-9.md)); released as 0.2.0 |
 | | **v0.3** (ADR-20261204-a8d1) | |
-| 10 | Multi-service monorepos and federated ADRs: `adr new --scope`, two-tier ADRs and specs; with the trial findings (v0.3) | built and reviewed; pull request open |
+| 10 | Multi-service monorepos and federated ADRs: `adr new --scope`, two-tier ADRs and specs; with the trial findings (v0.3) | done ([PR #40](https://github.com/swerepo/swerepo/pull/40), [review](reviews/phase-10.md)); trial run and release next |
 | | **v0.4** (ADR-20261204-a8d1) | |
 | 11 | Broader Python and ergonomics for agents: Poetry, `requirements.txt`, `--typecheck`, `progress new`, changelog fragments, `--pr`, editor wrappers | |
-| 12 | TypeScript and polyglot monorepos; SeamSpec's OpenSpec importer | |
+| 12 | TypeScript and polyglot monorepos | |
 | | **v0.5** (spec §20) | |
 | 13 | Go and Rust stacks | |
+| | **Later** (spec §20) | |
+| – | SeamSpec's OpenSpec importer, with no phase yet (ADR-20261206-d2d7) | |

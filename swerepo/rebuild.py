@@ -85,6 +85,7 @@ def github_inputs(settings: github.Settings) -> dict[str, str]:
         "review_on_push": _flag(settings.review_on_push),
         # recorded only when on, so every earlier record stays as it was (review P10-D08)
         **({"copilot_advisory": "true"} if settings.copilot_advisory else {}),
+        **({"ci_ok": "false"} if not settings.ci_ok else {}),  # likewise: recorded only without swerepo-ci.yml
     }
 
 
@@ -112,10 +113,13 @@ def _github_from(inputs: Mapping[str, str]) -> github.Settings:
     advisory = inputs.get("copilot_advisory", "false")  # recorded before Phase 10: absent, never advisory
     if advisory not in ("true", "false"):
         raise ValueError("copilot_advisory is true or false")
+    ci_ok = inputs.get("ci_ok", "true")  # recorded before the services trial: absent, ci-ok required
+    if ci_ok not in ("true", "false"):
+        raise ValueError("ci_ok is true or false")
     return github.Settings(
         inputs["mode"], inputs["code_owner"] or None, inputs["copilot_review"] == "true",
         tuple(_checks(inputs["extra_checks"])), tuple(_listed(inputs["merge_methods"])), delete == "true",
-        tuple(squash), tuple(merge), push == "true", advisory == "true",
+        tuple(squash), tuple(merge), push == "true", advisory == "true", ci_ok == "true",
     )  # fmt: skip
 
 

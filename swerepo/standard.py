@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from swerepo.state import COMPONENTS
 
 STANDARD = 1
@@ -18,6 +20,23 @@ RECOMMENDED_ORDER = (("docs", "agents"), ("ci", "security"), ("seamspec",), ("gi
 ADR_DIR = "docs/adr"
 PROGRESS_FILE = "docs/PROGRESS.md"
 PROGRESS_DIR = "docs/progress"
+
+
+def service_progress(root: Path, project: str, adr_dir: str) -> tuple[str, str]:
+    """A listed project's progress file and entries folder, repository-relative, with service docs on
+    (ADR-20261207-b1dd): an existing `docs/PROGRESS.md` or `PROGRESS.md` of its own, else `docs/PROGRESS.md`; and
+    `progress/` beside it. A project that keeps its ADRs outside `docs/` (`adr_dir`, repository-relative) keeps its
+    own layout: SWERepo adds no `docs/` folder to it, so its progress starts at its root (locked rule inv_9f582759)."""
+    standard_file, own_file = f"{project}/{PROGRESS_FILE}", f"{project}/PROGRESS.md"
+    if (root / standard_file).is_file():
+        file = standard_file
+    elif (root / own_file).is_file() or not adr_dir.startswith(f"{project}/docs/"):
+        file = own_file
+    else:
+        file = standard_file
+    return file, f"{file.rsplit('/', 1)[0]}/progress"
+
+
 RUNBOOKS = (
     "docs/agents/prepare-pr.md",
     "docs/agents/address-review.md",

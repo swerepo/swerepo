@@ -144,7 +144,10 @@ def test_without_service_docs_the_agents_files_read_as_before(monorepo: Path):
     assert record.template == "agents/block@5" and "--scope" not in (monorepo / "AGENTS.md").read_text()
     store = TemplateStore()
     inputs = dict(record.inputs or {})
-    assert store.get("agents/block@5").render(inputs) == store.get("agents/block@4").render(inputs)
+    # as @4, plus one rule for every repository: run check after a project moves (ADR-20261207-b1dd)
+    now, before = store.get("agents/block@5").render(inputs), store.get("agents/block@4").render(inputs)
+    rule = next(line for line in now.splitlines() if line.startswith("11. "))
+    assert "swerepo check" in rule and now.replace(f"{rule}\n", "") == before
 
 
 def test_a_services_own_spec_and_adr_folder_are_followed(monorepo: Path):

@@ -504,9 +504,11 @@ def has_tests(files: list[str], folder: str = ".", testpaths: list[str] | None =
     return False
 
 
-def project_has_tests(root: Path, files: list[str], folder: str = ".") -> bool:
-    """`has_tests` with the project's own `testpaths`."""
-    return has_tests(files, folder, pytest_testpaths(root, folder))
+def project_has_tests(root: Path, files: list[str], folder: str = ".", ignore: list[str] | None = None) -> bool:
+    """`has_tests` with the project's own `testpaths`. `ignore`: the folders its pytest leaves out (`--ignore`, the
+    listed projects at the root), whose tests aren't its own (review P10-T05)."""
+    left = [f for f in files if not any(f.startswith(f"{other}/") for other in ignore or [])]
+    return has_tests(left, folder, pytest_testpaths(root, folder))
 
 
 def installed_dependencies(root: Path, folder: str = ".") -> set[str]:
@@ -684,6 +686,12 @@ class Inputs:
     copilot_advisory: bool = False
 
 
+def root_pytest(projects: list[Project]) -> str:
+    """The root's test command: `uv run pytest`, leaving out each listed project's folder, whose own job tests it
+    with its own dependencies (from the root they can't import: the services trial, 2026-12-06)."""
+    return " ".join(["uv run pytest", *(f"--ignore={project.folder}" for project in projects)])
+
+
 def lint_runs(lint: str, linters: list[str]) -> list[str]:
     """The lint job's commands: ruff's two, or each kept linter's."""
     if lint == "kept":
@@ -709,7 +717,7 @@ def render_workflow(store: TemplateStore, inputs: Inputs, version: int | None = 
     if inputs.protected and template.version < 3:
         raise TemplateError(f"{template.id} protects the default branch alone: protected branches come with @3")
     main = inputs.python[-1]
-    values = {"python_main": main, "install": inputs.install}
+    values = {"python_main": main, "install": inputs.install, "root_pytest": root_pytest(inputs.projects)}
     if inputs.lint == "gradual":
         lint_steps = _fragment(store, "lint-gradual", template.version, values)
     else:

@@ -9,7 +9,8 @@ from pathlib import Path
 from swerepo.detect import Detection
 
 
-def _make_targets(root: Path) -> set[str]:
+def make_targets(root: Path) -> set[str]:
+    """The Makefile's `install`, `test`, `lint` and `check` targets, the ones the commands use."""
     try:
         text = (root / "Makefile").read_text(encoding="utf-8", errors="replace")
     except OSError:
@@ -38,7 +39,7 @@ def commands(
         lint = [f"{runner} ruff check .", f"{runner} ruff format --check ."]
     else:
         lint = [f"{runner} {_KEPT_LINT[name]}" for name in sorted(linters) if name in _KEPT_LINT]
-    targets = _make_targets(root)
+    targets = make_targets(root)
     return {
         "install": ["make install" if "install" in targets else install],
         "test": ["make test" if "test" in targets else f"{runner} pytest"],

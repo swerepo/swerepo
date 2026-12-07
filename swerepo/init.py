@@ -33,7 +33,7 @@ from swerepo import spec as specs
 from swerepo.adr import AdrError, list_adrs, with_index
 from swerepo.blocks import ADR_INDEX, append_block, file_fingerprint, inside, read_exact, replace_block_content, wrap
 from swerepo.check import _UNRELEASED, UsageError, one_line
-from swerepo.commands import commands, uv_run_tools
+from swerepo.commands import commands, make_targets, uv_run_tools
 from swerepo.detect import KNOWN_PYTHONS, Detection, adr_dirs_in, detect
 from swerepo.fingerprint import HTML, BlockError, comment_style, find_block, fingerprint
 from swerepo.render import TemplateError, TemplateStore, parse_id
@@ -238,7 +238,9 @@ def _project_name(root: Path) -> str:
 
 def _code(items: list[str]) -> str:
     quoted = [f"`{item}`" for item in items]
-    return quoted[0] if len(quoted) == 1 else ", ".join(quoted[:-1]) + " and " + quoted[-1]
+    if len(quoted) < 2:
+        return "".join(quoted)  # none: "" (review P10-T01)
+    return ", ".join(quoted[:-1]) + " and " + quoted[-1]
 
 
 def compute_values(
@@ -249,12 +251,31 @@ def compute_values(
     adopted_linters: list[str] | None = None,
     lint_mode: str | None = None,
     spec: str = specs.DEFAULT,
+    projects: list[str] | None = None,
 ) -> dict[str, str]:
+    """The values the agents' and contributors' files name. With listed projects (spec §11): the root's tests leave
+    their folders out, each gets a line of its own commands, run from the root, and a repository with no project at
+    its root lists only theirs (the services trial, 2026-12-06): the listed ones, else each Python project found, so
+    every file names the same commands (review P10-T02)."""
     found = commands(root, detection, adopted_linters, lint_mode)
+    projects = list(projects or [])
+    at_root = root_project(root, detection)
+    if projects and found["test"][0].endswith(" pytest"):  # their own jobs test them: from here they can't import
+        found["test"] = [" ".join([found["test"][0], *(f"--ignore={folder}" for folder in projects)])]
+    found_here = [p.path for p in detection.projects if p.path != "." and p.kind == "python"]
+    own = _project_commands(root, projects or ([] if at_root else found_here))
+    if not at_root and own:  # nothing at the root to install, test or lint: the projects' own commands
+        found = {**found, "install": [], "test": [], "lint": []}
+        for runs in own.values():
+            found["install"].append(runs[0])
+            found["test"].append(runs[1])
+            found["lint"] += runs[2:]
+    root_lines = at_root or not own  # with nothing better, the root's commands, as before (review P10-T01)
     listed = [
-        f"- Install: {_code(found['install'])}",
-        f"- Test: {_code(found['test'])}",
-        *([f"- Lint: {_code(found['lint'])}"] if found["lint"] else []),
+        *([f"- Install: {_code(found['install'])}"] if found["install"] and root_lines else []),
+        *([f"- Test: {_code(found['test'])}"] if found["test"] and root_lines else []),
+        *([f"- Lint: {_code(found['lint'])}"] if found["lint"] and root_lines else []),
+        *(f"- In `{folder}`: {_code(runs)}" for folder, runs in own.items()),
         f"- Check the standard: {_code(found['check'])}",
     ]
     return {
@@ -267,6 +288,40 @@ def compute_values(
         "install": "\n".join(found["install"]),
         "test_lines": "\n".join(found["test"] + found["lint"]),
     }
+
+
+def root_project(root: Path, detection: Detection) -> bool:
+    """Whether the repository's root is a Python project of its own, or has a Makefile whose targets the commands
+    use: a root `Cargo.toml` or `package.json` isn't one (review P10-T02)."""
+    python = any(project.path == "." and project.kind == "python" for project in detection.projects)
+    return python or bool(make_targets(root))
+
+
+def project_lint(root: Path, folder: str) -> tuple[str, list[str]]:
+    """A listed project's lint, as its CI job runs it: ruff, unless it keeps black, isort, flake8 or pylint and has
+    no ruff of its own; a root [tool.ruff] doesn't make a black project a ruff one (P4-F04)."""
+    names = {linter.name for linter in detect(root / folder).linters}
+    others = sorted(name for name in names if name in ci.KEPT_LINT)
+    own_ruff = "ruff" in names or ci.ruff_configured(root, folder, inherit=False)
+    return ("ruff", []) if own_ruff or not others else ("kept", others)
+
+
+def _project_commands(root: Path, projects: list[str]) -> dict[str, list[str]]:
+    """Each listed project's install, test and lint commands, run from the repository's root with `--directory`: what
+    its jobs run in its folder. A project uv doesn't install (Poetry's, or one with no `[project]`) gets what it uses,
+    run in its folder (review P10-T01)."""
+    own = {}
+    for folder in projects:
+        install, _ = ci.install_command(root, folder)
+        if install is None or not install.startswith("uv sync"):
+            theirs = commands(root / folder, detect(root / folder))
+            own[folder] = [f"cd {folder} && {run}" for key in ("install", "test", "lint") for run in theirs[key]]
+            continue
+        where = f"--directory {folder}"
+        lint, linters = project_lint(root, folder)
+        runs = [run.replace("uv run ", f"uv run {where} ", 1) for run in ci.lint_runs(lint, linters)]
+        own[folder] = [f"uv sync {where}", f"uv run {where} pytest", *runs]
+    return own
 
 
 # --- planning -----------------------------------------------------------------------------------------
@@ -311,6 +366,7 @@ class _Context:
     skip: list[str] = field(default_factory=list)  # the components left out on the command line (`--no-…`; P9-D13)
     listed: list[str] = field(default_factory=list)  # the listed projects: given in this run, else recorded (Phase 10)
     service_docs_given: bool = False  # --service-docs or its --no-: the agents' files say where decisions go (Phase 10)
+    projects_changed: bool = False  # --projects lists others than recorded: the commands move with them (P10-T03)
 
     def exists(self, path: str) -> bool:
         return (self.root / path).is_file()
@@ -740,11 +796,15 @@ def _project_spec(ctx: _Context, project: str) -> specs.Found:
 
 
 def _services(ctx: _Context, services: list[str]) -> str:
-    """The system spec's list of services, each linked to its own spec."""
+    """The system spec's list of services, each linked to its own spec, then each other project found (another
+    language's, which SWERepo doesn't list yet: the services trial), unlinked."""
     lines = []
     for project in services:
         found = _project_spec(ctx, project)
         lines.append(f"- [`{project}`]({project}/{found.path or specs.DEFAULT}): (what it does, in one line)")
+    for project in ctx.detection.projects:
+        if project.path != "." and project.path not in services and project.kind != "python":
+            lines.append(f"- `{project.path}` ({project.kind}): (what it does, in one line)")
     return "\n".join(lines)
 
 
@@ -756,6 +816,7 @@ def _service_docs(ctx: _Context, listed: list[str]) -> tuple[list[Action], dict[
     actions: list[Action] = []
     adopt: dict[str, str] = {}
     adopt_adr: dict[str, str] = {}
+    new_specs: list[str] = []
     for project in listed:
         folder, own = _project_adr_dir(ctx, project)
         if not inside(ctx.root, ctx.root / folder):
@@ -764,7 +825,10 @@ def _service_docs(ctx: _Context, listed: list[str]) -> tuple[list[Action], dict[
             adopt_adr[project] = folder[len(project) + 1 :]
             actions.append(Action(c, ADOPT, folder, f"{project}'s own ADR folder: followed, nothing added to it"))
         else:
-            actions.append(_managed_file(ctx, c, f"{folder}/README.md", "docs/adr-readme"))
+            # the service's own name in its README, not the root project's (the services trial)
+            readme, values = ctx.store.latest("docs", "adr-readme"), {**ctx.values, "project": project}
+            render, inputs = (readme.id, readme.render(values)), rebuild.used(readme, values)
+            actions.append(_managed_file(ctx, c, f"{folder}/README.md", "docs/adr-readme", render, inputs))
             actions.append(_managed_file(ctx, c, f"{folder}/TEMPLATE.md", "docs/adr-template"))
         found = _project_spec(ctx, project)
         path = f"{project}/{found.path}" if found.path else None
@@ -773,6 +837,8 @@ def _service_docs(ctx: _Context, listed: list[str]) -> tuple[list[Action], dict[
         elif path is None:
             values = {**ctx.values, "project": project}
             actions.append(_starter(ctx, c, f"{project}/{specs.DEFAULT}", "docs/spec", values))
+            if actions[-1].verb == CREATE:
+                new_specs.append(project)
         elif not inside(ctx.root, ctx.root / path):
             actions.append(Action(c, KEEP, path, _OUTSIDE))
         elif found.adopted and not ctx.exists(path):
@@ -784,6 +850,24 @@ def _service_docs(ctx: _Context, listed: list[str]) -> tuple[list[Action], dict[
             actions.append(Action(c, ADOPT, path, note))
         else:
             actions.append(Action(c, KEEP, path, "yours"))
+        # its own progress: Now and Next, and one entry per change that stays inside it (ADR-20261207-b1dd)
+        progress, _ = standard.service_progress(ctx.root, project, folder)
+        if not inside(ctx.root, ctx.root / progress):
+            actions.append(Action(c, KEEP, progress, _OUTSIDE))
+        elif ctx.exists(progress):
+            actions.append(Action(c, KEEP, progress, "yours"))
+        else:
+            values = {**ctx.values, "progress_link": "progress"}
+            actions.append(_starter(ctx, c, progress, "docs/progress-index", values))
+    # a repository that grew services: its spec still describes what was one project (ADR-20261207-b1dd)
+    root_spec = ctx.values.get("spec") or specs.DEFAULT
+    text = ctx.read(root_spec) if ctx.exists(root_spec) else None
+    grown = [project for project in new_specs if text is not None and f"]({project}/" not in text]
+    if grown:
+        note = (f"{root_spec} is yours and stays as it is: move what each service does into its own spec "
+                f"({', '.join(f'{p}/{specs.DEFAULT}' for p in grown)}), keep what spans them, and their "
+                "contracts, there; earlier ADRs stay at the root as the history they are")  # fmt: skip
+        actions.append(Action(c, NOTE, None, note))
     return actions, adopt, adopt_adr
 
 
@@ -792,7 +876,7 @@ def _agents(ctx: _Context, hosts: list[str]) -> list[Action]:
     # AGENTS.md's block and the runbooks name the protected branches: rewritten with them when they're given, as the
     # workflows and settings are (review P9-F06)
     block = _managed_block(ctx, c, "AGENTS.md", "agents/block", "# Agent instructions\n\n")
-    asked = ctx.protected_given or ctx.service_docs_given
+    asked = ctx.protected_given or ctx.service_docs_given or ctx.projects_changed
     actions = [_rewrite_block_if_asked(ctx, block, _latest(ctx, "agents/block"), asked)]
     if standard.editor_chosen("CLAUDE.md", hosts):
         actions.append(_managed_block(ctx, c, "CLAUDE.md", "agents/claude"))
@@ -806,11 +890,17 @@ def _agents(ctx: _Context, hosts: list[str]) -> list[Action]:
 
 
 def _service_wording(on: bool, spec: str) -> dict[str, str]:
-    """What the agents' files say about where a decision or a spec change goes (review P10-D, change A.5): nothing
-    more without service docs, so their renders read as before."""
+    """What the agents' files say about where a decision, a spec change or a progress entry goes, and what to read
+    first in a service (review P10-D, change A.5; ADR-20261207-b1dd): nothing more without service docs."""
     if not on:
-        return {"adr_where": "", "spec_where": ""}
+        return {"adr_where": "", "spec_where": "", "read_where": "", "progress_where": ""}
     return {
+        "read_where": (" Working in a listed service, also read its own progress, its spec and its ADR index "
+                       "(`swerepo progress --scope <service>` shows its progress and where it is)."),
+        "progress_where": (" A change that stays inside one listed service adds its entry in that service's own "
+                           "progress folder (`docs/progress/`, or `progress/` beside its own `PROGRESS.md`; "
+                           "`swerepo progress --scope <service>` says which); one that crosses services adds it "
+                           "here."),
         "adr_where": (" In a listed service, a decision that stays inside it goes in that service's own ADR folder "
                       '(`swerepo adr new --scope <service> "Title"`); one that crosses services stays here.'),
         "spec_where": (" A change inside one listed service updates that service's own spec; one that crosses "
@@ -1051,12 +1141,10 @@ def _project_inputs(ctx: _Context, folders: list[str]) -> tuple[list[Action], li
             if install is None or not python:
                 actions.append(Action("ci", NOTE, None, f"{folder}/ gets no jobs: {note or python_note}"))
                 continue
-            names = {linter.name for linter in found.linters}
-            others = sorted(name for name in names if name in ci.KEPT_LINT)
-            # the project's own choice: a root [tool.ruff] doesn't make a black project a ruff one (P4-F04)
-            own_ruff = "ruff" in names or ci.ruff_configured(ctx.root, folder, inherit=False)
-            lint = "ruff" if own_ruff or not others else "kept"
-            project = ci.Project(folder, install, python, lint, others if lint == "kept" else [])
+            lint, others = project_lint(ctx.root, folder)
+            own_ruff = lint == "ruff" and ("ruff" in {linter.name for linter in found.linters}
+                                           or ci.ruff_configured(ctx.root, folder, inherit=False))  # fmt: skip
+            project = ci.Project(folder, install, python, lint, others)
             note = _missing_tools(ctx, folder, project.lint, project.linters)  # each project installs on its own
             if note:
                 actions.append(Action("ci", NOTE, None, note))
@@ -1072,6 +1160,15 @@ def _project_inputs(ctx: _Context, folders: list[str]) -> tuple[list[Action], li
     return actions, projects
 
 
+# When `--projects` lists another language's projects (spec §20)
+_LANGUAGE_WHEN = {
+    "typescript": "TypeScript comes in v0.4",
+    "javascript": "TypeScript comes in v0.4",
+    "go": "Go and Rust come in v0.5",
+    "rust": "Go and Rust come in v0.5",
+}
+
+
 def _listed_projects(ctx: _Context, projects: list[str] | None) -> list[str]:
     """`--projects`, else `[projects] listed`: each a repository folder with a pyproject.toml (spec §11)."""
     folders = projects if projects is not None else (ctx.state.projects_listed if ctx.state else [])
@@ -1081,6 +1178,13 @@ def _listed_projects(ctx: _Context, projects: list[str] | None) -> list[str]:
         if not ci.valid_folder(folder):
             raise UsageError("--projects: each project is a folder inside the repository, written with '/'")
         if not inside(ctx.root, ctx.root / folder) or not (ctx.root / folder / "pyproject.toml").is_file():
+            kind = next((p.kind for p in ctx.detection.projects if p.path == folder), None)
+            if kind not in (None, "python"):  # the services trial: say why, and what to do instead
+                when = _LANGUAGE_WHEN.get(kind or "", "others come later")  # by its kind (review P10-T07)
+                raise UsageError(f"--projects: {folder} is a {kind} project, and --projects lists Python projects "
+                                 f"({when}); record it under [projects] not_covered in "
+                                 f".swerepo.toml, or name its own workflow's checks under [github] "
+                                 f"extra_required_checks")  # fmt: skip
             raise UsageError(f"--projects: {folder} has no pyproject.toml")
         if folder not in checked:
             checked.append(folder)
@@ -1105,7 +1209,7 @@ def _coverage_notes(ctx: _Context, listed: list[str]) -> list[Action]:
         if project.kind == "python":
             how = f"--projects {project.path} gives it jobs"
         else:
-            how = f"a {project.kind} project: require its own workflow's checks (github, Phase 5)"
+            how = f"a {project.kind} project: name its own workflow's checks under [github] extra_required_checks"
         notes.append(Action("ci", NOTE, None, f"{project.path}/ isn't covered by ci-ok: {how}, or list it "
                                               "under [projects] not_covered"))  # fmt: skip
     return notes
@@ -1132,8 +1236,14 @@ def _ci(
     python_note = "" if python is not shared.python else shared.python_note
     if install is None or not python:
         reason = install_note or python_note
+        sub = [p.path for p in ctx.detection.projects if p.path != "." and p.kind == "python"]
         if not (ctx.root / "pyproject.toml").is_file() and (projects or ctx.listed):  # review P10-F06
             reason += " (monorepo CI without a root pyproject.toml comes in v0.4)"
+        elif not (ctx.root / "pyproject.toml").is_file() and sub:  # the services trial: say what can be done now
+            reason += (
+                f" (CI for the Python projects in {', '.join(sub)} comes in v0.4; --projects "
+                f"{','.join(sub)} gives them Dependabot now, and --service-docs their own ADRs and spec)"
+            )
         actions.append(Action(c, NOTE, None, f"{standard.CI_WORKFLOW} not written: {reason}"))
         return _CiResult(actions, None, False)
     recorded_install = _recorded(ctx, standard.CI_WORKFLOW, "ci_install")
@@ -1190,12 +1300,17 @@ def _ci(
         actions.append(Action(c, NOTE, None, missing))
         needed = ci.missing_tools(ctx.root, ".", ci.tools_needed(lint, linters))
         before.append(f"add the tools CI runs: {ci.tools_fix(ctx.root, '.', needed)}")
+    for project in project_inputs if workflow.verb == CREATE else []:  # each project's own jobs too (services trial)
+        needed = ci.missing_tools(ctx.root, project.folder, ci.tools_needed(project.lint, project.linters))
+        if needed:
+            fix = ci.tools_fix(ctx.root, project.folder, needed)
+            before.append(f"add the tools {project.folder}'s jobs run: {fix}")
     if workflow.verb == CREATE and lint == "gradual" and not ctx.detection.linters:  # ADR-20261125-5f22
         note = ("lint: this codebase has never been linted, so ruff checks only the files each change touches; to "
                 "check every file, fix the codebase in one pull request, then set lint = \"ruff\" under [values] in "
                 ".swerepo.toml and run swerepo update --only ci,agents")  # fmt: skip
         actions.append(Action(c, NOTE, None, note))
-    if workflow.verb == CREATE and not ci.project_has_tests(ctx.root, list(ctx.detection.files)):  # ADR-5f22
+    if workflow.verb == CREATE and not ci.project_has_tests(ctx.root, list(ctx.detection.files), ignore=ctx.listed):
         note = ("no tests yet: the test job fails until there is one (pytest exits 5 when it collects none); write a "
                 "real first test, never mask the job (docs/agents/prepare-pr.md)")  # fmt: skip
         actions.append(Action(c, NOTE, None, note))
@@ -1694,7 +1809,14 @@ def _settings_files(ctx: _Context, choice: _GitHubChoice, given: dict[str, Any])
             action = _rewrite_if_asked(ctx, action, render, ctx.protected_given)
         if name in github.RULESETS:
             explicit = any(value is not None for value in given.values())
-            action = _rewrite_if_asked(ctx, action, render, explicit)
+            # ci-ok required again once swerepo-ci.yml can exist, or no longer (ADR-20261206-408d; review P10-T04)
+            before = recorded.get(path)
+            was = (before.inputs or {}).get("ci_ok", "true") if before is not None else None
+            moved = was is not None and (was == "true") != choice.settings.ci_ok
+            action = _rewrite_if_asked(ctx, action, render, explicit or moved)
+            if moved and action.verb in (CHANGED, KEEP):
+                action.note += f"; ci-ok {'can be required now' if choice.settings.ci_ok else 'has no workflow now'}: "
+                action.note += "swerepo update brings it in"
             if name == "ruleset":
                 ruleset_verb = action.verb
             if name == "ruleset" and action.verb in (CHANGED, KEEP, OUTDATED) and explicit and action.note != _OUTSIDE:
@@ -1732,11 +1854,32 @@ def _settings_files(ctx: _Context, choice: _GitHubChoice, given: dict[str, Any])
     return _SettingsFiles(actions, rendered, ruleset_verb, refused, choice.settings.copilot_advisory)
 
 
+def _ci_workflow_here(ctx: _Context) -> bool:
+    """Whether the repository has `swerepo-ci.yml`, or can have it: a project at its root uv installs, with Python
+    versions to test (as `_ci` decides), whichever components this run applies. Only a repository that can't (a
+    monorepo with no root project, until v0.4) gets a ruleset without `ci-ok`; any other waits for the workflow
+    before its ruleset is applied (P8-S05)."""
+    if ctx.exists(standard.CI_WORKFLOW):
+        return True  # a record alone isn't: the workflow may be gone with the root project (review P10-T04)
+    recorded = _recorded(ctx, standard.CI_WORKFLOW, "python")
+    python = ci.python_versions(ctx.detection)[0] or _valid_python(recorded)
+    return ci.install_command(ctx.root, ".")[0] is not None and bool(python)
+
+
 def _github(ctx: _Context, choice: _GitHubChoice, plan: Plan, files: _SettingsFiles) -> list[Action]:
     c, settings = "github", choice.settings
     shown = files.mode if files.ruleset_verb not in (CREATE, REWRITE) and files.mode else settings.mode
     source = " (from the committed ruleset.json)" if shown != settings.mode or files.ruleset_verb == KEEP else ""
-    note = f"mode: {shown} ({MODE_MEANING[shown]}){source}"
+    meaning = MODE_MEANING[shown]
+    ruleset = files.applicable.get("ruleset")  # the ruleset as applied says what is required (review P10-T04)
+    checks = github.required_checks(ruleset) if isinstance(ruleset, dict) else None
+    if checks is None:
+        checks = [*(["ci-ok"] if settings.ci_ok else []), *settings.extra_checks]
+    if "ci-ok" not in checks:
+        why = "since there's no swerepo-ci.yml" if not settings.ci_ok else "as the committed ruleset has it"
+        said = f"{', '.join(checks)} required, no ci-ok {why}" if checks else f"no required check, {why}"
+        meaning = meaning.replace("ci-ok required", said)
+    note = f"mode: {shown} ({meaning}){source}"
     actions = [Action(c, NOTE, None, note), *files.actions]
     settings_file = next((a for a in files.actions if a.path == github.SETTINGS_FILE), None)
     if settings_file is not None and settings_file.verb == CREATE:  # adopted from GitHub (review P8-R, change 2)
@@ -1753,28 +1896,22 @@ def _github(ctx: _Context, choice: _GitHubChoice, plan: Plan, files: _SettingsFi
         actions.append(_managed_block(ctx, c, instructions, "github/copilot-instructions"))
     else:
         actions.append(_managed_file(ctx, c, instructions, "github/copilot-instructions"))
+    # other projects listed than recorded: Dependabot and the template's test command move with them (P10-T09)
     render, dependabot_inputs = _dependabot_file(ctx)
-    actions.append(
-        _managed_file(ctx, c, ".github/dependabot.yml", "github/dependabot", render=render, inputs=dependabot_inputs)
-    )
+    dependabot = _managed_file(ctx, c, ".github/dependabot.yml", "github/dependabot", render=render,
+                               inputs=dependabot_inputs)  # fmt: skip
+    actions.append(_rewrite_if_asked(ctx, dependabot, render, ctx.projects_changed))
     existing_template = ctx.detection.documents.get("pr_template")
     if existing_template and not (ctx.state and existing_template in ctx.state.files()):  # SWERepo's own: compared
         actions.append(Action(c, KEEP, existing_template, "yours"))
     else:
-        test = ctx.values.get("test_lines", "uv run pytest").splitlines()[0]
+        test = (ctx.values.get("test_lines") or "uv run pytest").splitlines()[0]  # never empty (review P10-T01)
         values = {**ctx.values, "test_command": test}
         template = ctx.store.latest("github", "pr-template")
         render = (template.id, template.render(values))
-        actions.append(
-            _managed_file(
-                ctx,
-                c,
-                ".github/pull_request_template.md",
-                "github/pr-template",
-                render=render,
-                inputs=rebuild.used(template, values),
-            )
-        )
+        path, inputs = ".github/pull_request_template.md", rebuild.used(template, values)
+        action = _managed_file(ctx, c, path, "github/pr-template", render=render, inputs=inputs)
+        actions.append(_rewrite_if_asked(ctx, action, render, ctx.projects_changed))
     if any(p.is_file() for p in (ctx.root / ".github/ISSUE_TEMPLATE").glob("*")):
         actions.append(Action(c, KEEP, ".github/ISSUE_TEMPLATE", "yours"))
     else:
@@ -2722,13 +2859,8 @@ def make_plan(
     # The lint choice first, so the commands the agents block lists match the CI it gets (P4-F07).
     lint_mode, kept, lint_question = _lint_mode(ctx, lint)
     found_spec = specs.find(root, state.adopted.get("spec") if state else None, list(detection.files) or None)
-    computed = compute_values(root, detection, adr_dir, progress_dir, kept, lint_mode, found_spec.name)
-    computed.update(branches.wording(ctx.default_branch, ctx.protected))  # every render has them (P9-D05 point 1)
     docs_on = service_docs if service_docs is not None else bool(state and state.service_docs)
-    computed.update(_service_wording(docs_on, found_spec.name))  # review P10-D, change A.5
     ctx.service_docs_given = service_docs is not None
-    ctx.before = {**computed, **{k: str(recorded[k]) for k in RECORDED_VALUES if isinstance(recorded.get(k), str)}}
-    ctx.values = {**ctx.before, **({k: computed[k] for k in REFRESHED_VALUES} if update else {})}
 
     # Phase 10, change A: the listed projects, and whether each keeps its own ADRs and spec (review P10-D03 point 1)
     # (review P10-F05) both flags need docs, whose files and agents' wording they change; the recorded projects are
@@ -2743,6 +2875,17 @@ def make_plan(
     if service_docs and not listed:
         raise UsageError("--service-docs gives listed projects their own ADRs and spec: list them with --projects")
     ctx.listed = listed or [p for p in (state.projects_listed if state else []) if (root / p).is_dir()]
+    ctx.projects_changed = projects is not None and set(listed) != set(state.projects_listed if state else [])
+    # the commands once the listed projects are known: each one's own, and the root's tests without them (the
+    # services trial, 2026-12-06)
+    computed = compute_values(root, detection, adr_dir, progress_dir, kept, lint_mode, found_spec.name, ctx.listed)
+    computed.update(branches.wording(ctx.default_branch, ctx.protected))  # every render has them (P9-D05 point 1)
+    computed.update(_service_wording(docs_on, found_spec.name))  # review P10-D, change A.5
+    ctx.before = {**computed, **{k: str(recorded[k]) for k in RECORDED_VALUES if isinstance(recorded.get(k), str)}}
+    # update brings the project's commands as they are now, and so does init when it lists other projects: AGENTS.md
+    # and prepare-pr.md move with swerepo-ci.yml (review P10-T03)
+    refresh = update or ctx.projects_changed
+    ctx.values = {**ctx.before, **({k: computed[k] for k in REFRESHED_VALUES} if refresh else {})}
 
     hosts_recorded = bool(state and state.hosts_chosen)
     chosen_hosts = hosts if hosts is not None else (state.hosts if hosts_recorded else list(detection.hosts))
@@ -2779,6 +2922,8 @@ def make_plan(
         plan.actions.append(Action("seamspec", NOTE, None, "on by default; --no-seamspec leaves it out"))
     choice = (_github_choice(ctx, mode, code_owner, copilot_review, copilot_review_on_push, copilot_advisory)
               if "github" in components else None)  # fmt: skip
+    if choice is not None and not _ci_workflow_here(ctx):  # no ci-ok to require (the services trial)
+        choice.settings = dataclasses.replace(choice.settings, ci_ok=False)
     # Merges wait for Copilot's review where the github component turns it on (ADR-20261123-a359). Applying
     # github alone also brings a recorded, unchanged swerepo-ci.yml along (review P5-F01).
     given = {"mode": mode, "code_owner": code_owner, "copilot_review": copilot_review,
@@ -2854,7 +2999,8 @@ def make_plan(
                     plan.actions.append(Action("agents", KEEP, path, "yours now: its editor isn't chosen"))
             agents_write = agents_actions[0].changes
             moved = isinstance(recorded.get("commands"), str) and recorded["commands"] != computed["commands"]
-            if moved and not update:
+            # init --projects brought them only where it wrote AGENTS.md: an edited block waits (review P10-T09)
+            if moved and not (update or (ctx.projects_changed and agents_write)):
                 note = "the project's commands changed since they were recorded: `swerepo update` brings them in"
                 plan.actions.append(Action("agents", NOTE, None, note))
         elif component == "seamspec":

@@ -164,7 +164,17 @@ def pr_findings(ctx: Context, *, base: str, author: str | None, skip_progress: b
 
     found: list[Finding] = []
     progress_dir = str(ctx.adopted.get("progress_dir") or standard.PROGRESS_DIR).rstrip("/")
-    added_progress = [p for s, p in changes if s == "A" and p.startswith(progress_dir + "/") and p.endswith(".md")]
+    # with service docs on, an entry in the own progress folder of a listed project the change touches counts too
+    # (ADR-20261207-b1dd); an entry is a Markdown file right in the folder, as `swerepo progress` reads them (P10-T10)
+    services = ctx.state.service_adr_dirs() if ctx.state else {}
+    own = {project: standard.service_progress(ctx.root, project, adr)[1] for project, adr in services.items()}
+    # touched: changed outside its progress folder, or every change is inside it (a backfilled entry: P10-T13)
+    touched = [project for project, entries in own.items()
+               if any(p.startswith(f"{project}/") and not p.startswith(f"{entries}/") for _, p in changes)
+               or all(p.startswith(f"{project}/") for _, p in changes)]  # fmt: skip
+    folders = [progress_dir, *(own[project] for project in touched)]
+    added_progress = [p for s, p in changes
+                      if s == "A" and p.endswith(".md") and PurePosixPath(p).parent.as_posix() in folders]  # fmt: skip
     messages = ctx.git("log", "--format=%B", f"{merge_base}..HEAD") or ""
     if added_progress:
         found.append(ok("pr.progress", f"progress entry added ({added_progress[0]})", added_progress[0]))
@@ -173,7 +183,8 @@ def pr_findings(ctx: Context, *, base: str, author: str | None, skip_progress: b
             ok("pr.progress", f"no progress entry needed ({'--skip progress' if skip_progress else 'Progress: none'})")
         )
     else:
-        found.append(missing("pr.progress", f"no progress entry added in {progress_dir}/", progress_dir, PROGRESS))
+        where = " or ".join(f"{folder}/" for folder in folders)
+        found.append(missing("pr.progress", f"no progress entry added in {where}", progress_dir, PROGRESS))
 
     def adr_in(folder: str) -> bool:
         folder = folder.rstrip("/")

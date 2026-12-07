@@ -1200,10 +1200,26 @@ def adr_index(
 def progress(
     count: Annotated[int, typer.Option("-n", help="How many of the latest progress entries to show.")] = 3,
     path: Annotated[Path, typer.Option("--path", help="The repository.")] = Path("."),
+    scope: Annotated[
+        str | None, typer.Option("--scope", help="A listed project's own progress (with --service-docs).")
+    ] = None,
 ) -> None:
     """Now, Next and the latest progress entries, for people and agents. Changes nothing."""
+    if scope is not None:  # a service's own progress (ADR-20261207-b1dd), refused as `adr --scope` refuses
+        _adr_folders(path, "progress", scope)  # a listed project with service docs, or exit 2
+        root, state = _repository(path, "progress")
+        project = scope.strip().strip("/")
+        file, entries = standard.service_progress(root, project, state.service_adr_dirs()[project] if state else "")
+        for name in (file, entries):
+            if not inside(root, root / name):
+                raise _fail(UsageError(f"{name} leads out of the repository"), 1, "progress")
+        typer.echo(report(root, progress_dir=entries, count=count, progress_file=file), nl=False)
+        return
     root, state = _repository(path, "progress")
     adopted = state.adopted.get("progress_dir") if state else None
+    for name in (standard.PROGRESS_FILE, str(adopted or standard.PROGRESS_DIR)):  # never read out of it (P10-T11)
+        if not inside(root, root / name):
+            raise _fail(UsageError(f"{name} leads out of the repository"), 1, "progress")
     typer.echo(report(root, progress_dir=str(adopted) if adopted else None, count=count), nl=False)
 
 
