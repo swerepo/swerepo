@@ -142,6 +142,8 @@ class Plan:
     seamspec_hosts: list[str] = field(default_factory=list)  # the editors `seamspec_run` sets up (its --hosts)
     seamspec_propose: list[str] = field(default_factory=list)
     seamspec_ask: list[str] = field(default_factory=list)
+    # hygiene rule -> (the older locked rule it replaces, why the older one no longer covers the repository)
+    seamspec_replace: dict[str, tuple[str, str]] = field(default_factory=dict)
     seamspec_locked: list[tuple[str, str]] = field(default_factory=list)
     seamspec_spec: bool = False
     seamspec_set_up: bool = False  # SeamSpec was set up when the plan was made
@@ -2011,7 +2013,7 @@ def _codeql(ctx: _Context, plan: Plan, hub: github.GitHub, rules: list[dict[str,
     """CodeQL's default setup, offered after its own yes (review P10-D, change D.3; P10-D05 point 3) only when an
     active rule on a protected branch requires CodeQL, no workflow runs `codeql-action` already, and GitHub says the
     default setup isn't configured and has a language to scan. Can't tell offers nothing."""
-    if not github.requires_codeql(rules) or _runs_codeql(ctx):
+    if not github.requires_codeql(rules) or github.runs_codeql(ctx.root):
         return []
     try:
         setup = hub.codeql_setup()
@@ -2021,23 +2023,6 @@ def _codeql(ctx: _Context, plan: Plan, hub: github.GitHub, rules: list[dict[str,
         return []
     what = f"CodeQL's default setup: turn on (PATCH repos/{hub.slug}/code-scanning/default-setup; a rule requires it)"
     return [_held(ctx, plan, "codeql", {"state": "configured"}, what)]
-
-
-def _runs_codeql(ctx: _Context) -> bool:
-    """Whether a workflow of the repository's own already runs CodeQL (advanced setup): GitHub's default setup would
-    clash with it."""
-    folder = ctx.root / ".github" / "workflows"
-    try:
-        files = [p for p in folder.iterdir() if p.suffix in (".yml", ".yaml") and p.is_file()]
-    except OSError:
-        return False
-    for path in files:
-        try:
-            if "codeql-action" in path.read_text(encoding="utf-8", errors="replace"):
-                return True
-        except OSError:
-            continue
-    return False
 
 
 NOT_ADMIN = ("GitHub says you're not an admin here: it may refuse these settings (a repository admin, or a role that "
@@ -2458,7 +2443,19 @@ def _seamspec(
             continue
         status, rule_id = ledger.hygiene(rule.name, adopted)
         label = f"hygiene/{rule.name}"
-        if status in ("locked", "adopted"):
+        older = ledger.older(rule) if status == "locked" else None
+        why = _outgrown(ctx, plan, rule.name) if older else None
+        if older and why and older[1] is not None and older[1].status == "PROPOSED":
+            note = f"{label}: @{rule.version} ({older[1].id}) waiting for your review, to replace {older[0]} ({why})"
+            actions.append(Action(c, KEEP, None, note))
+        elif older and why and older[1] is None and ready:  # PR #40 review: a supersede the person approves
+            plan.seamspec_propose.append(rule.name)
+            plan.seamspec_replace[rule.name] = (older[0], why)
+            actions.append(Action(c, PROPOSE, None, f"{label}@{rule.version}: to replace {older[0]} ({why})"))
+        elif older and why and older[1] is None:
+            when = "seamspec is installed here" if ledger.set_up else "SeamSpec is set up"
+            actions.append(Action(c, WAITING, None, f"{label}@{rule.version}: to replace {older[0]} once {when}"))
+        elif status in ("locked", "adopted"):
             verb = ADOPT if rule.name in ctx.adopt else CURRENT
             actions.append(Action(c, verb, None, f"{label}: {status} ({rule_id})"))
         elif status == "proposed":
@@ -2559,13 +2556,27 @@ def apply_exclusion(plan: Plan, root: Path) -> list[str]:
     return [f"ruff now skips .seamspec ({source}, extend-exclude)"]
 
 
+def _indexed_services(ctx: _Context, plan: Plan) -> list[str]:
+    """The listed projects' ADR folders the adr-index rule covers as this run leaves them (P10-D11): a project's own
+    folder only with an index (P10-F02)."""
+    services = list(_service_adr_dirs(ctx, plan).values())
+    own = {folder for project in ctx.listed for folder, is_own in [_project_adr_dir(ctx, project)] if is_own}
+    return ssc.indexed_services(ctx.root, services, own)
+
+
+def _outgrown(ctx: _Context, plan: Plan, name: str) -> str | None:
+    """Why an earlier version of a locked hygiene rule no longer covers this repository, or None while it still does
+    (PR #40 review): adr-index@1 checks the root's ADR index only."""
+    if name == "adr-index" and _indexed_services(ctx, plan):
+        return "the locked one checks only the root's ADR index, not the listed projects'"
+    return None
+
+
 def _hygiene_applies(ctx: _Context, plan: Plan, name: str, adr_dir: str) -> bool:
     """Whether a hygiene rule's subject is there, or this plan creates it (ADR-20261124-cd64 point 5; P7-F06)."""
     created = {a.path for a in plan.actions if a.verb == CREATE}
     if name == "adr-index":  # the root's index, and each listed project's with service docs (review P10-D11)
-        services = list(_service_adr_dirs(ctx, plan).values())
-        own = {folder for project in ctx.listed for folder, is_own in [_project_adr_dir(ctx, project)] if is_own}
-        services = ssc.indexed_services(ctx.root, services, own)  # a project's own folder only with an index (P10-F02)
+        services = _indexed_services(ctx, plan)
         return all(f"{folder}/README.md" in created or ssc.index_intact(ctx.root, folder)
                    for folder in (adr_dir, *services))  # fmt: skip
     subject = {"changelog": "CHANGELOG.md", "ci-tests": standard.CI_WORKFLOW}
@@ -3344,6 +3355,15 @@ def apply_seamspec(plan: Plan, root: Path, store: TemplateStore | None = None) -
             continue
         ids.append(rule_id)
         lines.append(f"hygiene/{name}: proposed as {rule_id}")
+        if name in plan.seamspec_replace:  # only asked: the person approves the swap (PR #40 review)
+            old, why = plan.seamspec_replace[name]
+            reason = f"SWERepo's hygiene/{name}@{rule.version}: {why}"
+            asked = _seamspec_run(["supersede", old, "--request", "--replacement", rule_id, "--reason", reason], root)
+            if asked is not None and asked.returncode == 0:
+                lines.append(f"hygiene/{name}: asked SeamSpec to replace {old} with {rule_id} (seamspec review)")
+            else:
+                lines.append(f"hygiene/{name}: the request to replace {old} didn't go through: "
+                             f"seamspec supersede {old} --request --replacement {rule_id}")  # fmt: skip
     if ids and not ssc.runner_found(root):  # nothing can run SeamSpec's tests yet: never a false "fails" (P8-T)
         lines.append(f"Not verified here: SeamSpec's tests need pytest, which isn't installed here yet: "
                      f"{seamspec_steps(root)}")  # fmt: skip

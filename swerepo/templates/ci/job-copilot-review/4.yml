@@ -97,7 +97,7 @@
             if [ -n "$rules" ]; then
               requested=1
             fi
-            if printf '%s\n' "$rules" | grep -qx true; then
+            if printf '%s\n' "$rules" | grep -x true >/dev/null; then  # never -q: pipefail and SIGPIPE
               on_push=1
             fi
           done

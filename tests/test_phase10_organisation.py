@@ -176,6 +176,11 @@ def test_codeql_is_offered_only_where_a_rule_requires_it_and_nothing_runs_it(tmp
     assert "codeql" not in make_plan(root, **OPTIONS, apply_github=True).github_apply
     hub.set(setup, {"state": "not-configured", "languages": ["python"]})
     (root / ".github/workflows").mkdir(parents=True, exist_ok=True)
+    # commented out, or named only in a comment, it runs nothing: still offered (PR #40 review)
+    (root / ".github/workflows/codeql.yml").write_text(
+        "steps:\n  # - uses: github/codeql-action/analyze@v3\n  - run: echo hi  # not github/codeql-action/init\n"
+    )
+    assert "codeql" in make_plan(root, **OPTIONS, apply_github=True).github_apply
     (root / ".github/workflows/codeql.yml").write_text("steps:\n  - uses: github/codeql-action/analyze@v3\n")
     assert "codeql" not in make_plan(root, **OPTIONS, apply_github=True).github_apply
 
@@ -188,6 +193,15 @@ def test_check_warns_while_a_required_codeql_scan_has_nothing_to_run_it(tmp_path
     hub.set(f"GET repos/{SLUG}/code-scanning/default-setup", {"state": "not-configured", "languages": ["python"]})
     found = {f.item: f for f in run_check(root, only=["github"], read_github=True).findings}
     assert found["github.codeql"].status == "missing" and not found["github.codeql"].blocking
+    workflow = root / ".github/workflows/codeql.yml"
+    workflow.parent.mkdir(parents=True, exist_ok=True)
+    workflow.write_text("jobs:\n  scan:\n    steps:\n      # - uses: github/codeql-action/analyze@v3\n")
+    found = {f.item: f for f in run_check(root, only=["github"], read_github=True).findings}
+    assert found["github.codeql"].status == "missing"  # a commented-out step runs nothing (PR #40 review)
+    workflow.write_text("jobs:\n  scan:\n    steps:\n      - uses: github/codeql-action/analyze@v3\n")
+    found = {f.item: f for f in run_check(root, only=["github"], read_github=True).findings}
+    assert found["github.codeql"].status == "ok"
+    workflow.unlink()
     hub.set(f"GET repos/{SLUG}/code-scanning/default-setup", {"$status": 404, "message": "Not Found"})
     found = {f.item: f for f in run_check(root, only=["github"], read_github=True).findings}
     assert found["github.codeql"].status == "unknown"

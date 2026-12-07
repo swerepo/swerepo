@@ -1153,13 +1153,7 @@ def _codeql(ctx: Context, rules: list[dict[str, Any]]) -> list[Finding]:
     if ctx.hub is None or not github.requires_codeql(rules):
         return []
     c, item = "github", "github.codeql"
-    workflows = ctx.root / ".github" / "workflows"
-    try:
-        own = any("codeql-action" in p.read_text(encoding="utf-8", errors="replace")
-                  for p in workflows.iterdir() if p.suffix in (".yml", ".yaml") and p.is_file())  # fmt: skip
-    except OSError:
-        own = False
-    if own:
+    if github.runs_codeql(ctx.root):
         return [_ok(c, item, "a rule requires CodeQL; a workflow of the repository's runs it")]
     try:
         state = ctx.hub.codeql_setup().get("state")
@@ -1453,7 +1447,14 @@ def _seamspec_rules(ctx: Context) -> list[Finding]:
         ):
             continue  # no subject here yet: init wouldn't propose it either (review P7-F06)
         item, label = f"seamspec.hygiene.{rule.name}", f"hygiene/{rule.name}"
-        if status in ("locked", "adopted", "declined"):
+        older = ledger.older(rule) if status == "locked" and rule.name == "adr-index" and services else None
+        if older and (older[1] is None or older[1].status == "PROPOSED"):  # @1 checks the root's index only (PR #40)
+            then = (f"@{rule.version} ({older[1].id}) waiting for seamspec review to replace it" if older[1] else
+                    f"swerepo init --only seamspec proposes @{rule.version} to replace it")  # fmt: skip
+            message = f"{label}: the locked rule ({older[0]}) checks only the root's ADR index, not the listed " \
+                      f"projects': {then}"  # fmt: skip
+            found.append(_missing(c, item, message, blocking=False))
+        elif status in ("locked", "adopted", "declined"):
             word = {"locked": "locked", "adopted": "adopted", "declined": "declined by you"}[status]
             found.append(_ok(c, item, f"{label}: {word} ({rule_id})"))
         elif status == "proposed":

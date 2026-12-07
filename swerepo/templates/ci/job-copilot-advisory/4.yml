@@ -46,7 +46,9 @@
             reviews=$(gh api "repos/$REPOSITORY/pulls/$NUMBER/reviews" --paginate \
               --jq '.[] | select(.user.login == "copilot-pull-request-reviewer[bot]") | "\(.state) \(.commit_id)"') \
               || reviews=""
-            if printf '%s\n' "$reviews" | grep -v '^PENDING ' | grep -q " $HEAD_SHA\$"; then
+            # grep reads every line (>/dev/null, never -q): with pipefail, -q stopping early ends the writer with
+            # SIGPIPE on a long list, and a match would read as none (PR #40 review)
+            if printf '%s\n' "$reviews" | grep -v '^PENDING ' | grep " $HEAD_SHA\$" >/dev/null; then
               echo "Copilot has reviewed the latest commit (${HEAD_SHA:0:7})."
               exit 0
             fi
@@ -54,7 +56,7 @@
               -F number="$NUMBER" --jq '[.data.repository.pullRequest.reviewRequests.nodes[].requestedReviewer
               | select(.__typename == "Bot" and .login == "copilot-pull-request-reviewer")] | length' \
               2>/dev/null) || asked=""
-            if [ "${asked:-0}" != "0" ] || printf '%s\n' "$reviews" | grep -q '^PENDING '; then
+            if [ "${asked:-0}" != "0" ] || printf '%s\n' "$reviews" | grep '^PENDING ' >/dev/null; then
               echo "Copilot's review of the latest commit is coming: waiting ($attempt of 40)."
               sleep 30
               continue
@@ -66,7 +68,7 @@
               sleep 30
               continue
             fi
-            if printf '%s\n' "$reviews" | grep -qv '^PENDING \|^$'; then
+            if printf '%s\n' "$reviews" | grep -v '^PENDING \|^$' >/dev/null; then
               echo "::warning title=SWERepo::Copilot reviewed an earlier commit, not the latest one. Copilot's review is advisory here: it can merge without one."
               echo "Copilot reviewed an earlier commit of this pull request; no review of the latest one is coming."
               echo "To ask for it: gh pr edit $NUMBER --add-reviewer @copilot, then re-run this job."

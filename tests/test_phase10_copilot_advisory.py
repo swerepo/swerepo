@@ -144,6 +144,17 @@ class TestTheAdvisoryJob:
         assert result.returncode == 0 and len(_warnings(result)) == 1, result.stdout  # review P10-F07
         assert "earlier commit" in _warnings(result)[0] and "--add-reviewer @copilot" in result.stdout
 
+    def test_a_long_review_list_is_read_whole(self, job: str, tmp_path: Path):
+        # PR #40 review: with pipefail, `grep -q` stopping at the first match ended the writer with SIGPIPE once the
+        # list outgrew the pipe's buffer, so a match read as none
+        many = [("COMMENTED", OLDER)] * 6000
+        latest, _, sleeps = _run(job, tmp_path / "h", [_reviews(("COMMENTED", HEAD), *many)], [NOBODY])
+        assert latest.returncode == 0 and not sleeps and not _warnings(latest), latest.stdout
+        pending, _, sleeps = _run(job, tmp_path / "p", [_reviews(("PENDING", HEAD), *many)], [NOBODY])
+        assert pending.returncode == 0 and len(sleeps) == 40, pending.stdout
+        earlier, _, _ = _run(job, tmp_path / "e", [_reviews(*many)], [NOBODY])
+        assert earlier.returncode == 0 and "earlier commit" in _warnings(earlier)[0], earlier.stdout
+
     def test_failed_reads_never_fail_it(self, job: str, tmp_path: Path):
         result, _, _ = _run(job, tmp_path / "f", ["FAIL"], ["FAIL"])
         assert result.returncode == 0 and len(_warnings(result)) == 1, result.stdout + result.stderr

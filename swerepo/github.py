@@ -460,6 +460,28 @@ def ruleset_methods(ruleset: dict[str, Any]) -> set[str]:
     return set(MERGE_METHODS)
 
 
+# A step that runs CodeQL's action: `uses: github/codeql-action/...` as YAML, never in a comment (PR #40 review)
+_CODEQL_STEP = re.compile(r"""^\s*(?:-\s*)?uses:\s*["']?github/codeql-action/""", re.IGNORECASE)
+
+
+def runs_codeql(root: Path) -> bool:
+    """Whether a workflow of the repository's own runs CodeQL (advanced setup): a step that uses
+    `github/codeql-action/...`. A commented-out line doesn't count. GitHub's default setup would clash with it."""
+    folder = root / ".github" / "workflows"
+    try:
+        files = [p for p in folder.iterdir() if p.suffix in (".yml", ".yaml") and p.is_file()]
+    except OSError:
+        return False
+    for path in files:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if any(_CODEQL_STEP.match(line) for line in text.splitlines()):
+            return True
+    return False
+
+
 def requires_codeql(rules: list[dict[str, Any]]) -> bool:
     """Whether an active `code_scanning` rule asks for CodeQL: it names CodeQL among its tools, or names no tool
     (review P10-D05 point 3). A rule for another scanner alone isn't met by CodeQL's default setup."""

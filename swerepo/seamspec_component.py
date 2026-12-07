@@ -80,7 +80,7 @@ HYGIENE = {
             "README.md index between the swerepo:adr-index markers, by its own row's link to the file "
             "([ADR-YYYYMMDD-xxxx](file.md) in the first cell; an ID named elsewhere in a row doesn't count), and no "
             "index links a file that doesn't exist.",
-            ("docs/adr/", ".swerepo.toml"),
+            ("docs/adr/", "**/*.md", ".swerepo.toml"),
         ),
         Hygiene(
             "changelog", "docs", 1,
@@ -174,6 +174,19 @@ class Ledger:
         if found := ours("REJECTED", "SUPERSEDED"):
             return "declined", found.id
         return "missing", None
+
+    def older(self, rule: Hygiene) -> tuple[str, Rule | None] | None:
+        """When SWERepo's locked rule `rule.name` is an earlier version than `rule`, as a repository set up before it
+        has (PR #40 review): (that locked rule's id, the current version's rule if there is one, in any status).
+        None when the locked rule is the current version, or there is none of SWERepo's."""
+        prefix, current = f"{ORIGIN}{rule.name}@", rule.origin_ref
+        locked = [r for r in self.locked() if (r.origin_ref or "").startswith(prefix)]
+        if not locked or any(r.origin_ref == current for r in locked):
+            return None
+        newer = [r for r in self.rules.values() if r.origin_ref == current]
+        order = ("PROPOSED", "LOCKED", "REJECTED", "SUPERSEDED")
+        newer.sort(key=lambda r: order.index(r.status) if r.status in order else len(order))
+        return locked[0].id, (newer[0] if newer else None)
 
 
 def _text(root: Path, path: str) -> str | None:
@@ -359,8 +372,12 @@ def codeowners_problems(text: str) -> list[str]:
 
 def proposal(rule: Hygiene, harness: str, *, adr_dir: str = "docs/adr") -> dict[str, object]:
     """What `seamspec propose --json -` reads for a hygiene rule. The ADR index rule's scope is the repository's own
-    ADR folder, so SeamSpec's `doctor` finds the files it covers."""
-    scope = [f"{adr_dir.rstrip('/')}/", ".swerepo.toml"] if rule.name == "adr-index" else list(rule.scope_paths)
+    ADR folder, so SeamSpec's `doctor` finds the files it covers, and every Markdown file: a listed project's ADR
+    folder can be anywhere, and a project listed later is covered with no new rule (PR #40 review)."""
+    if rule.name == "adr-index":
+        scope = [f"{adr_dir.rstrip('/')}/", "**/*.md", ".swerepo.toml"]
+    else:
+        scope = list(rule.scope_paths)
     return {
         "title": rule.title,
         "assertion": rule.assertion,

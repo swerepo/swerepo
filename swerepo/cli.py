@@ -1108,10 +1108,14 @@ def _repository(path: Path, command: str) -> tuple[Path, State | None]:
         raise _fail(error, 1, command) from error
 
 
-def _adr_folders(path: Path, command: str, scope: str | None = None) -> list[tuple[Path, str]]:
+def _adr_folders(
+    path: Path, command: str, scope: str | None = None, *, root_only: bool = False
+) -> list[tuple[Path, str]]:
     """The ADR folders, each with its repository-relative name for messages: the root's, then each listed project's
-    while service docs are on (review P10-D, change A); `scope`: one project's only. A folder or README that is a
-    link out of the repository is refused: the ADR commands never write outside it (review: Copilot on PR #6)."""
+    while service docs are on (review P10-D, change A); `scope`: one project's only; `root_only`: the root's only
+    (`adr new` without `--scope`, so a service's folder it won't write is never checked: PR #40 review). A folder or
+    README that is a link out of the repository is refused: the ADR commands never write outside it (review: Copilot
+    on PR #6)."""
     root, state = _repository(path, command)
     services = state.service_adr_dirs() if state else {}
     if scope is not None:
@@ -1123,7 +1127,8 @@ def _adr_folders(path: Path, command: str, scope: str | None = None) -> list[tup
             raise _fail(UsageError(f"--scope: not a listed project (listed: {listed})"), 2, command)
         folders = [services[project]]
     else:
-        folders = [str((state.adopted.get("adr_dir") if state else None) or standard.ADR_DIR), *services.values()]
+        root_folder = str((state.adopted.get("adr_dir") if state else None) or standard.ADR_DIR)
+        folders = [root_folder] if root_only else [root_folder, *services.values()]
     for folder in folders:
         for target in (root / folder, root / folder / "README.md"):
             if not inside(root, target):
@@ -1142,7 +1147,7 @@ def adr_new(
     path: Annotated[Path, typer.Option("--path", help="The repository.")] = Path("."),
 ) -> None:
     """Create an ADR from the template, with a fresh ADR-YYYYMMDD-xxxx name, and update the index."""
-    folder, label = _adr_folders(path, "adr new", scope)[0]
+    folder, label = _adr_folders(path, "adr new", scope, root_only=scope is None)[0]
     try:
         created = new_adr(folder, title, label=label)
     except AdrError as error:

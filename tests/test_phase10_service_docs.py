@@ -3,6 +3,7 @@ spec, opt-in (`--service-docs`), with `adr new --scope`, `check` per service, th
 Dependabot for every listed project (`github/dependabot@3`) and the ADR-index hygiene rule for each service's index
 (`seamspec/hygiene-adr-index@2`)."""
 
+import json
 import shutil
 import subprocess
 import sys
@@ -10,13 +11,14 @@ import tomllib
 from pathlib import Path
 
 import pytest
+from fake_seamspec import FakeSeamspec
 from repo_helpers import commit, git, git_init, make
 from typer.testing import CliRunner
 
 from swerepo import github, rebuild
 from swerepo.check import MISSING, OK, run_check
 from swerepo.cli import app
-from swerepo.init import apply, make_plan
+from swerepo.init import apply, apply_seamspec, make_plan
 from swerepo.render import TemplateStore
 from swerepo.state import State
 
@@ -226,6 +228,22 @@ def test_adr_new_scope_writes_into_the_service(monorepo: Path):
     assert unknown.exit_code == 2 and "not a listed project" in unknown.output
 
 
+def test_adr_new_without_scope_checks_only_the_roots_folder(monorepo: Path, tmp_path: Path):
+    """PR #40 review: a service's ADR folder that leads out of the repository stops `adr new --scope` for that
+    service and `adr index`, never a root ADR, which doesn't touch it."""
+    _docs(monorepo)
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    shutil.rmtree(monorepo / PAYMENTS / "docs/adr")
+    (monorepo / PAYMENTS / "docs/adr").symlink_to(outside, target_is_directory=True)
+    done = _cli("adr", "new", "--path", str(monorepo), "Root decision")
+    assert done.exit_code == 0, done.output
+    assert len(list((monorepo / "docs/adr").glob("ADR-*-root-decision.md"))) == 1 and not list(outside.iterdir())
+    scoped = _cli("adr", "new", "--path", str(monorepo), "--scope", PAYMENTS, "Payments decision")
+    assert scoped.exit_code == 1 and "leads out of the repository" in scoped.output
+    assert _cli("adr", "index", "--path", str(monorepo)).exit_code == 1 and not list(outside.iterdir())
+
+
 def test_adr_new_scope_is_refused_while_service_docs_are_off(monorepo: Path):
     apply(make_plan(monorepo, only=["docs"], hosts=[], projects=SERVICES), monorepo)
     done = _cli("adr", "new", "--path", str(monorepo), "--scope", ORDERS, "Title")
@@ -431,3 +449,56 @@ def test_the_hygiene_rule_checks_each_services_index(monorepo: Path):
     assert failed.returncode == 1 and f"{PAYMENTS}/docs/adr: run `swerepo adr index`" in failed.stdout
     assert _cli("adr", "index", "--path", str(monorepo)).exit_code == 0
     assert _run_rule(monorepo).returncode == 0
+
+
+def _locked_at_1(root: Path) -> None:
+    """SeamSpec set up, with SWERepo's adr-index rule at @1 locked, as a repository set up before 0.3 has it."""
+    old = {"id": "inv_0001aaaa", "status": "LOCKED", "title": "ADR index (1)",
+           "origin": {"type": "manual", "text": "", "ref": "swerepo:hygiene/adr-index@1"}}  # fmt: skip
+    make(root, {".seamspec/config.toml": 'mode = "enforced"\n', ".seamspec/invariants/inv_0001aaaa.json":
+                json.dumps(old), ".seamspec/tests/test_inv_0001aaaa.py": "def test_x(): pass\n"})  # fmt: skip
+
+
+def _adr_index_finding(root: Path):
+    return [f for f in run_check(root).findings if f.item == "seamspec.hygiene.adr-index"]
+
+
+def test_a_locked_adr_index_at_1_is_replaced_by_2_once_services_have_indexes(monorepo: Path, tmp_path, monkeypatch):
+    """PR #40 review: @1 checks only the root's index. With service docs on, init proposes @2 and asks SeamSpec to
+    supersede @1 with it (the person approves the swap in seamspec review); check says @1 doesn't cover the services
+    meanwhile. @1's own test is never touched."""
+    fake = FakeSeamspec(tmp_path / "fake-seamspec", monkeypatch)
+    _docs(monorepo)
+    _locked_at_1(monorepo)
+    before = (monorepo / ".seamspec/tests/test_inv_0001aaaa.py").read_text()
+    found = make_plan(monorepo, only=["seamspec"], hosts=[])
+    assert "adr-index" in found.seamspec_propose and found.seamspec_replace["adr-index"][0] == "inv_0001aaaa"
+    apply(found, monorepo)
+    warned = _adr_index_finding(monorepo)
+    assert warned and warned[0].status == MISSING and "inv_0001aaaa" in warned[0].message
+    assert "checks only the root's ADR index" in warned[0].message and "init --only seamspec" in warned[0].message
+    lines, ids = apply_seamspec(found, monorepo)
+    assert any("asked SeamSpec to replace inv_0001aaaa" in line for line in lines), lines
+    asked = fake.ran("supersede")
+    assert len(asked) == 1 and asked[0][:4] == ["supersede", "inv_0001aaaa", "--request", "--replacement"]
+    assert asked[0][4] in ids
+    bodies = [json.loads(c["body"]) for c in fake.calls() if c["args"][:1] == ["propose"]]
+    body = [b for b in bodies if b["origin_ref"] == "swerepo:hygiene/adr-index@2"]
+    assert len(body) == 1 and "**/*.md" in body[0]["scope_paths"]
+    assert (monorepo / ".seamspec/tests/test_inv_0001aaaa.py").read_text() == before
+    # nothing proposed or asked twice while @2 waits; check names it
+    again = make_plan(monorepo, only=["seamspec"], hosts=[])
+    assert "adr-index" not in again.seamspec_propose
+    assert any("waiting for your review, to replace" in (a.note or "") for a in again.actions)
+    assert "waiting for seamspec review to replace it" in _adr_index_finding(monorepo)[0].message
+
+
+def test_a_locked_adr_index_at_1_stays_while_only_the_root_has_an_index(monorepo: Path, tmp_path, monkeypatch):
+    FakeSeamspec(tmp_path / "fake-seamspec", monkeypatch)
+    apply(make_plan(monorepo, only=["docs"], hosts=[]), monorepo)
+    _locked_at_1(monorepo)
+    found = make_plan(monorepo, only=["seamspec"], hosts=[])
+    assert "adr-index" not in found.seamspec_propose and not found.seamspec_replace
+    apply(found, monorepo)
+    item = _adr_index_finding(monorepo)
+    assert item and item[0].status == OK and "inv_0001aaaa" in item[0].message
