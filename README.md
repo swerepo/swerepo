@@ -11,7 +11,7 @@ SWERepo brings a new or existing Python repository on GitHub up to one engineeri
 
 It shows its plan before it changes anything, never overwrites your own work, and changes GitHub only after you say yes.
 
-> **Status: 0.2.0, Alpha.** The standard may still change before 1.0. The full design is in [SWEREPO-SPEC.md](https://github.com/swerepo/swerepo/blob/main/SWEREPO-SPEC.md).
+> **Status: 0.3.0, Alpha.** The standard may still change before 1.0. The full design is in [SWEREPO-SPEC.md](https://github.com/swerepo/swerepo/blob/main/SWEREPO-SPEC.md).
 
 SWERepo is an independent project. It is not part of, or endorsed by, SWE-agent, SWE-bench or Open SWE.
 
@@ -22,6 +22,7 @@ SWERepo is an independent project. It is not part of, or endorsed by, SWE-agent,
 - [How a setup goes](#how-a-setup-goes)
 - [What it sets up](#what-it-sets-up)
 - [Branch rules: solo and team](#branch-rules-solo-and-team)
+- [Monorepos and services](#monorepos-and-services)
 - [Locked rules with SeamSpec](#locked-rules-with-seamspec)
 - [Keeping it current](#keeping-it-current)
 - [Checking a repository](#checking-a-repository)
@@ -122,11 +123,17 @@ Your own files are never replaced: where one exists, SWERepo adds its block at t
 | Copilot reviews every push (CI waits for the latest commit's review) | off by default | ✓ |
 | Merging | squash only | squash only |
 
-Copilot's review needs GitHub Copilot code review on your account or organisation. `init` looks for signs of it on GitHub (Copilot's rules, its settings, or its reviews on recent pull requests) and, in a terminal, asks with what it found as the default; `--copilot-review` or `--no-copilot-review` decides without asking. Without Copilot's review, the ruleset leaves it out (in `solo`, the thread rule too), and CI doesn't wait for a review that would never come. Otherwise, once the ruleset is applied, CI's `copilot-review` job waits up to 20 minutes on every pull request and then fails, saying whether Copilot was asked at all. `--copilot-review-on-push` or `--no-copilot-review-on-push` chooses whether Copilot reviews every push. Where Copilot's review depends on each person's own licence or credits, answer no: a pull request whose author has none left would wait 20 minutes and fail.
+Copilot's review needs GitHub Copilot code review on your account or organisation. `init` looks for signs of it on GitHub (Copilot's rules, its settings, or its reviews on recent pull requests) and, in a terminal, asks with what it found as the default; `--copilot-review` or `--no-copilot-review` decides without asking. Without Copilot's review, the ruleset leaves it out (in `solo`, the thread rule too), and CI doesn't wait for a review that would never come. Otherwise, once the ruleset is applied, CI's `copilot-review` job waits up to 20 minutes on every pull request and then fails, saying whether Copilot was asked at all. `--copilot-review-on-push` or `--no-copilot-review-on-push` chooses whether Copilot reviews every push. In an organisation where each person's own Copilot reviews their pull requests, `--copilot-advisory` makes the review advice: no rule requests it, and CI waits only while a review is coming. Where Copilot's review depends on each person's own licence or credits, answer no: a pull request whose author has none left would wait 20 minutes and fail.
 
 **Protected `develop` and `release` branches:** `--protected-branches develop,release` protects them beside the default branch. Feature branches start from `develop` and are squash-merged into it; `develop` is merged into `release` with a merge commit (a second ruleset, `swerepo-release`, allows merge commits only). Every workflow runs on pushes to each of them, and each ruleset is applied once `swerepo-ci.yml` has reached its branches.
 
 The default follows who owns the repository: `solo` for a personal account, `team` for an organisation (`--mode` changes it). Merged branches are kept or deleted as your repository already does. Rulesets need a public repository, or a paid plan for a private one; `check` says so when they can't be enforced.
+
+## Monorepos and services
+
+A repository with several Python projects, such as `services/orders/` and `services/payments/`, names them with `--projects services/orders,services/payments`. Each gets its own lint and test jobs in CI, its own commands in `AGENTS.md` and `CONTRIBUTING.md` (the root's tests leave its folder out), and Dependabot for its folder. `--service-docs` also gives each one its own ADRs (`swerepo adr new --scope services/orders "Title"`), `SPEC.md` and progress (`swerepo progress --scope services/orders`), while decisions across services stay at the root. Add a service later by listing it again with `--projects`; `swerepo check` says when one is missing.
+
+Without a `pyproject.toml` at the root, CI for the services comes in 0.4: `check` says so, and the ruleset doesn't wait for a check nothing would report. Projects in other languages are named, with when their language comes (TypeScript in 0.4, Go and Rust in 0.5).
 
 ## Locked rules with SeamSpec
 
@@ -187,13 +194,13 @@ In repositories set up with a released SWERepo, CI's `governance` job runs `swer
 
 | Command | What it does |
 |---|---|
-| `swerepo init` | set a repository up (`--only`, `--no-<component>`, `--mode`, `--code-owner`, `--no-copilot-review`, `--copilot-review-on-push`, `--protected-branches`, `--editors`, `--dry-run`, `--yes`, `--apply-github`, `--json`) |
+| `swerepo init` | set a repository up (`--only`, `--no-<component>`, `--mode`, `--code-owner`, `--no-copilot-review`, `--copilot-review-on-push`, `--copilot-advisory`, `--protected-branches`, `--projects`, `--service-docs`, `--editors`, `--dry-run`, `--yes`, `--apply-github`, `--json`) |
 | `swerepo check` | report what the repository meets and misses (`--only`, `--json`, `--ci`, `--base`) |
 | `swerepo update` (`-u`) | bring what SWERepo wrote up to the current standard (`--only`, `--dry-run`, `--yes`, `--merge`, `--apply-github`, `--protected-branches`) |
 | `swerepo diff` | the merge `update` would make in files you edited |
 | `swerepo status` | components, mode, versions, and files by state |
-| `swerepo adr new "Title"` / `adr index` | a new decision record from the template; regenerate the ADR index |
-| `swerepo progress` | Now, Next and the latest progress entries |
+| `swerepo adr new "Title"` / `adr index` | a new decision record from the template (`--scope` for a service's own); regenerate the ADR index |
+| `swerepo progress` | Now, Next and the latest progress entries (`--scope` for a service's own) |
 | `swerepo threads <pr>` | a pull request's open review threads, read-only |
 | `swerepo privacy` | the privacy scan, on its own |
 | `swerepo hook install` | the pre-push privacy hook |

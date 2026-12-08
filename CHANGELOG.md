@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format is based on 
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-07
+
+Monorepos with several services, each with its own ADRs, spec and progress if you want them, and SWERepo inside an organisation: Copilot's review as advice where each person's own Copilot reviews, and GitHub's refusals explained. Alpha: the standard may still change before 1.0. Upgrade with `uv tool upgrade swerepo`, then run `swerepo update` in each repository.
+
 ### Added
 
 - **Services keep their own ADRs, specs and progress** (`--service-docs` on `init` and `update`, opt-in; in a terminal, asked when two or more projects are listed): each project listed with `--projects` gets `docs/adr/` with its own index, a `SPEC.md` and `docs/PROGRESS.md` with its own `docs/progress/` entries (`swerepo progress --scope <project>`; a service's entry counts as the pull request's), and the root spec lists the services and the contracts between them. `swerepo adr new --scope <project>` writes into a project's folder; `swerepo adr index` regenerates every index, or one with `--scope`. `check` covers each project. A service whose ADRs already live in a folder of its own (`doc/decisions`, say) keeps it: SWERepo records it and follows it, adding nothing.
