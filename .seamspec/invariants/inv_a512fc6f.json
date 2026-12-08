@@ -18,7 +18,7 @@
     ],
     "tags": []
   },
-  "status": "LOCKED",
+  "status": "SUPERSEDED",
   "origin": {
     "type": "manual",
     "text": "Replaces inv_9f582759 (Phase 11, ADR-20261207-7a95 change A, accepted in design review P11-D): a monorepo without a root project now gets swerepo-ci.yml for its listed projects, so the rootless case expects that workflow, with no root jobs, instead of none. Every other check of inv_9f582759 is unchanged.",
@@ -26,7 +26,7 @@
   },
   "verification": {
     "runner": "pytest",
-    "harness_path": ".seamspec/tests/test_inv_a512fc6f.py",
+    "harness_path": ".seamspec/retired/inv_a512fc6f/test_inv_a512fc6f.py",
     "harness_sha256": "845885cf457aae24246a06206c51e4f9238f6fe3ae9bdc3bee7e2337fdcbac92",
     "assertion_sha256": "62b1096f5cd6e4e1deb803484a24f95a8e299eadd6efb2ad418fff68115bfee7"
   },
@@ -34,8 +34,8 @@
   "created_at": "2026-12-08T04:56:13.383063Z",
   "approved_at": "2026-12-08T07:57:20.842642Z",
   "approved_by": "Vamshidhar Pandrapagada <25401978+vamshidhar-pandrapagada@users.noreply.github.com>",
-  "superseded_by": null,
-  "status_reason": null,
+  "superseded_by": "inv_406a6a60",
+  "status_reason": "Widen the scope only: inv_a512fc6f's test checks the swerepo-ci.yml that init writes for a monorepo without a root project, which swerepo/ci.py and swerepo/templates/ci/ build, but its scope names neither, so a change to them alone doesn't bring the rule up. inv_406a6a60 has the same assertion and the same test, with those two paths added.",
   "decided_via": "terminal",
   "critical": false
 }

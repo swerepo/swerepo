@@ -13,6 +13,5 @@
 
 ## Next
 
-- Widen `inv_a512fc6f`'s scope to `swerepo/ci.py` and `swerepo/templates/ci/` (a replacement for the owner to approve).
 - A trial on an organisation's repository; Dependabot's #12 (recreated by Dependabot).
 - v0.5: Phase 12, Go and Rust.
