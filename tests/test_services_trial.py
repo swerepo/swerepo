@@ -153,21 +153,18 @@ def test_plain_init_without_a_root_project_names_the_services(rootless: Path):
     done = CliRunner().invoke(app, ["init", "--path", str(rootless), "--dry-run"])
     assert done.exit_code == 0, done.output
     output = " ".join(done.output.split())
-    assert f"--projects {CRON},{ORCHESTRATOR} gives them jobs and Dependabot" in output
+    assert f"--projects {CRON},{HARNESS},{ORCHESTRATOR} gives them jobs and Dependabot" in output  # Rust too (0.5)
     assert "v0.4" not in output
 
 
 def test_a_rust_service_is_named_for_what_it_is(with_root: Path):
     """Finding 5: listing it said only "has no pyproject.toml", check's next step suggested --projects for it, and
-    the plan named an internal phase."""
-    refused = CliRunner().invoke(app, ["init", "--path", str(with_root), "--dry-run", "--projects", HARNESS])
-    assert refused.exit_code == 2
-    assert f"{HARNESS} is a rust project, and --projects lists Python projects (Go and Rust aren't supported yet)" in (
-        " ".join(refused.output.split())
-    )
+    the plan named an internal phase. From 0.5 (ADR-20261208-4d3b) --projects lists it, with Rust jobs of its own."""
+    listed = CliRunner().invoke(app, ["init", "--path", str(with_root), "--dry-run", "--projects", HARNESS])
+    assert listed.exit_code == 0, listed.output
     plan = CliRunner().invoke(app, ["init", "--path", str(with_root), "--dry-run"])
-    note = next(line for line in plan.output.splitlines() if HARNESS in line)
-    assert "Phase 5" not in note and "extra_required_checks" in note
+    note = " ".join(next(line for line in plan.output.splitlines() if HARNESS in line).split())
+    assert "Phase 5" not in note and f"--projects {HARNESS} gives it jobs" in note
     _init(with_root)
     finding = next(f for f in run_check(with_root).findings if f.item == f"ci.projects:{HARNESS}")
     assert finding.status == MISSING and "(rust)" in finding.message and "--projects" not in finding.fix

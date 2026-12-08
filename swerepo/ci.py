@@ -26,7 +26,7 @@ from packaging.version import InvalidVersion, Version
 
 import swerepo
 from swerepo.blocks import replace_block_content
-from swerepo.detect import KNOWN_PYTHONS, Detection
+from swerepo.detect import KNOWN_PYTHONS, Detection, cargo_workspace
 from swerepo.fingerprint import HASH, BlockError, find_block
 from swerepo.globs import Glob
 from swerepo.render import Template, TemplateError, TemplateStore
@@ -1098,6 +1098,116 @@ class Inputs:
         if self.root:
             return ["test-macos"]
         return [f"test-macos-{project.job}" for project in self.projects]
+
+
+# --- Go and Rust projects on disk (ADR-20261208-4d3b, change A) ---------------------------------------------
+
+GOLANGCI_CONFIGS = (".golangci.yml", ".golangci.yaml", ".golangci.toml", ".golangci.json")
+RUST_LINT_CONFIGS = ("rustfmt.toml", ".rustfmt.toml", "clippy.toml", ".clippy.toml")
+TOOLCHAIN_FILES = ("rust-toolchain.toml", "rust-toolchain")
+
+
+def stack_of(root: Path, folder: str) -> str | None:
+    """The stack of the project in `folder`: Python first (a `pyproject.toml`, or one CI can install), then Go, then
+    Rust, as detection orders them; None when it has none of them."""
+    base = root / folder
+    if (base / "pyproject.toml").is_file() or manager(root, folder) is not None:
+        return "python"
+    if (base / "go.mod").is_file():
+        return "go"
+    if (base / "Cargo.toml").is_file():
+        return "rust"
+    return None
+
+
+def _join(folder: str, name: str) -> str:
+    return name if folder == "." else f"{folder}/{name}"
+
+
+def crate_name(root: Path, folder: str) -> str:
+    """The `[package] name` of the crate in `folder`, or "" when it has none Cargo would take."""
+    package = _read_toml(root / folder / "Cargo.toml").get("package")
+    name = package.get("name") if isinstance(package, dict) else None
+    return name if isinstance(name, str) and _CRATE.fullmatch(name) else ""
+
+
+def cargo_members(root: Path, workspace: str, files: list[str] | tuple[str, ...]) -> list[str]:
+    """The folders of the Cargo workspace's member crates (`workspace` relative to `root`), from the `Cargo.toml`
+    files in `files` (the repository's listing), in order."""
+    prefix = "" if workspace == "." else workspace + "/"
+    folders = sorted({name.rpartition("/")[0] for name in files
+                      if name.endswith("/Cargo.toml") and name.startswith(prefix)})  # fmt: skip
+    return [folder for folder in folders if cargo_workspace(root, folder) == workspace]
+
+
+def cargo_has_own_work(root: Path, workspace: str, listed: list[str], files: list[str] | tuple[str, ...]) -> bool:
+    """Whether the Cargo workspace in `workspace` has jobs of its own beside its listed members (review P12-D24): a
+    `[package]` of its own, or a member that isn't listed. A virtual manifest whose members are all listed has none."""
+    if isinstance(_read_toml(root / workspace / "Cargo.toml").get("package"), dict):
+        return True
+    return any(member not in listed for member in cargo_members(root, workspace, files))
+
+
+def stack_lint_configured(root: Path, folder: str, stack: str) -> bool:
+    """Whether the Go or Rust project in `folder` configures its linters: golangci-lint's file in its folder or one
+    above it (golangci-lint looks there too); rustfmt's or clippy's file, or `[lints]`, in the crate or its
+    workspace. Without one, an existing codebase starts on the gradual lint (ADR-20261208-4d3b, decision 3)."""
+    base = (root / folder).resolve()
+    if stack == "go":
+        folders = [base, *(p for p in base.parents if p == root.resolve() or root.resolve() in p.parents)]
+        return any((f / name).is_file() for f in folders for name in GOLANGCI_CONFIGS)
+    workspace = cargo_workspace(root, folder)
+    places = [folder, *([workspace] if workspace else [])]
+    if any((root / place / name).is_file() for place in places for name in RUST_LINT_CONFIGS):
+        return True
+    manifest = _read_toml(root / folder / "Cargo.toml")
+    shared = _read_toml(root / (workspace or folder) / "Cargo.toml").get("workspace")
+    return "lints" in manifest or (isinstance(shared, dict) and "lints" in shared)
+
+
+def _rust_version(manifest: dict[str, Any], workspace: dict[str, Any]) -> str:
+    """The MSRV: the crate's `rust-version`, the workspace's when the crate inherits it, or a virtual workspace's
+    `[workspace.package]` one; "" when none is a version."""
+    shared = workspace.get("workspace")
+    shared_package = shared.get("package") if isinstance(shared, dict) else None
+    inherited = shared_package.get("rust-version") if isinstance(shared_package, dict) else None
+    package = manifest.get("package")
+    if isinstance(package, dict):
+        own = package.get("rust-version")
+        value = inherited if isinstance(own, dict) and own.get("workspace") is True else own
+    else:
+        value = inherited
+    return value if isinstance(value, str) and _RUST_VERSION.fullmatch(value) else ""
+
+
+def stack_project(
+    root: Path, folder: str, stack: str, lint: str, *, listed: list[str], files: list[str] | tuple[str, ...]
+) -> Project:
+    """The Go or Rust project in `folder` (`.` for the root), as its jobs need it, from disk: `listed` are the projects
+    `--projects` lists, `files` the repository's listing (a lock that git ignores isn't one CI has). A listed Cargo
+    member runs from its workspace with `-p`; a workspace leaves its listed members out (P12-D23)."""
+    present = set(files)
+    if stack == "go":
+        return Project(folder, "", [], lint, stack="go", locked=_join(folder, "go.sum") in present)
+    workspace = cargo_workspace(root, folder)
+    workdir = workspace or folder
+    manifest = _read_toml(root / folder / "Cargo.toml")
+    shared = _read_toml(root / workdir / "Cargo.toml")
+    exclude: list[str] = []
+    fmt: list[str] = []
+    if workspace is None and isinstance(manifest.get("workspace"), dict):
+        members = cargo_members(root, folder, files)
+        exclude = [name for name in (crate_name(root, m) for m in members if m in listed) if name]
+        if exclude:
+            own = crate_name(root, folder)
+            others = [crate_name(root, m) for m in members if m not in listed]
+            fmt = [name for name in [own, *others] if name]
+    return Project(
+        folder, "", [], lint, stack="rust", msrv=_rust_version(manifest, shared),
+        toolchain_file=any((root / workdir / name).is_file() for name in TOOLCHAIN_FILES),
+        locked=_join(workdir, "Cargo.lock") in present, crate=crate_name(root, folder) if workspace else "",
+        cargo_root=workspace or "", exclude=exclude, fmt_packages=fmt,
+    )  # fmt: skip
 
 
 def root_pytest(projects: list[Project]) -> str:

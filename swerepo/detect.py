@@ -19,6 +19,8 @@ from typing import Any
 
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 
+from swerepo.globs import Glob
+
 # Python minor versions standard 1 knows, oldest first.
 KNOWN_PYTHONS = ("3.8", "3.9", "3.10", "3.11", "3.12", "3.13", "3.14")
 
@@ -182,7 +184,8 @@ def detect(root: Path, *, ignore: tuple[str, ...] | list[str] = ()) -> Detection
         python=_python(pyproject, setup_cfg, errors),
         projects=projects,
         skipped_projects=skipped,
-        is_monorepo=any(p.path != "." for p in projects),
+        # a Cargo workspace's member crates are its own, not projects beside it (review P12-D10)
+        is_monorepo=any(p.path != "." and not (p.kind == "rust" and cargo_workspace(root, p.path)) for p in projects),
         workflows=_workflows(root, files),
         other_ci=tuple(path for path in OTHER_CI if path in present),
         documents={
@@ -270,6 +273,46 @@ def _nested_repos(root: Path, depth: int = 2) -> tuple[str, ...]:
 
 
 # --- reading project files -----------------------------------------------------------------------
+
+
+def _toml_file(path: Path) -> dict[str, Any]:
+    try:
+        return tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return {}
+
+
+def _paths(table: dict[str, Any], key: str) -> list[str]:
+    found = table.get(key, [])
+    return (
+        [g.strip("/") for g in found if isinstance(g, str) and g.strip("/") and not g.startswith("/")]
+        if isinstance(found, list)
+        else []
+    )
+
+
+def cargo_workspace(root: Path, folder: str) -> str | None:
+    """The folder of the Cargo workspace that has the crate in `folder` as a member, relative to `root` ("." for the
+    root), or None (review P12-D10): the nearest folder above it, up to the repository's root, whose `Cargo.toml`
+    has `[workspace]`, as Cargo finds it, when its `members` take the crate and its `exclude` doesn't. A crate whose
+    own `Cargo.toml` has `[workspace]` is a workspace's root, never a member. Matched as text, never through
+    Path.glob (review P4-F10)."""
+    root = root.resolve()
+    base = root / folder
+    if folder in ("", ".") or "workspace" in _toml_file(base / "Cargo.toml"):
+        return None
+    for parent in base.parents:
+        if parent != root and root not in parent.parents:
+            break
+        workspace = _toml_file(parent / "Cargo.toml").get("workspace")
+        if not isinstance(workspace, dict):
+            continue
+        member = base.relative_to(parent).as_posix()
+        inside = any(Glob(g).matches(member) for g in _paths(workspace, "members"))
+        excluded = any(member == e or member.startswith(e + "/") or Glob(e).matches(member)
+                       for e in _paths(workspace, "exclude"))  # fmt: skip
+        return (parent.relative_to(root).as_posix() or ".") if inside and not excluded else None
+    return None
 
 
 def _read_toml(root: Path, name: str, errors: list[str]) -> dict[str, Any]:
