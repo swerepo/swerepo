@@ -28,6 +28,8 @@ POETRY_INSTALL = f"uv venv && uvx poetry@{ci.POETRY_PIN} install"
 PIP_INSTALL = "uv venv && uv pip install -r requirements.txt && uv pip install ruff==0.17.6 pytest==9.2.0"
 POETRY_PROJECT = ci.Project("services/web", POETRY_INSTALL, ["3.12", "3.13"], "ruff")
 PIP_PROJECT = ci.Project("tools/etl", PIP_INSTALL, ["3.12"], "gradual", typecheck_add=True)
+PIP_EDITABLE = ci.Project("tools/etl", "uv venv && uv pip install -r requirements.txt && uv pip install -e . && "
+                          "uv pip install ruff==0.17.6 pytest==9.2.0", ["3.12"], "ruff")  # fmt: skip
 TYPED_PROJECT = ci.Project("services/api", "uv sync --locked", ["3.12", "3.13", "3.14"], "ruff", typecheck_add=True,
                            typecheck_args=".")  # fmt: skip
 
@@ -62,6 +64,11 @@ def _workflows() -> list[ci.Inputs]:
         ci.Inputs("main", "", ["3.12", "3.13", "3.14"], "ruff", swerepo="uvx swerepo==0.4.0",
                   projects=[TYPED_PROJECT, POETRY_PROJECT], root=False, typecheck="mypy",
                   typecheck_pin=ci.TOOL_PINS["mypy"], seamspec_project="services/web"),
+        # the locked rules' project installed by uv, and by pip with its requirements and `-e .` (PR #47 review)
+        ci.Inputs("main", "", ["3.12", "3.13"], "ruff", projects=[PROJECT, PIP_EDITABLE], root=False,
+                  seamspec_project="services/api"),
+        ci.Inputs("main", "", ["3.12", "3.13"], "ruff", projects=[PROJECT, PIP_EDITABLE], root=False,
+                  seamspec_project="tools/etl"),
         ci.Inputs("main", "uv sync --locked", base.python, "ruff", typecheck="ty", typecheck_pin=ci.TOOL_PINS["ty"],
                   typecheck_add=True),
         ci.Inputs("main", POETRY_INSTALL, base.python, "ruff", typecheck="pyright",

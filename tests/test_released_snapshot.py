@@ -12,6 +12,7 @@ from swerepo import ci, rebuild
 from swerepo.render import TemplateStore
 
 TOOL = Path(__file__).resolve().parent.parent / "tools" / "released_snapshot.py"
+RELEASED = Path(__file__).resolve().parent / "released"
 
 
 @pytest.fixture(scope="module")
@@ -93,16 +94,22 @@ def _phase_11(inputs) -> bool:
     return not inputs.root or bool(inputs.typecheck) or bool(managers - {"uv"})
 
 
-def test_it_covers_phase_11(tool):
-    """Phase 11's inputs reach the snapshot (release 0.4.0): a Poetry root and a pip root, no root project with a uv,
-    a Poetry and a pip project listed and the locked rules' project, and the type check (each checker, added to the
-    project or not, mypy's `.`, required and advisory)."""
-    workflows = tool._workflows()
+def test_it_covers_phase_11():
+    """Phase 11's inputs reach the released snapshot (release 0.4.0), read from `tests/released/0.4.0.json` itself, so
+    an input set dropped from the file fails here (PR #47 review): a Poetry root and a pip root, no root project with
+    a uv, a Poetry and a pip project listed, the locked rules' project installed by each manager (pip's with `-e`),
+    and the type check (each checker, added to the project or not, mypy's `.`, required and advisory)."""
+    recorded = json.loads((RELEASED / "0.4.0.json").read_text())["renders"]
+    entries = [e for e in recorded if e["template"] == "ci/workflow@5"]
+    workflows = [rebuild.workflow_from(e["inputs"]) for e in entries]
     assert any(inputs.root and ci.manager_of(inputs.install) == "poetry" for inputs in workflows)
     assert any(inputs.root and ci.manager_of(inputs.install) == "pip" for inputs in workflows)
     rootless = [inputs for inputs in workflows if not inputs.root]
     assert any({ci.manager_of(p.install) for p in inputs.projects} == {"uv", "poetry", "pip"} for inputs in rootless)
-    assert any(inputs.seamspec_project for inputs in rootless)
+    chosen = [p for inputs in rootless for p in inputs.projects if p.folder == inputs.seamspec_project]
+    assert {ci.manager_of(p.install) for p in chosen} == {"uv", "poetry", "pip"}
+    editable = [e for e in entries if e["inputs"].get("seamspec_project") == "tools/etl"]
+    assert editable and "uv pip install -e tools/etl" in rebuild.rebuild(TemplateStore(), *_entry(editable[0]))
     assert {inputs.typecheck for inputs in workflows} >= {"ty", "pyright", "mypy"}
     assert any(inputs.typecheck_advisory for inputs in workflows)
     assert any(
@@ -110,8 +117,10 @@ def test_it_covers_phase_11(tool):
     )
     assert any(p.typecheck_args for inputs in workflows for p in inputs.projects)
     assert any(p.lint == "gradual" for inputs in workflows for p in inputs.projects)
-    renders = [e for e in tool.snapshot("0.4.0")["renders"] if e["template"] == "ci/workflow@5"]
-    assert len(renders) == len(workflows) and any(e["inputs"].get("root") == "false" for e in renders)
+
+
+def _entry(entry: dict) -> tuple[str, dict]:
+    return entry["template"], entry["inputs"]
 
 
 def test_it_writes_a_release_once_and_nothing_else(tool, tmp_path: Path, monkeypatch, capsys):

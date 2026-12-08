@@ -886,6 +886,40 @@
    "template": "ci/workflow@5"
   },
   {
+   "fingerprint": "804d5cc752ba47b0393878c9782730d19220054eea582cd1cb47067fe159f00f",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[{\"folder\":\"services/api\",\"install\":\"uv sync --locked\",\"lint\":\"ruff\",\"linters\":[],\"python\":[\"3.12\",\"3.13\",\"3.14\"]},{\"folder\":\"tools/etl\",\"install\":\"uv venv && uv pip install -r requirements.txt && uv pip install -e . && uv pip install ruff==0.17.6 pytest==9.2.0\",\"lint\":\"ruff\",\"linters\":[],\"python\":[\"3.12\"]}]",
+    "python": "3.12,3.13",
+    "root": "false",
+    "seamspec": "0.1.2",
+    "seamspec_project": "services/api",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@5"
+  },
+  {
+   "fingerprint": "dfd1b3cc3287ec0afb0128878227204e14705f086a92fcd89d24c398f7994700",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[{\"folder\":\"services/api\",\"install\":\"uv sync --locked\",\"lint\":\"ruff\",\"linters\":[],\"python\":[\"3.12\",\"3.13\",\"3.14\"]},{\"folder\":\"tools/etl\",\"install\":\"uv venv && uv pip install -r requirements.txt && uv pip install -e . && uv pip install ruff==0.17.6 pytest==9.2.0\",\"lint\":\"ruff\",\"linters\":[],\"python\":[\"3.12\"]}]",
+    "python": "3.12,3.13",
+    "root": "false",
+    "seamspec": "0.1.2",
+    "seamspec_project": "tools/etl",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@5"
+  },
+  {
    "fingerprint": "82f208da81b08f9582985088b4bd21b0960a02c9bd544dd49d515d4a1cb1c8aa",
    "inputs": {
     "copilot_review": "false",
