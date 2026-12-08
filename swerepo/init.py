@@ -168,6 +168,9 @@ class Plan:
     dependabot_unknown: list[str] = field(default_factory=list)
     # what the closing reminder lists (review P8-S, change 3): fixed phrases, never a finding's text
     before_merge: list[str] = field(default_factory=list)
+    # the commands that check the setup before it's committed: the tests and full lint AGENTS.md lists, each project's
+    # too (finding 10 of the trials after PR #41)
+    verify: list[str] = field(default_factory=list)
     by_hand: list[str] = field(default_factory=list)
     dependabot_alerts_on: bool = False  # GitHub said Dependabot alerts are on (only then may updates go without them)
     github_incomplete: bool = False  # a GitHub change said no to, skipped or not answered: the step stays (P8-S11)
@@ -287,6 +290,8 @@ def compute_values(
         "test_inline": _code(every["test"] + every["lint"]),
         "install": "\n".join(every["install"]),
         "test_lines": "\n".join(every["test"] + every["lint"]),
+        # what "What's left" says to run before committing: a lint over changed files only names a placeholder
+        "verify": "\n".join([*every["test"], *(run for run in every["lint"] if "<" not in run)]),
     }
 
 
@@ -653,6 +658,17 @@ def _starter(ctx: _Context, component: str, path: str, template: str, values: di
     return Action(component, CREATE, path, content=text)
 
 
+def _contributing_behind(ctx: _Context, path: str) -> list[Action]:
+    """A note when the listed projects change and `CONTRIBUTING.md`, a starter file that is the person's and never
+    rewritten, misses a test command the others now name (finding 5 of the trials after PR #41)."""
+    text = ctx.read(path) if ctx.projects_changed and ctx.exists(path) else None
+    missing = [run for run in ctx.values.get("test_lines", "").splitlines() if text is not None and run not in text]
+    if not missing:
+        return []
+    runs = ", ".join(f"`{run}`" for run in missing)
+    return [Action("docs", NOTE, None, f"{path} is yours, so its Test step keeps the commands it had: add {runs}")]
+
+
 def _contributing(ctx: _Context, components: list[str]) -> dict[str, str]:
     """`CONTRIBUTING.md`'s values (`docs/contributing@3`, review P10-D, change C.2; P10-D07): the steps after cloning
     (the pre-push privacy hook, which git doesn't clone; SeamSpec's tool and trust only where SeamSpec is set up), and
@@ -756,7 +772,7 @@ def _docs(
     if progress and progress != standard.PROGRESS_FILE:
         actions.append(Action(c, KEEP, progress, f"yours; standard 1 expects {standard.PROGRESS_FILE}"))
     else:
-        values = {**ctx.values, "progress_link": _progress_link(ctx.values["progress_dir"])}
+        values = {**ctx.values, "progress_link": _progress_link(ctx.values["progress_dir"]), "now": SETTING_UP}
         actions.append(_starter(ctx, c, standard.PROGRESS_FILE, "docs/progress-index", values))
     changelog = d.documents.get("changelog")
     if changelog is None:
@@ -770,6 +786,7 @@ def _docs(
         actions.append(Action(c, KEEP, contributing, "yours"))
     else:
         actions.append(_starter(ctx, c, "CONTRIBUTING.md", "docs/contributing", _contributing(ctx, components or [])))
+    actions += _contributing_behind(ctx, contributing or "CONTRIBUTING.md")
     actions.append(_spec(ctx, found_spec, services or []))
     if not d.documents.get("license"):
         actions.append(Action(c, NOTE, None, "no LICENSE: init never picks one; add the license you choose"))
@@ -813,6 +830,9 @@ def _services(ctx: _Context, services: list[str]) -> str:
         if project.path != "." and project.path not in services and project.kind != "python":
             lines.append(f"- `{project.path}` ({project.kind}): (what it does, in one line)")
     return "\n".join(lines)
+
+
+SETTING_UP = "Setting up the SWERepo standard (`swerepo init`)."  # the root's first Now (docs/progress-index@1)
 
 
 def _service_docs(ctx: _Context, listed: list[str]) -> tuple[list[Action], dict[str, str], dict[str, str]]:
@@ -864,13 +884,20 @@ def _service_docs(ctx: _Context, listed: list[str]) -> tuple[list[Action], dict[
         elif ctx.exists(progress):
             actions.append(Action(c, KEEP, progress, "yours"))
         else:
-            values = {**ctx.values, "progress_link": "progress"}
+            # setting up is the root's change, recorded there: a service starts with its own work (trials after #41)
+            values = {**ctx.values, "progress_link": "progress", "now": "(what this service is working on)"}
             actions.append(_starter(ctx, c, progress, "docs/progress-index", values))
     # a repository that grew services: its spec still describes what was one project (ADR-20261207-b1dd)
     root_spec = ctx.values.get("spec") or specs.DEFAULT
     text = ctx.read(root_spec) if ctx.exists(root_spec) else None
     grown = [project for project in new_specs if text is not None and f"]({project}/" not in text]
-    if grown:
+    if grown and text is not None and re.search(r"^## Services\s*$", text, re.MULTILINE):
+        # a spec that already lists its services (`docs/spec-system`): the new one joins the list (trials after #41)
+        names, first = ", ".join(grown), grown[0]
+        note = (f"{root_spec} is yours: add {names} to its Services list, a line each such as - [`{first}`]({first}/"
+                f"{specs.DEFAULT}): (what it does, in one line)")  # fmt: skip
+        actions.append(Action(c, NOTE, None, note))
+    elif grown:
         note = (f"{root_spec} is yours and stays as it is: move what each service does into its own spec "
                 f"({', '.join(f'{p}/{specs.DEFAULT}' for p in grown)}), keep what spans them, and their "
                 "contracts, there; earlier ADRs stay at the root as the history they are")  # fmt: skip
@@ -1162,6 +1189,8 @@ def _project_inputs(ctx: _Context, folders: list[str]) -> tuple[list[Action], li
             if not ci.project_has_tests(ctx.root, list(ctx.detection.files), folder):  # review P8-G01
                 note = f"{folder}/: no tests yet: its test-{project.job} job fails until there is one"
                 actions.append(Action("ci", NOTE, None, note))
+            if ci.workspace_members(ctx.root, [folder]):  # `uv init` adds one unasked (trials after PR #41)
+                actions.append(Action("ci", NOTE, None, ci.workspace_note(folder)))
         projects.append(project)
         actions.append(_settings(ctx, folder, project.lint))
     return actions, projects
@@ -1303,15 +1332,16 @@ def _ci(
             actions.append(Action(c, NOTE, None, note))
     missing = _missing_tools(ctx, ".", lint, linters)
     before: list[str] = []
+    adds: list[str] = []  # one step, one command a line: the root's, then each project's (trials after PR #41)
     if missing and workflow.verb == CREATE:
         actions.append(Action(c, NOTE, None, missing))
-        needed = ci.missing_tools(ctx.root, ".", ci.tools_needed(lint, linters))
-        before.append(f"add the tools CI runs: {ci.tools_fix(ctx.root, '.', needed)}")
+        adds.append(ci.tools_fix(ctx.root, ".", ci.missing_tools(ctx.root, ".", ci.tools_needed(lint, linters))))
     for project in project_inputs if workflow.verb == CREATE else []:  # each project's own jobs too (services trial)
         needed = ci.missing_tools(ctx.root, project.folder, ci.tools_needed(project.lint, project.linters))
         if needed:
-            fix = ci.tools_fix(ctx.root, project.folder, needed)
-            before.append(f"add the tools {project.folder}'s jobs run: {fix}")
+            adds.append(ci.tools_fix(ctx.root, project.folder, needed))
+    if adds:
+        before.append("add the tools CI runs: " + "\n".join(adds))
     if workflow.verb == CREATE and lint == "gradual" and not ctx.detection.linters:  # ADR-20261125-5f22
         note = ("lint: this codebase has never been linted, so ruff checks only the files each change touches; to "
                 "check every file, fix the codebase in one pull request, then set lint = \"ruff\" under [values] in "
@@ -2914,6 +2944,7 @@ def make_plan(
     if not detection.git.is_work_tree:
         plan.actions.append(Action("repository", GIT_INIT, None, "not a git repository yet: git init"))
     plan.default_branch = ctx.default_branch
+    plan.verify = [run for run in computed["verify"].splitlines() if run]
     plan.integration_branch = branches.integration_branch(ctx.default_branch, ctx.protected)
     plan.protected = branches.protected_branches(ctx.default_branch, ctx.protected)
     plan.release_branches = list(branches.roles(ctx.default_branch, ctx.protected).merge)
@@ -3521,7 +3552,7 @@ def apply_seamspec(plan: Plan, root: Path, store: TemplateStore | None = None) -
                              f"seamspec supersede {old} --request --replacement {rule_id}")  # fmt: skip
     if ids and not ssc.runner_found(root):  # nothing can run SeamSpec's tests yet: never a false "fails" (P8-T)
         lines.append(f"Not verified here: SeamSpec's tests need pytest, which isn't installed here yet: "
-                     f"{seamspec_steps(root)}")  # fmt: skip
+                     f"{joined(seamspec_steps(root))}")  # fmt: skip
     elif ids:
         done = _seamspec_run(["verify", *[arg for rule_id in ids for arg in ("--proposed", rule_id)]], root)
         said = (done.stdout + done.stderr).lower() if done is not None else ""
@@ -3539,26 +3570,40 @@ def apply_seamspec(plan: Plan, root: Path, store: TemplateStore | None = None) -
 EARNED = f"seamspec spec --out {ssc.EARNED_SPEC}"
 
 
-def install_runner(root: Path) -> str:
-    """What installs `pytest` for SeamSpec here (review P8-T02): `uv add --dev pytest` first when `uv sync` won't
-    install it, then `uv sync`, for a project uv installs; otherwise the person's own way."""
+def install_runner(root: Path) -> list[str]:
+    """What installs `pytest` for SeamSpec here (review P8-T02), one step a line: `uv add --dev pytest` first when
+    `uv sync` won't install it, then `uv sync`, for a project uv installs; otherwise the person's own way."""
     command, _ = ci.install_command(root)
     if command is None and not _pip_files(root):  # no project at the root, as in a monorepo of services (P10-F06)
-        return "install pytest at the repository root, where SeamSpec runs it (a .venv there, or on PATH)"
+        return ["install pytest at the repository root, where SeamSpec runs it (a .venv there, or on PATH)"]
     if command is None:
-        return "install the project's dev dependencies (with pytest)"
+        return ["install the project's dev dependencies (with pytest)"]
     # `[tool.uv] default-groups = []` leaves the dev group out of uv sync: said as check says it (Copilot on PR #29)
-    groups = ', add "dev" to [tool.uv] default-groups' if ci.install_group(root, ".") is None else ""
+    groups = ['add "dev" to [tool.uv] default-groups'] if ci.install_group(root, ".") is None else []
     if ci.missing_tools(root, ".", ["pytest"]):
-        return f"{ci.tools_fix(root, '.', ['pytest'])}{groups}, then uv sync"
-    return "uv sync"
+        return [ci.tools_fix(root, ".", ["pytest"]), *groups, "uv sync"]
+    return ["uv sync"]
 
 
-def seamspec_steps(root: Path) -> str:
-    """The steps that approve the proposed rules and refresh the earned spec (review P8-T, changes 1 and 2): the
-    runner installed first when SeamSpec can't find it."""
-    steps = f"seamspec review, then {EARNED}"
-    return steps if ssc.runner_found(root) else f"{install_runner(root)}, then {steps}"
+def seamspec_steps(root: Path) -> list[str]:
+    """The steps that approve the proposed rules and refresh the earned spec (review P8-T, changes 1 and 2), one a
+    line: the runner installed first when SeamSpec can't find it."""
+    steps = ["seamspec review", EARNED]
+    return steps if ssc.runner_found(root) else [*install_runner(root), *steps]
+
+
+_COMMANDS = ("uv ", "seamspec ", "git ", "swerepo ", "pip ")
+
+
+def joined(steps: list[str]) -> str:
+    """Steps on one line, for a note: commands joined with ` && `, so a paste runs them in turn and stops at a
+    failure, never with a comma a paste carries into the shell (finding 1 of the trials after PR #41); a step in words
+    is followed by ", then"."""
+    out = steps[0] if steps else ""
+    for before, step in zip(steps, steps[1:], strict=False):
+        both = before.startswith(_COMMANDS) and step.startswith(_COMMANDS)
+        out += (" && " if both else ", then ") + step
+    return out
 
 
 def write_earned_spec(root: Path) -> str | None:

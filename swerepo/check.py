@@ -180,6 +180,18 @@ class Context:
     local: bool = False  # run on a person's machine, not in CI: local git hooks are worth reporting
     store: TemplateStore | None = None  # the templates, to tell Dependabot's newer pins from a person's edit
     checking: tuple[str, ...] = ()  # the components this run checks
+    reads_github: bool = False  # asked to read GitHub (never with --ci): why a GitHub item can't be told
+
+    def cant_tell(self, what: str) -> str:
+        """`<what>: can't tell (<why>)`, with the real reason: no GitHub repository yet, `--ci` (which never reads
+        GitHub), or gh missing or logged out (finding 3 of the trials after PR #41)."""
+        if github.repository(self.root) is None:
+            why = "no GitHub repository yet"
+        elif not self.reads_github:
+            why = "never read with --ci"
+        else:
+            why = "needs gh, logged in"
+        return f"{what}: can't tell ({why})"
 
     def exists(self, path: str) -> bool:
         return (self.root / path).is_file()
@@ -566,6 +578,31 @@ def _waits_for_root(ctx: Context) -> bool:
     return not any(p.path == "." for p in projects) and any(p.path != "." and p.kind == "python" for p in projects)
 
 
+def _workspace(ctx: Context) -> list[Finding]:
+    """A Python project below the root that is a member of the root's uv workspace: a warning, since it may be meant,
+    with how to take it out (finding 6 of the trials after PR #41: `uv init` added one unasked)."""
+    below = [p.path for p in ctx.detection.projects if p.path != "." and p.kind == "python"]
+    found = []
+    for folder in ci.workspace_members(ctx.root, below):
+        fix = (f"to make it stand on its own, take it out of [tool.uv.workspace] members, then run uv lock and uv lock "
+               f"--directory {folder}; if it's meant, run uv lock after changing members")  # fmt: skip
+        item = f"ci.workspace:{folder}"
+        found.append(_missing("ci", item, ci.workspace_note(folder), folder, blocking=False, fix=fix))
+    return found
+
+
+def _ci_never_written(ctx: Context) -> Finding:
+    """`ci` was never set up because there is no root project to install (trial B after PR #41): said as waiting
+    for v0.4, naming what nothing tests on pull requests, never as "not chosen", which reads as the person's choice."""
+    found = sorted(p.path for p in ctx.detection.projects if p.path != ".")
+    names = ", ".join(f"{path}/" for path in found)
+    message = (f"no CI yet: no root project to install (CI without one comes in v0.4), so nothing tests {names} on "
+               "pull requests")  # fmt: skip
+    fix = ("before merging, run each project's commands from AGENTS.md; or name your own workflow's checks under "
+           "[github] extra_required_checks")  # fmt: skip
+    return _missing("ci", "ci.workflow", message, blocking=False, fix=fix)
+
+
 def _ci(ctx: Context) -> list[Finding]:
     c, d = "ci", ctx.detection
     found: list[Finding] = []
@@ -605,6 +642,7 @@ def _ci(ctx: Context) -> list[Finding]:
                 message = f"{folder}/: no tests yet: its test job fails until there is one"
                 found.append(_missing(c, f"ci.tests.{folder}", message, folder, blocking=False))
         found.extend(_ci_tools(ctx))
+        found.extend(_workspace(ctx))
 
     detected = {linter.name for linter in d.linters}
     kept = [str(name) for name in ctx.adopted.get("linters", [])]
@@ -710,7 +748,7 @@ def _dependency_graph(ctx: Context) -> Finding:
     """Dependency review fails ci-ok while GitHub's dependency graph is off (PR #9; ADR-20261123-4e40 point 8)."""
     c, item = "ci", "ci.dependency-graph"
     if ctx.hub is None:
-        return Finding(c, item, UNKNOWN, "dependency graph: can't tell (needs gh, logged in; never read with --ci)")
+        return Finding(c, item, UNKNOWN, ctx.cant_tell("dependency graph"))
     try:
         if ctx.hub.repo().get("private") is True:  # dependency-review is skipped by design there (P5-F06)
             return _ok(c, item, "dependency graph: not needed (private repository: dependency-review is skipped)")
@@ -911,7 +949,7 @@ def _secret_scanning(ctx: Context) -> list[Finding]:
     """GitHub's secret scanning and push protection (spec §6.4), when gh can read them."""
     c, item = "security", "security.secret-scanning"
     if ctx.hub is None:
-        return [Finding(c, item, UNKNOWN, "secret scanning: can't tell (needs gh, logged in; never read with --ci)")]
+        return [Finding(c, item, UNKNOWN, ctx.cant_tell("secret scanning"))]
     try:
         analysis = ctx.hub.repo().get("security_and_analysis") or {}
     except github.GitHubError as error:
@@ -1110,11 +1148,12 @@ def _github_live(ctx: Context) -> list[Finding]:
         # `[github] applied` is no longer read or written (review P8-S06): the component set up, and no GitHub remote
         set_up = ctx.state is not None and "github" in ctx.state.components
         if set_up and github.repository(ctx.root) is None:
-            fix = "create the GitHub repository (gh repo create --source . --push)"
+            # its default branch pushed first: the branch pushed first becomes GitHub's default (trials after PR #41)
+            default = shlex.quote(_protected(ctx)[0])
+            fix = (f"create the GitHub repository, its default branch first (gh repo create --source . --remote origin "
+                   f"--private && git push -u origin {default})")  # fmt: skip
             return [_missing(c, "github.live", "ruleset not applied (no GitHub repository yet)", fix=fix)]
-        message = ("ruleset, merge settings and code owner on GitHub: can't tell (needs gh, logged in; never read "
-                   "with --ci)")  # fmt: skip
-        return [Finding(c, "github.live", UNKNOWN, message)]
+        return [Finding(c, "github.live", UNKNOWN, ctx.cant_tell("ruleset, merge settings and code owner on GitHub"))]
     found: list[Finding] = []
     pairs = (("github.ruleset", github.RULESET_FILE, "ruleset"),
              ("github.ruleset-release", github.RELEASE_RULESET_FILE, "ruleset-release"),
@@ -1348,7 +1387,7 @@ def _dependabot(ctx: Context) -> Finding:
     secret scanning. GET only, and never with `--ci`."""
     c, item = "github", "github.dependabot-alerts"  # not github.dependabot: that is the file
     if ctx.hub is None:
-        return Finding(c, item, UNKNOWN, "Dependabot alerts: can't tell (needs gh, logged in; never read with --ci)")
+        return Finding(c, item, UNKNOWN, ctx.cant_tell("Dependabot alerts"))
     try:
         states = {name: ctx.hub.dependabot(name) for name in github.DEPENDABOT_NAMES}
     except github.GitHubError as error:
@@ -1545,7 +1584,7 @@ def _seamspec_rules(ctx: Context) -> list[Finding]:
     if waiting:
         # the earned spec is refreshed after the review, or CI's spec check fails (review P8-T, change 2)
         message = (
-            f"{len(waiting)} proposal(s) waiting for your review: seamspec review, then seamspec spec --out "
+            f"{len(waiting)} proposal(s) waiting for your review: seamspec review && seamspec spec --out "
             f"{ssc.EARNED_SPEC}"
         )
         found.append(_missing(c, "seamspec.waiting", message, blocking=False))
@@ -1867,11 +1906,14 @@ def run_check(
     chosen = chosen_components(state, detection)
     checking = tuple(c for c in COMPONENTS if c not in exclude and (c in only if only is not None else c in chosen))
     ctx = Context(root=root, detection=detection, state=state, hub=hub, local=local and detection.git.is_work_tree,
-                  store=store or TemplateStore(), checking=checking)  # fmt: skip
+                  store=store or TemplateStore(), checking=checking, reads_github=read_github)  # fmt: skip
     for component in COMPONENTS:
         if component in exclude or (only is not None and component not in only):
             continue
         if component not in chosen and only is None:
+            if component == "ci" and _waits_for_root(ctx):  # not a choice: nothing to install yet (v0.4)
+                findings.append(_ci_never_written(ctx))
+                continue
             findings.append(Finding(component, f"{component}.chosen", NOT_CHOSEN, "not chosen"))
             continue
         findings.extend(CHECKERS[component](ctx))

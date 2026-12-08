@@ -68,6 +68,30 @@ def _read_toml(path: Path) -> dict[str, Any]:
         return {}
 
 
+def workspace_members(root: Path, folders: list[str]) -> list[str]:
+    """The folders that are members of the root's uv workspace (`[tool.uv.workspace] members`, glob patterns, less
+    `exclude`): they share the root's `uv.lock` and `.venv`. `uv init` inside a folder below a root project adds it
+    there unasked (the trials after PR #41, finding 6)."""
+    tool = _read_toml(root / "pyproject.toml").get("tool")
+    uv = tool.get("uv") if isinstance(tool, dict) else None
+    workspace = uv.get("workspace") if isinstance(uv, dict) else None
+    if not isinstance(workspace, dict):
+        return []
+    members = [m.strip("/") for m in workspace.get("members") or [] if isinstance(m, str)]
+    excluded = [m.strip("/") for m in workspace.get("exclude") or [] if isinstance(m, str)]
+    return [folder for folder in folders
+            if any(fnmatch.fnmatchcase(folder, m) for m in members)
+            and not any(fnmatch.fnmatchcase(folder, m) for m in excluded)]  # fmt: skip
+
+
+def workspace_note(folder: str) -> str:
+    """What being a workspace member means, said by init and check alike."""
+    return (
+        f"{folder}/ is a member of the root's uv workspace ([tool.uv.workspace] in pyproject.toml): it shares the "
+        "root's uv.lock and .venv, so the root's lock must be current (uv lock) for CI's uv sync --locked"
+    )
+
+
 def own_repository(root: Path) -> bool:
     """Whether this is SWERepo's own repository, which checks itself with its own checkout (spec §15)."""
     project = _read_toml(root / "pyproject.toml").get("project")

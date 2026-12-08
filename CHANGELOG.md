@@ -24,6 +24,18 @@ All notable changes to this project are documented here. The format is based on 
 - With no root project, and so no `swerepo-ci.yml`, the ruleset doesn't require `ci-ok`, which nothing would report (it keeps the checks named under `[github] extra_required_checks`); `ci-ok` comes back once the workflow can be written.
 - **A repository that grows services is told what to run:** `check` names the Python projects with the whole `swerepo init --projects … --service-docs` command (a warning; `--no-service-docs` answers it), and fails a `swerepo-ci.yml` whose root project is gone; once the workflow is deleted, CI's items wait for v0.4 as warnings. `AGENTS.md` gains a rule for every repository: after adding, moving or removing a project, run `swerepo check` and follow its Next. Working in a service, agents read its own progress, spec and ADRs first.
 - `swerepo progress` refuses a progress entry linked out of the repository, as it refuses the file and the folder.
+- **"What's left" checks before committing:**
+  - the tools to add come first, then SeamSpec's rules, then a step that runs the tests and `swerepo check`, then the commit and the pull request;
+  - each command is on a line of its own, never joined with a comma;
+  - with no GitHub repository yet, it pushes the default branch first and turns on Dependabot alerts before CI's first run, so the setup pull request's `dependency-review` passes.
+- `check`:
+  - says why it can't tell (no GitHub repository yet, `--ci`, or gh);
+  - says CI waits for v0.4, naming what nothing tests, where there's no root project, instead of "not chosen";
+  - warns about a project that is a member of the root's uv workspace.
+- **Adding a service later:**
+  - its starter `docs/PROGRESS.md` begins with its own work;
+  - the plan names the test commands `CONTRIBUTING.md` misses;
+  - the plan says to add the service to the root spec's Services list.
 - A Go, Rust or TypeScript project in a monorepo is named, with what to do: `--projects` says it lists Python projects, `check` says how to record it, and the root spec lists it among the services. A service's ADR index names the service.
 
 ## [0.2.0] - 2026-12-05

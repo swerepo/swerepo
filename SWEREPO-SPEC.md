@@ -1,6 +1,6 @@
 # SWERepo — Specification
 
-**Status:** released as `swerepo 0.2.0` (Alpha); v0.3 (Phase 10 and the trial findings) built, reviewed and merged (PR #40), its trial run and release next; the owner reviews each change · **Version:** 0.25 · **Date:** 2026-12-07
+**Status:** released as `swerepo 0.2.0` (Alpha); v0.3 (Phase 10 and the trial findings) built, reviewed and merged (PR #40), its trial run and release next; the owner reviews each change · **Version:** 0.26 · **Date:** 2026-12-07
 **Name:** SWERepo, command `swerepo`, at `github.com/swerepo/swerepo` (renamed from Golden Repo in v0.6, ADR-20261120-1a27)
 **What changed:** Appendix A. **How the BLUEPRINT's ideas were handled:** Appendix B.
 
@@ -316,6 +316,14 @@ swerepo --version
 - **The setup branch** (ADR-20261126-df4d): when `init` writes in a repository with commits, it writes on `swerepo-setup`, cut from the integration branch (the default branch without protected branches) freshly fetched (offline, the local copy, said so), never from the branch checked out. A terminal asks first; `--yes` makes it and says so; on `swerepo-setup` a later stage carries on. It stops, writing nothing, when `swerepo-setup` exists elsewhere, when tracked files have uncommitted changes, with a merge or rebase in progress (either rebase backend), or when the default branch tracks a file that is here untracked or ignored, which a switch would replace; it never stashes or commits, and runs git with the repository's hooks off. Before the first write, a no at "Apply?", nothing to do, Ctrl-C or an error (also a file appearing while "Apply?" waits) switches back and removes the untouched branch, unless going back would replace a file made meanwhile: then the branch is kept and said so. A new repository (no commits) stays put. `update` never switches.
 - **The SeamSpec question:** in a terminal, when SeamSpec comes in by default and isn't set up, `init` asks "Set SeamSpec up too?"; a no is recorded (`[seamspec] declined`) until `--only seamspec`. Without a terminal, the plan says it's on by default (§13).
 - **What's left:** `init` and `update` end with the steps before merging and after (with the exact commands, such as `swerepo init --only github`), in colour only in a real terminal (never with `NO_COLOR`, `--json` or `TERM=dumb`). A run that wrote nothing (GitHub only) suggests no commit or pull request, and any GitHub change said no to, skipped or not answered keeps `swerepo init --only github` there: before merging when it can be applied now, after merging for a ruleset that waits for `swerepo-ci.yml` (ADR-20261201-dc05).
+
+  Before merging, the steps run in the order the work happens (ADR-20261207-59b5):
+  - what to add: the tools CI runs (the root's and each listed project's `uv add`, in one step), a first test, the privacy findings;
+  - SeamSpec's rules, approved, with the earned spec refreshed;
+  - **check it works:** the tests and full lint the agents' commands list, each project's too, then `swerepo check`, whose GitHub items wait for their step;
+  - then the commit, the push and the pull request.
+
+  A step with several commands shows them one a line under it, never joined with a comma. With no GitHub repository yet, the steps create it (private; public on GitHub Free, where rulesets need it), push the default branch first so it stays GitHub's default, and turn on Dependabot alerts with `swerepo init --only github` before CI's first run where CI has dependency-review (the dependency graph comes with them). Only then do they open the pull request.
 - **The setup pull request** (ADR-20261201-dc05, ADR-20261201-8142): after `init` wrote files in a repository with commits and a GitHub remote, the description is written from the repository's pull-request template and what `init` did (fixed phrases and values SWERepo chose, never a finding's text) into git's own folder (`.git/swerepo/pr-body.md`, never tracked). `init` shows the title, the description's first two sentences and "(description prefilled from a template)", and the step before merging is one ready command, `git push -u origin <branch> && gh pr create --repo … --base … --head <branch> --title "…" --body-file …`, so `gh` asks nothing; when the file can't be written, `--body ""` keeps it from opening an editor. SWERepo itself never commits, pushes or opens the pull request (§5); doing that on a yes is v0.4's `--pr` (§19.8). `update` writes none.
 - **`update`'s pull request** (review P8-T): where `init` would give its ready command (files written, commits, a GitHub remote), `update` gives one too, with the title `Bring the files SWERepo manages up to date` and a fixed one-sentence description on the command line (`--body`), since `update` writes nothing inside `.git`. Like `init`, it uses the default branch from the one resolver (recorded, else GitHub's, else the clone's).
 - **`--projects`**: in a monorepo, the Python project folders that get their own CI jobs and settings (§11). Accepted when `ci`, `docs`, `agents` or `github` is in the run (so `init --only docs,agents --projects …` works on the staged path, §10), and recorded under `[projects] listed`; `update` takes none: a project is added with `init --projects`.
@@ -537,6 +545,14 @@ A **monorepo** holds several projects in one repository, for example `services/o
     - a project uv doesn't install runs its commands in a subshell, `(cd <project> && …)`, so each command still starts at the root; a folder whose name isn't a plain one (spaces, `;`, `..`) gets no commands, since its name would run as a command of its own;
     - `init --projects ''` lists none: the commands, Dependabot and the pull-request template drop the projects listed before;
     - `check` fails a workflow whose root project is gone only while the workflow is as SWERepo wrote it: an edited one may install and test in a service now.
+  - **What the owner's trials after PR #41 fixed** (ADR-20261207-59b5): A, services with a root project and a service added later, on GitHub; B, services and no root project; C, a plain repository, which differed from 0.2.0's only where intended.
+    - **CI that waits isn't "not chosen":** with no root project, `check` warns that CI waits for v0.4 and names every project below the root that nothing tests on pull requests (another language's too), instead of `ci – not chosen`.
+    - **A uv workspace member is named:** a Python project that is a member of the root's uv workspace (`[tool.uv.workspace] members`, less `exclude`, as `uv init` adds one unasked) is named by init's plan and warned by `check`, with how to take it out or keep the root's lock current.
+    - **A service's own starter:** its `docs/PROGRESS.md` begins with its own work (`docs/progress-index@2`), not the root's setting up.
+    - **A service listed later:**
+      - when `CONTRIBUTING.md`, the person's starter, misses a test command the others now name, the plan names those commands;
+      - where the root spec has a `## Services` list, the plan says to add the new service there, with its line.
+    - **"Can't tell" says why:** "no GitHub repository yet", "never read with --ci", or "needs gh, logged in".
 - **Two-tier specs, also v0.3, Phase 10** (ADR-20261124-4d76): a multi-service monorepo keeps a root `SPEC.md` for what spans services (system-wide behaviour, contracts between services) and `<service>/SPEC.md` in each listed service folder, beside that service's `docs/adr/`, so each team edits its own spec without merge conflicts. Inside a service, `<service>/SPEC.md` is the spec for that service's behaviour; the root `SPEC.md` covers what crosses services. The root file comes from a second template (`docs/spec-system@1`, listing the services and the contracts between them), each service's from `docs/spec@1`; a service that keeps its spec elsewhere is adopted under `[projects.adopted."<service>"] spec`. A single-service repository keeps one root `SPEC.md`.
 
 ---
@@ -790,6 +806,15 @@ Each phase after v0.1 is closed by a peer review (ADR-20261124-2452).
 ---
 
 ## Appendix A: Revision history
+
+### 0.25 → 0.26
+
+1. **What the trials after PR #41 found** (§6.6, §11, §15; ADR-20261207-59b5):
+   - "What's left" adds, checks, then commits, one command a line, and puts a new repository on GitHub with its default branch first and Dependabot alerts on before CI's first run;
+   - "can't tell" says why;
+   - CI waiting for a root project is said, not "not chosen";
+   - a uv workspace member is named;
+   - a service's starter progress, a stale `CONTRIBUTING.md` and the root spec's Services list are covered when a service is added.
 
 ### 0.24 → 0.25
 

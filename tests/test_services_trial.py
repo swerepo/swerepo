@@ -170,12 +170,12 @@ def test_whats_left_adds_each_services_ci_tools(with_root: Path):
     service's lint job needs ruff too. The trial's repositories had a first commit, as here."""
     commit(with_root, "Three services")
     done = _init(with_root)
-    left = done.output.split("What's left", 1)[1]
-    lines = [line.split(". ", 1)[1] for line in left.splitlines() if "add the tools" in line]
-    assert lines[0].startswith("add the tools CI runs: uv add --dev ") and lines[0].endswith(" ruff")
-    for folder, line in zip(LISTED, lines[1:], strict=True):
-        assert line.startswith(f"add the tools {folder}'s jobs run: uv add --directory {folder} --dev ")
-        assert line.endswith(" ruff")
+    left = done.output.split("What's left", 1)[1].splitlines()
+    at = next(i for i, line in enumerate(left) if line.endswith(". add the tools CI runs:"))
+    runs = [line.strip() for line in left[at + 1 : at + 4]]  # one command a line (trials after PR #41)
+    assert runs[0].startswith("uv add --dev ") and runs[0].endswith(" ruff")
+    for folder, run in zip(LISTED, runs[1:], strict=True):
+        assert run.startswith(f"uv add --directory {folder} --dev ") and run.endswith(" ruff")
 
 
 # --- Gemini's review of these fixes (P10-T) -------------------------------------------------------------------------

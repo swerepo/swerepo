@@ -88,24 +88,24 @@ class TestChange1TheRunner:
     @pytest.mark.parametrize(
         ("files", "said"),
         [
-            ({"pyproject.toml": PYPROJECT, "uv.lock": "version = 1\n"}, "uv sync"),
-            ({"pyproject.toml": PYPROJECT}, "uv sync"),  # a uv project before its first lock
+            ({"pyproject.toml": PYPROJECT, "uv.lock": "version = 1\n"}, ["uv sync"]),
+            ({"pyproject.toml": PYPROJECT}, ["uv sync"]),  # a uv project before its first lock
             (
                 {"pyproject.toml": '[project]\nname = "app"\n', "uv.lock": "version = 1\n"},
-                "uv add --dev pytest, then uv sync",
+                ["uv add --dev pytest", "uv sync"],
             ),
-            ({"setup.py": "\n"}, "install the project's dev dependencies (with pytest)"),
+            ({"setup.py": "\n"}, ["install the project's dev dependencies (with pytest)"]),
             (  # a monorepo of services with nothing at the root (review P10-F06)
                 {"services/a/pyproject.toml": PYPROJECT},
-                "install pytest at the repository root, where SeamSpec runs it (a .venv there, or on PATH)",
+                ["install pytest at the repository root, where SeamSpec runs it (a .venv there, or on PATH)"],
             ),
             (  # uv sync leaves the dev group out (Copilot on PR #29)
                 {"pyproject.toml": PYPROJECT + "[tool.uv]\ndefault-groups = []\n", "uv.lock": "version = 1\n"},
-                'uv add --dev pytest, add "dev" to [tool.uv] default-groups, then uv sync',
+                ["uv add --dev pytest", 'add "dev" to [tool.uv] default-groups', "uv sync"],
             ),
         ],
     )
-    def test_what_installs_pytest(self, tmp_path: Path, files: dict[str, str], said: str):
+    def test_what_installs_pytest(self, tmp_path: Path, files: dict[str, str], said: list[str]):
         make(tmp_path, files)
         assert install_runner(tmp_path) == said
 
@@ -122,11 +122,13 @@ class TestChange1TheRunner:
         assert done.exit_code == 0, done.output
         assert "Review the proposed rules now" not in done.output
         assert not fake.ran("verify") and not fake.ran("review")
-        assert ("Not verified here: SeamSpec's tests need pytest, which isn't installed here yet: uv sync, then "
-                "seamspec review, then seamspec spec --out docs/EARNED_SPEC.md") in done.output  # fmt: skip
+        assert ("Not verified here: SeamSpec's tests need pytest, which isn't installed here yet: uv sync && "
+                "seamspec review && seamspec spec --out docs/EARNED_SPEC.md") in done.output  # fmt: skip
         left = done.output.split("What's left", 1)[1]
-        assert ("1. approve SeamSpec's rules, then refresh the earned spec, before committing: uv sync, then seamspec "
-                "review, then seamspec spec --out docs/EARNED_SPEC.md") in left  # fmt: skip
+        assert (
+            "1. approve SeamSpec's rules, then refresh the earned spec:\n       uv sync\n       seamspec review\n"
+            "       seamspec spec --out docs/EARNED_SPEC.md"
+        ) in left  # one command a line (trials after #41)
         assert left.count("seamspec review") == 1  # said once, never twice (P8-T03)
 
 
@@ -140,7 +142,7 @@ class TestChange2TheEarnedSpec:
         self.proposed(root)
         found = {f.item: f for f in run_check(root, only=["seamspec"]).findings}["seamspec.waiting"]
         assert found.message == (
-            "1 proposal(s) waiting for your review: seamspec review, then seamspec spec --out docs/EARNED_SPEC.md"
+            "1 proposal(s) waiting for your review: seamspec review && seamspec spec --out docs/EARNED_SPEC.md"
         )
 
     def test_a_github_only_run_never_adds_the_seamspec_step(self, tmp_path: Path):
@@ -153,14 +155,14 @@ class TestChange2TheEarnedSpec:
         assert not [line for line in lines if "seamspec" in line]
         plan.components = ["seamspec"]
         lines = cli_module._reminder(plan, root, None, interactive=True, declined=False).before
-        assert lines[0].startswith("approve SeamSpec's rules, then refresh the earned spec, before committing: ")
+        assert lines[0].startswith("approve SeamSpec's rules, then refresh the earned spec: ")
 
     def test_the_steps_name_the_install_only_without_the_runner(self, tmp_path: Path, monkeypatch):
         make(tmp_path, {"pyproject.toml": PYPROJECT})
         monkeypatch.setattr(ssc, "runner_found", lambda root: True)
-        assert seamspec_steps(tmp_path) == "seamspec review, then seamspec spec --out docs/EARNED_SPEC.md"
+        assert seamspec_steps(tmp_path) == ["seamspec review", "seamspec spec --out docs/EARNED_SPEC.md"]
         monkeypatch.setattr(ssc, "runner_found", lambda root: False)
-        assert seamspec_steps(tmp_path).startswith("uv sync, then seamspec review")
+        assert seamspec_steps(tmp_path)[:2] == ["uv sync", "seamspec review"]
 
 
 class TestChange3UpdatesReadyCommand:

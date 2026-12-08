@@ -269,7 +269,7 @@ class TestCheckAgainstGitHub:
         self._applied(project, gh)
         before = len(gh.calls())
         result = CliRunner().invoke(app, ["check", "--path", str(project), "--ci"])
-        assert len(gh.calls()) == before and "can't tell (needs gh" in result.output
+        assert len(gh.calls()) == before and "can't tell (never read with --ci)" in result.output
 
     def test_without_a_github_repository_the_ruleset_is_not_applied(self, project: Path):
         apply(plan_for(project), project)

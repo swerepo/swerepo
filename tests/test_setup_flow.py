@@ -750,7 +750,8 @@ class TestTheReminder:
     def test_before_and_after_merging(self):
         lines = self.build(before_merge=["add the tools CI runs: uv add --dev pytest"]).render()
         assert lines[:2] == ["What's left", "  Before merging"]
-        assert "    3. add the tools CI runs: uv add --dev pytest" in lines and "  After merging" in lines
+        # what to add comes first, before the commit (trials after PR #41)
+        assert "    1. add the tools CI runs: uv add --dev pytest" in lines and "  After merging" in lines
         # after merging: back to the branch it merged into, up to date, then the command (review P10-D, change B.2)
         assert lines[-1].endswith("security settings): git switch main && git pull && swerepo init --only github")
 
@@ -1087,7 +1088,7 @@ class TestCopilotPR26:
             gh_ready=True, github_waits=False, interactive=True, before_merge=[], by_hand=[], asides=[],
         ).before  # fmt: skip
         assert lines[0].startswith("review and commit on topic;id;#:")  # shown as it is
-        assert "git push -u origin 'topic;id;#', gh pr create" in lines[1]
+        assert lines[1].split(": ", 1)[1].splitlines() == ["git push -u origin 'topic;id;#'", "gh pr create"]
         new = reminder.build(
             command="init", default_branch="a;b", branch="a;b", has_commits=False, github_remote=True,
             gh_ready=True, github_waits=False, interactive=True, before_merge=[], by_hand=[], asides=[],
