@@ -1,6 +1,6 @@
 [project]
 name = "swerepo"
-version = "0.4.0.dev0"
+version = "0.4.0"
 description = "Set up a repository the way an AI-assisted team should work, and keep it that way."
 readme = "README.md"
 license = "Apache-2.0"  # ADR-20261119-7384

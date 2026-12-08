@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format is based on 
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-08
+
 ### Added
 
 - **CI for monorepos without a root project:** with no project at the root, `swerepo-ci.yml` holds each listed project's lint, test and macOS jobs, and `ci-ok` is the required check again. The locked rules run in a root `.venv`; `[seamspec] project` installs one service into it for rules that import its code. A repository set up with 0.3 that way is told by `check` to run `swerepo init --only ci,github` (a warning).
