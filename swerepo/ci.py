@@ -1133,6 +1133,31 @@ def _join(folder: str, name: str) -> str:
     return name if folder == "." else f"{folder}/{name}"
 
 
+_RUST_TEST = re.compile(r"#\[(?:[A-Za-z_][\w]*::)*test\b|#\[cfg\(test\)\]")
+RUST_SOURCES_READ = 2000  # Rust files read for an inline #[test] before saying "can't find one"
+
+
+def stack_has_tests(root: Path, files: list[str], folder: str, stack: str, ignore: list[str] | None = None) -> bool:
+    """Whether a Go or Rust project has a test: a `*_test.go` file; a `.rs` file in a `tests/` folder, or one with a
+    `#[test]` or `#[cfg(test)]` (review P12-D07 point 4). `ignore`: listed projects below it, whose tests are their
+    own. `go test` and `cargo test` pass with none, so a project without one tests nothing."""
+    prefix = "" if folder == "." else f"{folder}/"
+    others = [o for o in ignore or [] if o != folder]  # the listed projects below it, never itself
+    mine = [f for f in files if f.startswith(prefix) and not any(f.startswith(f"{o}/") for o in others)]
+    if stack == "go":
+        return any(f.endswith("_test.go") for f in mine)
+    sources = [f for f in mine if f.endswith(".rs")]
+    if any(f"/{f[len(prefix) :]}".count("/tests/") for f in sources):
+        return True
+    for name in sources[:RUST_SOURCES_READ]:
+        try:
+            if _RUST_TEST.search((root / name).read_text(encoding="utf-8", errors="replace")):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def crate_name(root: Path, folder: str) -> str:
     """The `[package] name` of the crate in `folder`, or "" when it has none Cargo would take."""
     package = _read_toml(root / folder / "Cargo.toml").get("package")

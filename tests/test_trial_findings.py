@@ -149,8 +149,12 @@ def test_a_workspace_member_is_named(tmp_path: Path):
     assert done.exit_code == 0, done.output
     assert f"{ORDERS}/ is a member of the root's uv workspace" in done.output
     assert f"{PAYMENTS}/ is a member" not in done.output  # excluded
+    # listed, it is meant: check says nothing more (ADR-20261208-4d3b, "Change E, continued" point 7)
+    assert f"ci.workspace:{ORDERS}" not in _findings(root)
+    done = _cli("init", "--path", str(root), "--only", "ci", "--projects", PAYMENTS, "--yes")
+    assert done.exit_code == 0, done.output
     found = _findings(root)
-    member = found[f"ci.workspace:{ORDERS}"]
+    member = found[f"ci.workspace:{ORDERS}"]  # not listed: it may have joined unasked
     assert member["status"] == "missing" and not member["blocking"]
     assert f"uv lock --directory {ORDERS}" in member["fix"]
     assert f"ci.workspace:{PAYMENTS}" not in found
@@ -266,7 +270,7 @@ def test_a_rootless_repositorys_own_workflow_is_named_not_said_missing(tmp_path:
                 "--yes")  # fmt: skip
     assert done.exit_code == 0, done.output
     found = _findings(root)["ci.workflow"]
-    assert "test.yml runs pytest" in found["message"] and "nothing tests" not in found["message"]
+    assert "test.yml runs tests" in found["message"] and "nothing tests" not in found["message"]
     assert "extra_required_checks" in found["fix"]
 
 

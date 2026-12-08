@@ -119,6 +119,8 @@ class Workflow:
     path: str
     runs_pytest: bool
     runs_ruff: bool
+    runs_go_test: bool = False  # Phase 12 (review P12-D07): a workflow of the person's own testing Go or Rust
+    runs_cargo_test: bool = False
 
 
 @dataclass(frozen=True)
@@ -485,7 +487,15 @@ def _workflows(root: Path, files: list[str]) -> tuple[Workflow, ...]:
                 text = (root / name).read_text(encoding="utf-8", errors="replace")
             except OSError:
                 text = ""
-            found.append(Workflow(name, bool(re.search(r"\bpytest\b", text)), bool(re.search(r"\bruff\b", text))))
+            found.append(
+                Workflow(
+                    name,
+                    bool(re.search(r"\bpytest\b", text)),
+                    bool(re.search(r"\bruff\b", text)),
+                    bool(re.search(r"\bgo test\b", text)),
+                    bool(re.search(r"\bcargo test\b", text)),
+                )
+            )
     return tuple(found)
 
 

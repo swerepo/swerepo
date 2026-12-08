@@ -167,7 +167,7 @@ def test_a_rust_service_is_named_for_what_it_is(with_root: Path):
     assert "Phase 5" not in note and f"--projects {HARNESS} gives it jobs" in note
     _init(with_root)
     finding = next(f for f in run_check(with_root).findings if f.item == f"ci.projects:{HARNESS}")
-    assert finding.status == MISSING and "(rust)" in finding.message and "--projects" not in finding.fix
+    assert finding.status == MISSING and HARNESS in (finding.fix or "") and "--projects" in (finding.fix or "")
     assert f"`{HARNESS}` (rust)" in (with_root / "SPEC.md").read_text()  # the root spec lists every service
 
 
