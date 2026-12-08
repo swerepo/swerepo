@@ -162,7 +162,7 @@ def test_a_rust_service_is_named_for_what_it_is(with_root: Path):
     the plan named an internal phase."""
     refused = CliRunner().invoke(app, ["init", "--path", str(with_root), "--dry-run", "--projects", HARNESS])
     assert refused.exit_code == 2
-    assert f"{HARNESS} is a rust project, and --projects lists Python projects (Go and Rust come in v0.5)" in (
+    assert f"{HARNESS} is a rust project, and --projects lists Python projects (Go and Rust aren't supported yet)" in (
         " ".join(refused.output.split())
     )
     plan = CliRunner().invoke(app, ["init", "--path", str(with_root), "--dry-run"])
