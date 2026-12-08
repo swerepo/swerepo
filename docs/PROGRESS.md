@@ -19,15 +19,13 @@ What is being built now and next. The log of what each change did is in [progres
 ## Next
 
 - **A trial on an organisation's repository** (CodeQL's setup and an organisation's enforced settings), left until after the 0.3.0 release (the owner, 2026-12-07).
-- **Dependabot,** left open until after the 0.3.0 release, now next (the owner, 2026-12-06):
-  - [#31](https://github.com/swerepo/swerepo/pull/31): `uv_build` 0.13 adds `pyproject.toml.orig` to the sdist, which `inv_3f05e701` refuses. The owner superseded the rule (ADR-20261207-a962): `inv_a3c73b26` allows the file only as the repository's own `pyproject.toml`; once this merges, #31 is rebased;
-  - [#12](https://github.com/swerepo/swerepo/pull/12): its CI ran with the old `copilot-review` job and needs a fresh run (`@dependabot rebase`).
-- **v0.4: Phases 11 and 12** (moved from v0.3 by ADR-20261204-a8d1), with monorepo CI without a root `pyproject.toml` in Phase 11. SeamSpec's OpenSpec importer is no longer in Phase 12: it is under Later, with no phase (ADR-20261206-d2d7).
+- **Dependabot:** [#31](https://github.com/swerepo/swerepo/pull/31) (`uv_build` 0.13) is merged, after the rule's supersede (ADR-20261207-a962). [#12](https://github.com/swerepo/swerepo/pull/12) was brought up to date with a merge commit that isn't Dependabot's, so its `governance` and `copilot-review` jobs no longer treat it as Dependabot's: it needs Dependabot to recreate it.
+- **v0.4, Phase 11** (moved from v0.3 by ADR-20261204-a8d1): designed in `CODE_REVIEW.md` and accepted after Gemini's design review P11-D (two rounds, ADR-20261207-7a95). The owner chose: no `--pr` (§19.8 answered no), and 0.4.0 is Phase 11 alone (Phase 12 is 0.5.0, 13 is 0.6.0, 14 is 0.7.0). Next: the build, then Gemini's code review P11-F. Phase 12 follows; SeamSpec's OpenSpec importer is no longer in it: it is under Later, with no phase (ADR-20261206-d2d7).
 - **v0.5: Phase 13,** Go and Rust stacks (spec §20).
 - **Owner:**
   - pin the repository on your profile;
   - delete the merged `phase-0/skeleton` branch on GitHub.
-- **Notes for later phases:** strict mode running the locked rules twice with `ci` (v0.2, ADR-20261124-cd64 point 3); Poetry projects in the CI template (Phase 11); the `[pr] skip_progress_label` input; `adr new` cutting slugs at a word boundary.
+- **Notes for later phases:** strict mode running the locked rules twice with `ci` (v0.2, ADR-20261124-cd64 point 3).
 
 ## Phases
 
