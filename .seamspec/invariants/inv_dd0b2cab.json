@@ -1,0 +1,34 @@
+{
+  "schema_version": "1",
+  "id": "inv_dd0b2cab",
+  "title": "Dependabot covers Go modules and Rust crates, and each of their updates waits a week",
+  "assertion": "In what `swerepo init --only github` writes for a repository with a uv project at the root and a Go service (`services/api`) and a Rust service (`services/billing`) listed with `--projects`: `.github/dependabot.yml` holds under `updates:` exactly four entries, in order `github-actions`, `uv`, `gomod` and `cargo`; each has exactly one `cooldown:`, holding `default-days: 7` and nothing else; the `gomod` entry covers `/services/api` and not the Rust service, and the `cargo` entry `/services/billing` and not the Go one. `.github/swerepo/repo-settings.json` has `\"allow_auto_merge\": false`.",
+  "scope": {
+    "paths": [
+      "swerepo/github.py",
+      "swerepo/init.py",
+      "swerepo/templates/github/dependabot/"
+    ],
+    "tags": []
+  },
+  "status": "PROPOSED",
+  "origin": {
+    "type": "manual",
+    "text": "Phase 12's design names this rule: Dependabot's new ecosystems keep the cooldown (inv_abcc9759 covers the Python-only file, github/dependabot@2 and @3; this covers @4).",
+    "ref": "ADR-20261208-4d3b"
+  },
+  "verification": {
+    "runner": "pytest",
+    "harness_path": ".seamspec/proposed/inv_dd0b2cab/test_inv_dd0b2cab.py",
+    "harness_sha256": null,
+    "assertion_sha256": null
+  },
+  "adr_id": null,
+  "created_at": "2026-12-08T23:40:29.190368Z",
+  "approved_at": null,
+  "approved_by": null,
+  "superseded_by": null,
+  "status_reason": null,
+  "decided_via": null,
+  "critical": false
+}

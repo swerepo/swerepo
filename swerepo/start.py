@@ -512,10 +512,10 @@ def run(root: Path, step: Step) -> Started:
         tool = TOOLS[step.start.stack]
         raise StartError(f"{tool} isn't installed, so {step.start.flag} can't run: {INSTALL[step.start.stack]}")
     base = root / step.start.folder
-    edited = None
+    edited, original = None, b""
     if step.join and not step.join.covered:  # computed and checked before anything moves (P12-D22.3)
-        manifest = root / step.join.file
-        edited = insert_member(manifest.read_text(encoding="utf-8"), step.join.kind, step.join.member)
+        original = (root / step.join.file).read_bytes()  # bytes: its own line endings are kept
+        edited = insert_member(original.decode("utf-8", errors="replace"), step.join.kind, step.join.member)
         if edited is None:
             raise StartError(f"{step.join.file}: SWERepo can't add {step.join.member} to its members by itself; add "
                              "it, then run the same command again")  # fmt: skip
@@ -530,6 +530,8 @@ def run(root: Path, step: Step) -> Started:
         if there:
             shown = there[0] if step.start.folder == "." else f"{step.start.folder}/{there[0]}"
             raise StartError(f"{shown} appeared while starting: nothing moved in; run the same command again")
+        if edited is not None and step.join is not None and (root / step.join.file).read_bytes() != original:
+            raise StartError(f"{step.join.file} changed while starting: nothing moved in; run the same command again")
         for name in files:
             target = base / name
             target.parent.mkdir(parents=True, exist_ok=True)

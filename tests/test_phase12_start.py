@@ -168,6 +168,29 @@ def test_a_start_inside_a_workspace_inserts_its_member(tmp_path, staged):
     assert "services/billing/Cargo.lock" not in done.files  # the workspace's own lock
 
 
+def test_a_crlf_workspace_keeps_its_line_endings_and_one_edited_meanwhile_stops_the_start(
+    tmp_path, staged, monkeypatch
+):
+    manifest = b'[workspace]\r\nmembers = [\r\n    "a",\r\n]\r\n'
+    root = make(git_init(tmp_path / "repo"), {"a/Cargo.toml": CRATE.format(name="a")})
+    (root / "Cargo.toml").write_bytes(manifest)
+    (step,) = start.plan_starts(root, start.parse(["svc/b=rust"]))
+    start.run(root, step)
+    assert (root / "Cargo.toml").read_bytes() == manifest.replace(b'"a",\r\n', b'"a",\r\n    "svc/b",\r\n')
+    other = make(git_init(tmp_path / "other"), {"a/Cargo.toml": CRATE.format(name="a")})
+    (other / "Cargo.toml").write_bytes(manifest)
+    (step,) = start.plan_starts(other, start.parse(["svc/b=rust"]))
+
+    def edits_meanwhile(root, step, staging):
+        staged(root, step, staging)
+        (root / "Cargo.toml").write_bytes(manifest + b"# mine\r\n")
+
+    monkeypatch.setattr(start, "_stage", edits_meanwhile)
+    with pytest.raises(start.StartError, match="changed while starting"):
+        start.run(other, step)
+    assert not (other / "svc").exists() and (other / "Cargo.toml").read_bytes() == manifest + b"# mine\r\n"
+
+
 @pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo isn't installed")
 def test_a_rust_start_with_cargo_itself(tmp_path):
     root = git_init(tmp_path / "repo")

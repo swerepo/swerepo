@@ -1,0 +1,35 @@
+{
+  "schema_version": "1",
+  "id": "inv_1817f049",
+  "title": "CI tests Go and Rust projects with their own tools, pinned actions and rustup, never pip, Poetry, brew or apt",
+  "assertion": "In the swerepo-ci.yml that `swerepo init` writes: a Go project at the root has `test` and `test-macos` jobs that set Go up with `actions/setup-go` pinned to a commit, from `go-version-file: go.mod`, and run `go test ./...`, and a `lint` job running `gofmt -l` and `golangci/golangci-lint-action` pinned to a commit. A Rust project at the root has `test` and `test-macos` jobs that run `rustup toolchain install` and `cargo test --workspace --locked` when Cargo.lock is committed, and `cargo test --workspace` without `--locked` when it isn't, and a `lint` job running `cargo fmt --all --check` and `cargo clippy --workspace --all-targets` with `-D warnings`. A Go and a Rust service listed with `--projects` and no root project get `lint-`, `test-` and `test-macos-<project>` jobs running in their own folder (`working-directory`, and `go-version-file` naming the service's go.mod), and no root jobs. `ci-ok` needs every one of these jobs. In every such workflow each `uses:` is pinned to a 40-character commit, and no line installs with pip (other than `uv pip`), pipx, Poetry, brew or apt.",
+  "scope": {
+    "paths": [
+      "swerepo/ci.py",
+      "swerepo/init.py",
+      "swerepo/templates/ci/",
+      "swerepo/rebuild.py"
+    ],
+    "tags": []
+  },
+  "status": "PROPOSED",
+  "origin": {
+    "type": "manual",
+    "text": "Phase 12's design names this rule beside inv_d60c0b08 (each stack's CI commands). Three cases: a Go root, a Rust root with and without a committed lock, and a Go and a Rust service listed with no root project. Against main (0.4) none of them has these jobs; on phase-12/design they pass.",
+    "ref": "ADR-20261208-4d3b"
+  },
+  "verification": {
+    "runner": "pytest",
+    "harness_path": ".seamspec/proposed/inv_1817f049/test_inv_1817f049.py",
+    "harness_sha256": null,
+    "assertion_sha256": null
+  },
+  "adr_id": null,
+  "created_at": "2026-12-08T23:40:29.008819Z",
+  "approved_at": null,
+  "approved_by": null,
+  "superseded_by": null,
+  "status_reason": null,
+  "decided_via": null,
+  "critical": false
+}
