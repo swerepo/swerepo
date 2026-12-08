@@ -11,7 +11,7 @@ SWERepo brings a new or existing Python repository on GitHub up to one engineeri
 
 It shows its plan before it changes anything, never overwrites your own work, and changes GitHub only after you say yes.
 
-> **Status: 0.3.0, Alpha.** The standard may still change before 1.0. The full design is in [SWEREPO-SPEC.md](https://github.com/swerepo/swerepo/blob/main/SWEREPO-SPEC.md).
+> **Status: 0.4.0, Alpha.** The standard may still change before 1.0. The full design is in [SWEREPO-SPEC.md](https://github.com/swerepo/swerepo/blob/main/SWEREPO-SPEC.md).
 
 SWERepo is an independent project. It is not part of, or endorsed by, SWE-agent, SWE-bench or Open SWE.
 

@@ -8,10 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from swerepo import rebuild
+from swerepo import ci, rebuild
 from swerepo.render import TemplateStore
 
 TOOL = Path(__file__).resolve().parent.parent / "tools" / "released_snapshot.py"
+RELEASED = Path(__file__).resolve().parent / "released"
 
 
 @pytest.fixture(scope="module")
@@ -37,15 +38,17 @@ def test_every_input_set_is_kept(tool):
     """Also those that render what another does: which inputs leave a render unchanged was released too (P8-F03)."""
     data = tool.snapshot("0.1.0")
     count = {t: sum(e["template"] == t for e in data["renders"]) for t in {e["template"] for e in data["renders"]}}
-    unprotected = [inputs for inputs in tool._workflows() if not inputs.protected]  # @2 came before Phase 9
+    unprotected = [i for i in tool._workflows() if not i.protected and not _phase_11(i)]  # @2 came before Phase 9
     assert count["ci/workflow@2"] == len(unprotected) and count["ci/pyproject@1"] == 5
-    before_advisory = [inputs for inputs in tool._workflows() if not inputs.copilot_advisory]  # @4 brought it
-    assert count["ci/workflow@3"] == len(before_advisory) and count["ci/workflow@4"] == len(tool._workflows())
+    before_v04 = [inputs for inputs in tool._workflows() if not _phase_11(inputs)]  # @5 alone takes them
+    before_advisory = [inputs for inputs in before_v04 if not inputs.copilot_advisory]  # @4 brought it
+    assert count["ci/workflow@3"] == len(before_advisory) and count["ci/workflow@4"] == len(before_v04)
+    assert count["ci/workflow@5"] == len(tool._workflows())
     assert count["github/dependabot@3"] == len(tool._dependabot())  # assembled in code from 0.3.0 (P10-D13)
     assert count["github/ruleset@1"] == count["github/repo-settings@1"] == len(tool._settings())
     keys = [(e["template"], json.dumps(e["inputs"], sort_keys=True)) for e in data["renders"]]
     assert len(set(keys)) == len(keys)
-    for version in ("ci/workflow@2", "ci/workflow@3", "ci/workflow@4"):
+    for version in ("ci/workflow@2", "ci/workflow@3", "ci/workflow@4", "ci/workflow@5"):
         workflow = [e["fingerprint"] for e in data["renders"] if e["template"] == version]
         assert len(set(workflow)) == len(workflow), version  # each workflow input set reaches a branch of its own
     merges = {e["inputs"]["merge_methods"] for e in data["renders"] if e["template"] == "github/repo-settings@1"}
@@ -82,6 +85,42 @@ def test_it_covers_phase_10(tool):
     )
     assert any(e["inputs"].get("ci_ok") == "false" for e in renders if e["template"].startswith("github/"))
     assert any(e["template"] == "github/dependabot@3" for e in renders)
+
+
+def _phase_11(inputs) -> bool:
+    """Inputs only workflow@5 takes (ADR-20261207-7a95): a Poetry or pip project, no root project, a type check."""
+    managers = {ci.manager_of(inputs.install)} if inputs.root else set()
+    managers |= {ci.manager_of(project.install) for project in inputs.projects}
+    return not inputs.root or bool(inputs.typecheck) or bool(managers - {"uv"})
+
+
+def test_it_covers_phase_11():
+    """Phase 11's inputs reach the released snapshot (release 0.4.0), read from `tests/released/0.4.0.json` itself, so
+    an input set dropped from the file fails here (PR #47 review): a Poetry root and a pip root, no root project with
+    a uv, a Poetry and a pip project listed, the locked rules' project installed by each manager (pip's with `-e`),
+    and the type check (each checker, added to the project or not, mypy's `.`, required and advisory)."""
+    recorded = json.loads((RELEASED / "0.4.0.json").read_text())["renders"]
+    entries = [e for e in recorded if e["template"] == "ci/workflow@5"]
+    workflows = [rebuild.workflow_from(e["inputs"]) for e in entries]
+    assert any(inputs.root and ci.manager_of(inputs.install) == "poetry" for inputs in workflows)
+    assert any(inputs.root and ci.manager_of(inputs.install) == "pip" for inputs in workflows)
+    rootless = [inputs for inputs in workflows if not inputs.root]
+    assert any({ci.manager_of(p.install) for p in inputs.projects} == {"uv", "poetry", "pip"} for inputs in rootless)
+    chosen = [p for inputs in rootless for p in inputs.projects if p.folder == inputs.seamspec_project]
+    assert {ci.manager_of(p.install) for p in chosen} == {"uv", "poetry", "pip"}
+    editable = [e for e in entries if e["inputs"].get("seamspec_project") == "tools/etl"]
+    assert editable and "uv pip install -e tools/etl" in rebuild.rebuild(TemplateStore(), *_entry(editable[0]))
+    assert {inputs.typecheck for inputs in workflows} >= {"ty", "pyright", "mypy"}
+    assert any(inputs.typecheck_advisory for inputs in workflows)
+    assert any(
+        inputs.typecheck and p.typecheck_add for inputs in workflows for p in [inputs.root_project, *inputs.projects]
+    )
+    assert any(p.typecheck_args for inputs in workflows for p in inputs.projects)
+    assert any(p.lint == "gradual" for inputs in workflows for p in inputs.projects)
+
+
+def _entry(entry: dict) -> tuple[str, dict]:
+    return entry["template"], entry["inputs"]
 
 
 def test_it_writes_a_release_once_and_nothing_else(tool, tmp_path: Path, monkeypatch, capsys):
