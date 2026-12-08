@@ -10,7 +10,7 @@
     ],
     "tags": []
   },
-  "status": "LOCKED",
+  "status": "SUPERSEDED",
   "origin": {
     "type": "manual",
     "text": "ADR-20261124-41e9 rule 1 and ADR-20261124-152d (Phase 8, the owner's decision of 2026-11-24): SWERepo never sets up package publishing, and this repository's own release workflow never ships. Tightened by Gemini's design review (P8-D05): the wheel is built in-process with uv_build, and the list of publishing tools is longer. Checked by breaking it: a `release` component, a template naming `twine upload`, and the backend's `data` option putting `tools/` in the wheel each fail the rule. Refreshed after Gemini's implementation review (P8-F04): `uv_build` runs its `uv-build` binary found on PATH, so the test puts this environment's scripts folder first. Refreshed after SeamSpec's reviewer: the published sdist is checked too, and a control run shows `check` with options that exist is not wrong usage. Refreshed again after SeamSpec's reviewer's second read: the build backend is asserted, stray sdist entries are reported (and the archive reading self-checked), and `--help` and the refusal reason are checked for all three commands. That last check found `update --only release` advising `swerepo init --only release`; `update` now checks component names first.",
@@ -18,7 +18,7 @@
   },
   "verification": {
     "runner": "pytest",
-    "harness_path": ".seamspec/tests/test_inv_3f05e701.py",
+    "harness_path": ".seamspec/retired/inv_3f05e701/test_inv_3f05e701.py",
     "harness_sha256": "5c19e93fbb8d95d88cf1fd86434c29616a8f989e452d05b5989b8981ab0905eb",
     "assertion_sha256": "6fbfd8c93384b436828e707a358048a6c90971a7c2325be8210c908af760d719"
   },
@@ -26,8 +26,8 @@
   "created_at": "2026-11-25T05:49:30.821898Z",
   "approved_at": "2026-11-25T08:06:47.291105Z",
   "approved_by": "Vamshidhar Pandrapagada <25401978+vamshidhar-pandrapagada@users.noreply.github.com>",
-  "superseded_by": null,
-  "status_reason": null,
+  "superseded_by": "inv_a3c73b26",
+  "status_reason": "Dependabot #31 moves uv_build to 0.13, which keeps the sdist's original pyproject.toml beside the rewritten one as pyproject.toml.orig, a file inv_3f05e701 refuses. The owner chose to supersede the rule (2026-12-07, ADR-20261207-a962): inv_a3c73b26 keeps everything it guards and allows pyproject.toml.orig only as this repository's own pyproject.toml, byte for byte.",
   "decided_via": "terminal",
   "critical": true
 }
