@@ -20,7 +20,7 @@ What is being built now and next. The log of what each change did is in [progres
 
 - **A trial on an organisation's repository** (CodeQL's setup and an organisation's enforced settings), left until after the 0.3.0 release (the owner, 2026-12-07).
 - **Dependabot,** left open until after the 0.3.0 release, now next (the owner, 2026-12-06):
-  - [#31](https://github.com/swerepo/swerepo/pull/31): `uv_build` 0.13 adds `pyproject.toml.orig` to the sdist, which `inv_3f05e701` refuses: keep it out of the sdist, or supersede the rule (the owner's decision);
+  - [#31](https://github.com/swerepo/swerepo/pull/31): `uv_build` 0.13 adds `pyproject.toml.orig` to the sdist, which `inv_3f05e701` refuses. The owner superseded the rule (ADR-20261207-a962): `inv_a3c73b26` allows the file only as the repository's own `pyproject.toml`; once this merges, #31 is rebased;
   - [#12](https://github.com/swerepo/swerepo/pull/12): its CI ran with the old `copilot-review` job and needs a fresh run (`@dependabot rebase`).
 - **v0.4: Phases 11 and 12** (moved from v0.3 by ADR-20261204-a8d1), with monorepo CI without a root `pyproject.toml` in Phase 11. SeamSpec's OpenSpec importer is no longer in Phase 12: it is under Later, with no phase (ADR-20261206-d2d7).
 - **v0.5: Phase 13,** Go and Rust stacks (spec §20).
