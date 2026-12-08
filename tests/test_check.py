@@ -81,7 +81,7 @@ def test_a_repository_that_meets_the_standard(repo: Path):
     unknown = [f.message for f in report.findings if f.status == UNKNOWN]
     # honest about what isn't checked: only GitHub that gh alone can read (never in tests); standard 1 has no check
     # left for a later phase (ADR-20261124-152d)
-    assert unknown and all("can't tell (needs gh" in m for m in unknown)
+    assert unknown and all("can't tell (no GitHub repository yet)" in m for m in unknown)  # the real reason
     assert report.components == list(COMPONENTS)  # all six, none placeholders
     assert report.next_step() is None
 

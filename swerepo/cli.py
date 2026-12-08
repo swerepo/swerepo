@@ -44,6 +44,7 @@ from swerepo.init import (
     code_owner_refusal,
     contact_default,
     contact_problem,
+    joined,
     make_plan,
     noreply_warning,
     repository_private,
@@ -343,8 +344,8 @@ def _seamspec_after(plan, path: Path, interactive: bool) -> list[str]:
         if found:
             subprocess.run([found, "review"], cwd=path.resolve(), check=False)  # the person decides there
     elif ids and runner:  # without the runner, apply_seamspec's own line already said what to run (P8-T03)
-        lines.append(f"Next: {seamspec_steps(path.resolve())}, to approve or reject each proposed rule (SWERepo "
-                     "never approves)")  # fmt: skip
+        steps = joined(seamspec_steps(path.resolve()))
+        lines.append(f"Next: {steps}, to approve or reject each proposed rule (SWERepo never approves)")
     written = write_earned_spec(path) if plan.seamspec_spec else None  # only when the plan holds it (review P7-F08)
     if written:
         lines.append(written)
@@ -898,12 +899,14 @@ def _reminder(
         folder=_elsewhere(path),
         release=plan.release_branches,
         ask_copilot_release=_copilot_wait(path) and not plan.copilot_on_release,
+        # rules SeamSpec still holds as proposed, in a run that set SeamSpec up or proposed them: approved, and the
+        # earned spec refreshed, before the commit, so CI's spec check passes (review P8-T, change 2; P8-T03)
+        approve=seamspec_steps(root)
+        if "seamspec" in plan.components and (root / ssc.CONFIG).is_file() and ssc.Ledger.read(root).waiting()
+        else None,
+        verify=plan.verify if {"ci", "agents"} & set(plan.components) else None,  # trials after PR #41, finding 10
+        dependency_review="ci" in plan.components and (root / standard.CI_WORKFLOW).is_file(),  # finding 8
     )
-    # rules SeamSpec still holds as proposed, in a run that set SeamSpec up or proposed them: approved, and the earned
-    # spec refreshed, before the commit, so CI's spec check passes (review P8-T, change 2; P8-T03)
-    if "seamspec" in plan.components and (root / ssc.CONFIG).is_file() and ssc.Ledger.read(root).waiting():
-        step = f"approve SeamSpec's rules, then refresh the earned spec, before committing: {seamspec_steps(root)}"
-        reminder.before.insert(0, step)
     return reminder
 
 

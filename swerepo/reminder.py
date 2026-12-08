@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import shlex
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -54,8 +55,21 @@ class Reminder:
                     lines.append(f"    {step}")
                     continue
                 number += 1
-                lines.append(f"    {number}. {_command(step, colour)}")
+                first, *more = step.split("\n")
+                if not more:
+                    lines.append(f"    {number}. {_command(step, colour)}")
+                    continue
+                head, _, command = first.rpartition(": ")  # one command a line, under the step (see `commands`)
+                lines.append(f"    {number}. {head}:")
+                lines += [f"       {_style(run, colour)}" for run in (command, *more)]
         return lines
+
+
+def commands(label: str, runs: list[str]) -> str:
+    """A step whose commands each get a line of their own, so each is copied whole: never joined with a comma or a
+    "then", which a paste carries into the shell (findings 1 and 10 of the trials after PR #41). `--json` keeps the
+    step as one string, its commands after the label's ': ', one a line."""
+    return f"{label}: " + "\n".join(runs)
 
 
 def colour_ok(*, as_json: bool) -> bool:
@@ -103,6 +117,9 @@ def build(
     folder: str | None = None,
     release: list[str] | None = None,
     ask_copilot_release: bool = False,
+    approve: list[str] | None = None,
+    verify: list[str] | None = None,
+    dependency_review: bool = False,
 ) -> Reminder:
     """The steps left. `branch`: the branch the files were written on (None: a detached HEAD). `github_waits`:
     GitHub's settings aren't all applied (waiting, held, declined, or `gh` missing). `github_left`: each change not
@@ -112,43 +129,75 @@ def build(
     branch, none of which takes a commit of its own; `integration`: the one the pull request merges into (Phase 9).
     `slug` and `folder`: the repository on GitHub and where to `cd` first, for the merge commands; `release`: the
     release branches, in order; `ask_copilot_release`: Copilot is required and no active rule asks for it on the
-    first release branch yet, so its first pull request needs the review asked by hand (review P10-D, change B.3)."""
+    first release branch yet, so its first pull request needs the review asked by hand (review P10-D, change B.3).
+    `approve`: SeamSpec's steps for the rules it still holds as proposed; `verify`: the commands that check the
+    setup, `swerepo check` added last; `dependency_review`: CI runs dependency-review, which needs GitHub's dependency
+    graph, on before the pull request's first run. In order (the trials after PR #41): what to add (the tools CI
+    runs), SeamSpec's rules, the check, then the commit, push and pull request."""
     kept = protected or [default_branch]
     reminder = Reminder()
     there = f"cd {shlex.quote(folder)} && " if folder else ""
     repo = f" --repo {shlex.quote(slug)}" if slug else ""
     back = ""  # after a pull request merges: back to the branch it merged into, up to date (change B.2)
+    prep = list(dict.fromkeys(before_merge))  # what to add first: the tools CI runs, a first test (finding 2)
+    if approve:
+        prep.append(commands("approve SeamSpec's rules, then refresh the earned spec", [*approve]))
+    if verify and wrote_files:
+        label = "check it works, with the commands AGENTS.md lists (swerepo check: what waits for GitHub shows until "
+        label += "its step)"
+        prep.append(commands(label, [*verify, "swerepo check"]))
     if not wrote_files:  # nothing to commit, so no commit, push or pull request to suggest (review P8-S11)
         reminder.nothing_written = True
     elif command == "init" and not has_commits:  # a new repository: its first commit goes straight to the branch
         reminder.new_repository = True
-        reminder.before.append(f"commit these files on {default_branch} (the one commit straight to it)")
+        reminder.before += prep
+        reminder.before.append(commands(f"commit these files on {default_branch} (the one commit straight to it)",
+                                        ["git add -A", "git commit"]))  # fmt: skip
         if github_remote or has_origin:  # an empty repository already set as origin (review P8-S05)
             reminder.before.append(f"push it: git push -u origin {shlex.quote(default_branch)}")
         else:
             reminder.before.append("create the repository and push: gh repo create --source . --push")
     else:
+        reminder.before += prep
         if branch is None or branch in kept:
             here = branch if branch in kept and branch != default_branch else default_branch or "the default branch"
-            reminder.before.append(f"commit on a branch, not on {here}: "
-                                   "git switch -c <name>, then git add -A, git commit")  # fmt: skip
+            reminder.before.append(commands(f"commit on a branch, not on {here}",
+                                            ["git switch -c <name>", "git add -A", "git commit"]))  # fmt: skip
         else:
-            reminder.before.append(f"review and commit on {branch}: git status, git diff, git add -A, git commit")
+            reminder.before.append(commands(f"review and commit on {branch}",
+                                            ["git status", "git diff", "git add -A", "git commit"]))  # fmt: skip
         where = branch if branch and branch not in kept else "<name>"
         push = shlex.quote(where) if where != "<name>" else where  # safe to paste (Copilot on PR #26)
+        target = shlex.quote(integration or default_branch)
         if github_remote and pr_command:  # one ready command, so gh asks nothing (review P8-R, change 7)
             reminder.before.append(f"push and open the pull request: {pr_command}")
+        elif github_remote:
+            reminder.before.append(commands("push and open the pull request",
+                                            [f"git push -u origin {push}", "gh pr create"]))  # fmt: skip
+        elif has_origin:
+            reminder.before.append(f"push it and open a pull request: git push -u origin {push}")
+        else:  # no GitHub repository yet: its default branch first, then what CI needs before the first run
+            # with --path, each command runs in that folder, in a subshell, so none moves the shell (Copilot on #42)
+            def inside(run: str) -> str:
+                return f"({there}{run})" if folder else run
+
+            reminder.before += _first_push(default_branch, integration, push, target, inside)
+            if dependency_review and github_waits:  # finding 8: the setup pull request's first run failed ci-ok
+                # GitHub's settings are written only with --apply-github when nothing asks (Copilot on PR #42)
+                how_now = "swerepo init --only github" + ("" if interactive else " --yes --apply-github")
+                reminder.before.append(f"turn on Dependabot alerts, and with them the dependency graph CI's "
+                                       f"dependency-review needs, before CI runs: {inside(how_now)}")  # fmt: skip
+            opening = inside(f"gh pr create --base {target} --head {push} --fill")
+            reminder.before.append(f"open the pull request: {opening}")
+            merging = inside(f"gh pr merge {push} --squash")
+            reminder.before.append(f"once CI passes, merge it with Squash and merge: {merging}")
+        if github_remote and pr_command:
             # the merge method, before the ruleset limits it: GitHub offers a merge commit first (change B.1)
             reminder.before.append(f"once CI passes, merge it with Squash and merge: {there}gh pr merge {push}{repo} "
                                    "--squash")  # fmt: skip
-        elif github_remote:
-            reminder.before.append(f"push and open the pull request: git push -u origin {push}, gh pr create")
-        elif has_origin:
-            reminder.before.append(f"push it and open a pull request: git push -u origin {push}")
-        else:
-            reminder.before.append("push it and open a pull request")
         back = f"{there}git switch {shlex.quote(integration or default_branch)} && git pull && "
-    reminder.before += list(dict.fromkeys(before_merge))
+    if not wrote_files:
+        reminder.before += prep
     reminder.before += [f"({aside})" for aside in asides]
     how = "swerepo init --only github" if interactive else "swerepo init --only github --yes --apply-github"
     left = github_left or {}
@@ -171,6 +220,22 @@ def build(
             reminder.after.append(f"{GITHUB_STEP}: {back}{how}")
     reminder.after += [f"by hand: {step}" for step in dict.fromkeys(by_hand)]
     return reminder
+
+
+def _first_push(default_branch: str, integration: str, push: str, target: str,
+                inside: Callable[[str], str]) -> list[str]:  # fmt: skip
+    """Putting a repository on GitHub for its setup pull request: the default branch pushed first, so GitHub keeps it
+    as the default (the branch pushed first becomes it), then the integration branch, then this one. Private by
+    default; a public repository, or a paid plan, takes rulesets (spec §12)."""
+    default = shlex.quote(default_branch)
+    runs = ["gh repo create --source . --remote origin --private", f"git push -u origin {default}"]
+    if integration and integration != default_branch:
+        runs.append(f"git push -u origin {target}")
+    runs.append(f"git push -u origin {push}")
+    runs = [inside(run) for run in runs]
+    label = (f"put it on GitHub, {default_branch} first so it stays the default branch (--public instead of --private "
+             "on GitHub Free, where rulesets need a public repository)")  # fmt: skip
+    return [commands(label, runs)]
 
 
 def _release_steps(integration: str, release: list[str], how: str, there: str, repo: str, *,
