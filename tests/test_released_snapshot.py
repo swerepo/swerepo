@@ -66,6 +66,24 @@ def test_it_covers_protected_branches_and_copilot_on_every_push(tool):
     assert any(e["inputs"].get("merge_refs", "[]") != "[]" for e in renders if e["template"].startswith("github/"))
 
 
+def test_it_covers_phase_10(tool):
+    """Phase 10's inputs reach the snapshot (release 0.3.0): Copilot's review as advice in the workflow and the
+    rulesets, a ruleset without `ci-ok` (alone and beside a check of the person's own), and Dependabot for several
+    folders and both ecosystems."""
+    assert any(inputs.copilot_advisory for inputs in tool._workflows())
+    assert any(settings.copilot_advisory for settings in tool._settings())
+    assert any(not settings.ci_ok and not settings.extra_checks for settings in tool._settings())
+    assert any(not settings.ci_ok and settings.extra_checks for settings in tool._settings())
+    assert any(len(folders.get("uv", [])) > 1 for folders in tool._dependabot())
+    assert any({"uv", "pip"} <= set(folders) for folders in tool._dependabot())
+    renders = tool.snapshot("0.3.0")["renders"]
+    assert any(
+        e["inputs"].get("copilot_advisory") == "true" for e in renders if e["template"].startswith("ci/workflow@")
+    )
+    assert any(e["inputs"].get("ci_ok") == "false" for e in renders if e["template"].startswith("github/"))
+    assert any(e["template"] == "github/dependabot@3" for e in renders)
+
+
 def test_it_writes_a_release_once_and_nothing_else(tool, tmp_path: Path, monkeypatch, capsys):
     monkeypatch.setattr(tool, "ROOT", tmp_path)
     monkeypatch.setattr(tool, "FOLDER", tmp_path / "tests" / "released")
