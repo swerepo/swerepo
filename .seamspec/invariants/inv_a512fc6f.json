@@ -1,0 +1,41 @@
+{
+  "schema_version": "1",
+  "id": "inv_a512fc6f",
+  "title": "Services keep their own ADRs and specs when asked, and each is checked",
+  "assertion": "In a monorepo with a root `pyproject.toml` and two listed projects (`swerepo init --only docs --projects services/orders,services/payments --yes`), nothing is written in the project folders without `--service-docs` (each one's file list is unchanged), and `swerepo adr new --scope <project>` exits 2 writing nothing. With `--service-docs`, each project gets `docs/adr/README.md` with the index markers, `docs/adr/TEMPLATE.md` and `SPEC.md`, the root `SPEC.md` links each project's spec, and a second run says \"Nothing to do.\". `swerepo adr new --scope services/orders \"…\"` creates the ADR in `services/orders/docs/adr/` and lists it in that index only, not in the root's index nor another project's, none at the root or in the other project; an unlisted project exits 2. `swerepo check --only docs --json` reports `docs.adr.<project>`, `docs.adr-index.<project>` and `docs.spec.<project>` ok for each; an ADR file missing from a project's index makes its `docs.adr-index.<project>` missing, and a deleted project spec its `docs.spec.<project>`; `swerepo adr index` (no `--scope`) lists the file and the finding is ok again. On a branch, with `check --base main`, a new dependency in each project's `pyproject.toml` is `pr.dependencies.<project>` missing for each; an ADR added in one project's folder satisfies that project only, and one added in the root's ADR folder satisfies the other. With no pyproject.toml at the root, a full `init --projects --service-docs` records the projects and writes swerepo-ci.yml with each listed project's lint, test and test-macos jobs and none for the root: a second run says \"Nothing to do.\", `adr new --scope` works and `check` finds each project's ADR folder, index and spec ok. A service whose ADRs already live in a folder of its own (`doc/decisions`, its own file names, no SWERepo index) keeps it: nothing is written there or in its `docs/adr`, `check` counts its records and asks for no index there, `adr index` leaves it unchanged, and a second run has nothing to do.",
+  "scope": {
+    "paths": [
+      "swerepo/init.py",
+      "swerepo/cli.py",
+      "swerepo/adr.py",
+      "swerepo/check.py",
+      "swerepo/prrules.py",
+      "swerepo/state.py",
+      "swerepo/spec.py",
+      "swerepo/templates/docs/",
+      "swerepo/detect.py",
+      "swerepo/seamspec_component.py"
+    ],
+    "tags": []
+  },
+  "status": "LOCKED",
+  "origin": {
+    "type": "manual",
+    "text": "Replaces inv_9f582759 (Phase 11, ADR-20261207-7a95 change A, accepted in design review P11-D): a monorepo without a root project now gets swerepo-ci.yml for its listed projects, so the rootless case expects that workflow, with no root jobs, instead of none. Every other check of inv_9f582759 is unchanged.",
+    "ref": "ADR-20261207-7a95"
+  },
+  "verification": {
+    "runner": "pytest",
+    "harness_path": ".seamspec/tests/test_inv_a512fc6f.py",
+    "harness_sha256": "845885cf457aae24246a06206c51e4f9238f6fe3ae9bdc3bee7e2337fdcbac92",
+    "assertion_sha256": "62b1096f5cd6e4e1deb803484a24f95a8e299eadd6efb2ad418fff68115bfee7"
+  },
+  "adr_id": null,
+  "created_at": "2026-12-08T04:56:13.383063Z",
+  "approved_at": "2026-12-08T07:57:20.842642Z",
+  "approved_by": "Vamshidhar Pandrapagada <25401978+vamshidhar-pandrapagada@users.noreply.github.com>",
+  "superseded_by": null,
+  "status_reason": null,
+  "decided_via": "terminal",
+  "critical": false
+}

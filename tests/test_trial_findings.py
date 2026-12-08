@@ -114,23 +114,27 @@ def test_check_names_how_to_create_the_repository_default_branch_first(shop: Pat
     assert "gh repo create --source . --remote origin --private && git push -u origin main" in fix
 
 
-def test_a_repository_without_a_root_project_says_ci_waits(tmp_path: Path):
-    """Finding 9: with no root project, `ci` was never written nor recorded, and check said `ci – not chosen`, as if
-    the person had declined it, never that nothing tests the services on pull requests."""
+def test_a_repository_set_up_without_ci_is_told_how_to_add_it(tmp_path: Path):
+    """Finding 9: with no root project, 0.3 never wrote nor recorded `ci`, and check said `ci – not chosen`, as if
+    the person had declined it, never that nothing tests the services on pull requests. From 0.4 the fix writes the
+    services' CI (review P11-D02 point 6); a warning, so the upgrade itself fails nothing."""
     files = {**_in(ORDERS, _service("orders")), **_in(PAYMENTS, _service("payments")),
              "services/harness/Cargo.toml": '[package]\nname = "harness"\n'}  # fmt: skip
     root = make(git_init(tmp_path / "rootless"), files)
-    done = _cli("init", "--path", str(root), "--projects", f"{ORDERS},{PAYMENTS}", "--editors", "none", "--mode",
-                "solo", "--code-owner", "none", "--no-seamspec", "--no-copilot-review", "--yes")  # fmt: skip
+    setup = ["--path", str(root), "--projects", f"{ORDERS},{PAYMENTS}", "--mode", "solo", "--code-owner", "none",
+             "--no-seamspec", "--no-copilot-review", "--yes"]  # fmt: skip
+    done = _cli("init", "--only", "docs,agents,github", "--editors", "none", *setup)  # what 0.3 recorded
     assert done.exit_code == 0, done.output
     found = _findings(root)
     assert "ci.chosen" not in found
     workflow = found["ci.workflow"]
     assert workflow["status"] == "missing" and not workflow["blocking"]
-    assert "v0.4" in workflow["message"]
     for folder in (ORDERS, PAYMENTS, "services/harness"):
         assert f"{folder}/" in workflow["message"]
-    assert "AGENTS.md" in workflow["fix"]
+    assert workflow["fix"] == "swerepo init --only ci,github"
+    done = _cli("init", "--only", "ci,github", *setup)
+    assert done.exit_code == 0, done.output
+    assert _findings(root)["ci.workflow"]["status"] == "ok"
 
 
 def test_a_workspace_member_is_named(tmp_path: Path):
@@ -257,8 +261,9 @@ def test_a_rootless_repositorys_own_workflow_is_named_not_said_missing(tmp_path:
                 f"      - uses: actions/checkout@v4\n      - run: uv run --directory {ORDERS} pytest\n")  # fmt: skip
     files = {**_in(ORDERS, _service("orders")), ".github/workflows/test.yml": workflow}
     root = make(git_init(tmp_path / "rootless"), files)
-    done = _cli("init", "--path", str(root), "--projects", ORDERS, "--editors", "none", "--mode", "solo",
-                "--code-owner", "none", "--no-seamspec", "--no-copilot-review", "--yes")  # fmt: skip
+    done = _cli("init", "--path", str(root), "--only", "docs,agents,github", "--projects", ORDERS, "--editors",
+                "none", "--mode", "solo", "--code-owner", "none", "--no-seamspec", "--no-copilot-review",
+                "--yes")  # fmt: skip
     assert done.exit_code == 0, done.output
     found = _findings(root)["ci.workflow"]
     assert "test.yml runs pytest" in found["message"] and "nothing tests" not in found["message"]

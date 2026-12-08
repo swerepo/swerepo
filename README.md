@@ -101,9 +101,9 @@ Six components. Each is optional: `--only ci,github` picks some, `--no-seamspec`
 
 | Component | What you get |
 |---|---|
-| `docs` | `SPEC.md` (what the project does), decision records in `docs/adr/` with a generated index, a progress log (`docs/PROGRESS.md` and one entry per change in `docs/progress/`), `CHANGELOG.md`, `CONTRIBUTING.md` |
-| `agents` | `AGENTS.md` with the working rules and the project's commands, read by Cursor, VS Code Copilot and Antigravity; `CLAUDE.md` (Claude Code) and `GEMINI.md` (Antigravity, Gemini CLI) pointing to it, only for the editors you use; four runbooks for agents in `docs/agents/` |
-| `ci` | `.github/workflows/swerepo-ci.yml`, and ruff and pytest settings in a marked block at the end of `pyproject.toml` where you have none: lint (ruff, your own linters, or a gradual move to ruff for a codebase never linted), tests on every Python version `requires-python` allows, macOS on pushes, a workflow audit (zizmor), dependency review, SeamSpec's locked rules, Copilot's review, and one required check, `ci-ok`, which fails if any job didn't do what it should |
+| `docs` | `SPEC.md` (what the project does), decision records in `docs/adr/` with a generated index, a progress log (`docs/PROGRESS.md` and one entry per change in `docs/progress/`, `swerepo progress new "Title"` writes it), `CHANGELOG.md` (or, with `--changelog-fragments`, one file per change in `changelog.d/`), `CONTRIBUTING.md` |
+| `agents` | `AGENTS.md` with the working rules and the project's commands, read by Cursor, VS Code Copilot and Antigravity; `CLAUDE.md` (Claude Code) and `GEMINI.md` (Antigravity, Gemini CLI) pointing to it, only for the editors you use; four runbooks for agents in `docs/agents/`, and a command for each in every editor you use (`/swerepo:prepare-pr` in Claude Code and Gemini CLI, a prompt file in VS Code, a skill in Antigravity) |
+| `ci` | `.github/workflows/swerepo-ci.yml`, and ruff and pytest settings in a marked block at the end of `pyproject.toml` where you have none: lint (ruff, your own linters, or a gradual move to ruff for a codebase never linted), tests on every Python version `requires-python` allows, for uv, Poetry and pip projects alike, an optional type check (`--typecheck ty`, `pyright` or `mypy`), macOS on pushes, a workflow audit (zizmor), dependency review, SeamSpec's locked rules, Copilot's review, and one required check, `ci-ok`, which fails if any job didn't do what it should |
 | `security` | `SECURITY.md` (GitHub's private vulnerability reporting on a public repository; else an email address or a link to your team's page), a privacy scan for personal email addresses, home-folder paths and obvious secrets (by file and line, never what was found), run in CI by `.github/workflows/swerepo-privacy.yml`, a `.gitignore` block, and `swerepo hook install` for a pre-push hook that refuses such a push |
 | `github` | the branch rulesets and merge settings as code in `.github/swerepo/`, applied through `gh`; Dependabot's alerts and security updates, private vulnerability reporting, secret scanning and push protection, each turned on after your yes; Dependabot (each new version once it is a week old; Python's minor and patch updates as one pull request); Copilot review instructions; pull request and issue templates; CODEOWNERS for governance files |
 | `seamspec` | SeamSpec set up for your editors, four hygiene rules proposed (no personal data, the ADR index, the changelog's `[Unreleased]`, CI still running the tests), and `docs/EARNED_SPEC.md`, the readable list of the rules in force |
@@ -133,7 +133,7 @@ The default follows who owns the repository: `solo` for a personal account, `tea
 
 A repository with several Python projects, such as `services/orders/` and `services/payments/`, names them with `--projects services/orders,services/payments`. Each gets its own lint and test jobs in CI, its own commands in `AGENTS.md` and `CONTRIBUTING.md` (the root's tests leave its folder out), and Dependabot for its folder. `--service-docs` also gives each one its own ADRs (`swerepo adr new --scope services/orders "Title"`), `SPEC.md` and progress (`swerepo progress --scope services/orders`), while decisions across services stay at the root. Add a service later by listing it again with `--projects`; `swerepo check` says when one is missing.
 
-Without a `pyproject.toml` at the root, CI for the services comes in 0.4: `check` says so, and the ruleset doesn't wait for a check nothing would report. Projects in other languages are named, with when their language comes (TypeScript in 0.4, Go and Rust in 0.5).
+Without a project at the root, CI holds only the services' jobs, each with its macOS tests, and `ci-ok` is required as usual; a service can be a uv, Poetry or `requirements.txt` project. Projects in other languages are named, with when their language comes (Go and Rust in 0.5, TypeScript in 0.7).
 
 ## Locked rules with SeamSpec
 
@@ -194,13 +194,14 @@ In repositories set up with a released SWERepo, CI's `governance` job runs `swer
 
 | Command | What it does |
 |---|---|
-| `swerepo init` | set a repository up (`--only`, `--no-<component>`, `--mode`, `--code-owner`, `--no-copilot-review`, `--copilot-review-on-push`, `--copilot-advisory`, `--protected-branches`, `--projects`, `--service-docs`, `--editors`, `--dry-run`, `--yes`, `--apply-github`, `--json`) |
+| `swerepo init` | set a repository up (`--only`, `--no-<component>`, `--mode`, `--code-owner`, `--no-copilot-review`, `--copilot-review-on-push`, `--copilot-advisory`, `--protected-branches`, `--projects`, `--service-docs`, `--editors`, `--typecheck`, `--typecheck-enforce`, `--changelog-fragments`, `--dry-run`, `--yes`, `--apply-github`, `--json`) |
 | `swerepo check` | report what the repository meets and misses (`--only`, `--json`, `--ci`, `--base`) |
 | `swerepo update` (`-u`) | bring what SWERepo wrote up to the current standard (`--only`, `--dry-run`, `--yes`, `--merge`, `--apply-github`, `--protected-branches`) |
 | `swerepo diff` | the merge `update` would make in files you edited |
 | `swerepo status` | components, mode, versions, and files by state |
 | `swerepo adr new "Title"` / `adr index` | a new decision record from the template (`--scope` for a service's own); regenerate the ADR index |
-| `swerepo progress` | Now, Next and the latest progress entries (`--scope` for a service's own) |
+| `swerepo progress` / `progress new "Title"` | Now, Next and the latest progress entries; this pull request's entry, from the template (`--scope` for a service's own) |
+| `swerepo changelog new "Line" --type added` / `changelog release <version>` | with `--changelog-fragments`: a fragment for this pull request; all of them into a new `CHANGELOG.md` section |
 | `swerepo threads <pr>` | a pull request's open review threads, read-only |
 | `swerepo privacy` | the privacy scan, on its own |
 | `swerepo hook install` | the pre-push privacy hook |

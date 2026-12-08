@@ -1,0 +1,35 @@
+{
+  "schema_version": "1",
+  "id": "inv_d60c0b08",
+  "title": "CI installs and tests every kind of Python project, wherever it sits, with uv as the only installer",
+  "assertion": "In the swerepo-ci.yml that `swerepo init` writes, a uv project's test job runs `uv sync --locked` and `uv run pytest`; a Poetry project's runs `uv venv`, a pinned `uvx poetry@<version> install` and `uvx poetry@<version> run pytest`, with `VIRTUAL_ENV` set to its own `.venv` as an absolute `${{ github.workspace }}` path; a pip project's runs `uv venv`, `uv pip install -r requirements.txt`, pytest added at a pinned version when the requirements don't list it, and `uv run --no-project python -m pytest`. This holds for a project at the root and for each listed project, with a root project and without one. No command in the workflow, including the type-check jobs on Poetry and pip projects, the governance job, and the locked rules' job installing a listed Poetry project, installs packages with pip (any spelling: pip3, pip3.12, python -m pip, options before install), pipx, poetry, brew or apt.",
+  "scope": {
+    "paths": [
+      "swerepo/ci.py",
+      "swerepo/init.py",
+      "swerepo/templates/ci/",
+      "swerepo/templates/seamspec/"
+    ],
+    "tags": []
+  },
+  "status": "LOCKED",
+  "origin": {
+    "type": "manual",
+    "text": "Phase 11, ADR-20261207-7a95 change B (accepted in design review P11-D). Replaces the proposal inv_2ded779c, strengthened after SeamSpec's reviewer found its installer scan skipped the type-check, governance and rootless workflows, and listed uv and pip projects.",
+    "ref": null
+  },
+  "verification": {
+    "runner": "pytest",
+    "harness_path": ".seamspec/tests/test_inv_d60c0b08.py",
+    "harness_sha256": "f2f247b1a5d696e6ab50bc6ca3977b0f1fbb0a8e5625399b5d6a5d5f72895341",
+    "assertion_sha256": "ce7a862ff2b73f0bc77918063b05dfb4f4a9a9ae1ca8d91e6c4fbfa8d486d7bc"
+  },
+  "adr_id": null,
+  "created_at": "2026-12-08T06:37:07.059353Z",
+  "approved_at": "2026-12-08T07:59:17.862785Z",
+  "approved_by": "Vamshidhar Pandrapagada <25401978+vamshidhar-pandrapagada@users.noreply.github.com>",
+  "superseded_by": null,
+  "status_reason": null,
+  "decided_via": "terminal",
+  "critical": false
+}

@@ -6,6 +6,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from swerepo import ci
 from swerepo.detect import Detection
 
 
@@ -25,12 +26,20 @@ TOOLS = frozenset({"pytest", "ruff", *_KEPT_LINT})  # the only tools the command
 def commands(
     root: Path, detection: Detection, adopted_linters: list[str] | None = None, lint_mode: str | None = None
 ) -> dict[str, list[str]]:
-    """The commands agents and people run, from what the project uses (spec §6.6): uv by default, poetry
-    when it has a poetry.lock, a Makefile's `install`, `test` and `lint` targets when it has them, and the
-    linters recorded under `[adopted] linters` (as `check` reads them) before the detected ones. `lint_mode`
-    (the `ci` component's choice) decides between ruff and kept linters, the same on every run (P4-F07)."""
-    poetry = (root / "poetry.lock").is_file() and not (root / "uv.lock").is_file()
-    runner, install = ("poetry run", "poetry install") if poetry else ("uv run", "uv sync")
+    """The commands agents and people run, from what the project uses (spec §6.6): its package manager as CI finds it
+    (uv by default, Poetry, or pip through `uv venv` and `uv pip`; ADR-20261207-7a95, change B), a Makefile's
+    `install`, `test` and `lint` targets when it has them, and the linters recorded under `[adopted] linters` (as
+    `check` reads them) before the detected ones. `lint_mode` (the `ci` component's choice) decides between ruff and
+    kept linters, the same on every run (P4-F07)."""
+    kind = ci.manager(root)
+    pytest = "pytest"
+    if kind == "poetry":
+        runner, install = "poetry run", "poetry install"
+    elif kind == "pip":  # its own code imports through `python -m` (review P11-D03 point 3)
+        runner, install = "uv run --no-project", ci.install_command(root)[0] or "uv venv"
+        pytest = "python -m pytest"
+    else:
+        runner, install = "uv run", "uv sync"
     linters = set(adopted_linters) if adopted_linters else {linter.name for linter in detection.linters}
     if lint_mode == "gradual":
         files = "--force-exclude <changed .py files>"
@@ -42,7 +51,7 @@ def commands(
     targets = make_targets(root)
     return {
         "install": ["make install" if "install" in targets else install],
-        "test": ["make test" if "test" in targets else f"{runner} pytest"],
+        "test": ["make test" if "test" in targets else f"{runner} {pytest}"],
         "lint": ["make lint"] if "lint" in targets else lint,
         "check": ["swerepo check"],
     }

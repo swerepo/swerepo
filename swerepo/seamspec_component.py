@@ -23,6 +23,7 @@ from pathlib import Path
 
 from packaging.version import InvalidVersion, Version
 
+from swerepo import ci
 from swerepo.blocks import ADR_INDEX, inside
 from swerepo.fingerprint import HTML, BlockError, find_block
 from swerepo.state import HYGIENE_RULES
@@ -89,11 +90,13 @@ HYGIENE = {
             "to be recorded before a release.",
             ("CHANGELOG.md",),
         ),
-        Hygiene(
-            "ci-tests", "ci", 1,
+        Hygiene(  # @2: Poetry and pip projects' test commands, and no root test job without a root project (P11-D05)
+            "ci-tests", "ci", 2,
             "CI still runs the tests, and ci-ok still needs them",
-            "In .github/workflows/swerepo-ci.yml, a test job, and a test-<project> job for every folder in "
-            ".swerepo.toml's [projects] listed, each runs `uv run pytest` as a command of its own at the top of its "
+            "In .github/workflows/swerepo-ci.yml, a test job when the root holds a Python project (or nothing is "
+            "listed), and a test-<project> job for every folder in .swerepo.toml's [projects] listed, each runs "
+            "pytest through its package manager (uv run [options] pytest, uv run --no-project python -m pytest, uvx "
+            "poetry@<version> run pytest) as a command of its own at the top of its "
             "step's script, is not switched off (if: false) and not allowed to fail (continue-on-error: true) at job "
             "or step level, and isn't masked (||, ;, a pipe, &, --version, --help, --collect-only, && unless it is "
             "the script's last command). ci-ok's needs names each of them, and ci-ok still fails when one fails: it "
@@ -101,7 +104,8 @@ HYGIENE = {
             "${{ toJSON(needs) }}) into a variable and then runs `if [ -n \"$var\" ]; then` with a non-zero `exit` "
             "before any other. Both steps stop at their first failing command: GitHub's own bash or sh, no set +e, "
             "and no exit before them.",
-            (".github/workflows/swerepo-ci.yml", ".swerepo.toml"),
+            (".github/workflows/swerepo-ci.yml", ".swerepo.toml", "pyproject.toml", "requirements.txt", "setup.py",
+             "poetry.lock"),
         ),
     )
 }  # fmt: skip
@@ -227,6 +231,23 @@ def applies(root: Path, name: str, adr_dir: str, services: list[str] | tuple[str
     if name == "ci-tests":
         return _text(root, ".github/workflows/swerepo-ci.yml") is not None
     return True
+
+
+def outgrown(root: Path, name: str, listed: list[str], services: list[str]) -> str | None:
+    """Why the earlier version of a hygiene rule, locked here, no longer covers this repository, or None while it still
+    does: adr-index@1 checks the root's ADR index only (PR #40 review); ci-tests@1 asks for a root test job running
+    `uv run pytest` (review P11-D05). Said after "the locked rule"."""
+    if name == "adr-index" and services:
+        return "checks only the root's ADR index, not the listed projects'"
+    if name != "ci-tests":
+        return None
+    if listed and ci.install_command(root)[0] is None:
+        return "asks for a root test job, and this repository has no root project"
+    others = [folder for folder in (".", *listed) if ci.manager(root, folder) in ("poetry", "pip")]
+    if not others:
+        return None
+    where = ", ".join("the root" if folder == "." else f"{folder}/" for folder in others)
+    return f"accepts only `uv run pytest`, and Poetry or pip runs the tests of {where}"
 
 
 def safe_target(root: Path, path: str) -> bool:

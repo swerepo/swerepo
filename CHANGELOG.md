@@ -4,6 +4,25 @@ All notable changes to this project are documented here. The format is based on 
 
 ## [Unreleased]
 
+### Added
+
+- **CI for monorepos without a root project:** with no project at the root, `swerepo-ci.yml` holds each listed project's lint, test and macOS jobs, and `ci-ok` is the required check again. The locked rules run in a root `.venv`; `[seamspec] project` installs one service into it for rules that import its code. A repository set up with 0.3 that way is told by `check` to run `swerepo init --only ci,github` (a warning).
+- **Poetry and `requirements.txt` projects in CI,** at the root or listed: Poetry through `uvx poetry@<pin>` and pip projects through `uv venv` and `uv pip install`, so uv stays the only installer on the runner. `AGENTS.md`, `CONTRIBUTING.md` and "What's left" give each project's own commands. A pip project gets ruff and pytest at pinned versions when its requirements don't list them. A pip project without a `pyproject.toml` gets starter `ruff.toml` and `pytest.ini` files instead of one.
+- **An optional type check** (`--typecheck ty|pyright|mypy`): a job per project, which only warns on an existing codebase until `swerepo init --typecheck-enforce`. `AGENTS.md` lists the command.
+- **`swerepo progress new "Title"`** writes this pull request's progress entry, with the date and branch filled in.
+- **Changelog fragments,** opt-in (`--changelog-fragments`): each pull request adds a file to `changelog.d/` with `swerepo changelog new "Line" --type fixed`, and `swerepo changelog release <version>` gathers them into `CHANGELOG.md`.
+- **Editor commands** for the four runbooks, for each editor you use (Claude Code, Gemini CLI, Cursor, VS Code Copilot, Antigravity): starter files, yours to change.
+
+### Changed
+
+- A listed project never linted moves to ruff gradually in an existing codebase, as the root does.
+- A new dependency in a Poetry project or in `requirements.txt` needs an ADR, like one in `[project] dependencies`; development groups and files don't.
+- The label named in `[pr] skip_progress_label` now skips the progress rule: `check --ci` reads the pull request's labels on GitHub Actions.
+- New ADR and progress file names are cut at a word boundary.
+- `hygiene/ci-tests@2` accepts Poetry's and pip's test commands and repositories without a root project; where the locked `@1` no longer fits, `init --only seamspec` proposes the swap for you to approve.
+- `swerepo-ci.yml`'s tool versions come from the lock files (`uv.lock`, `poetry.lock`) when there are some.
+- Go and Rust come in 0.5 and TypeScript in 0.7: 0.4.0 is Phase 11 alone.
+
 ## [0.3.0] - 2026-12-07
 
 Monorepos with several services, each with its own ADRs, spec and progress if you want them, and SWERepo inside an organisation: Copilot's review as advice where each person's own Copilot reviews, and GitHub's refusals explained. Alpha: the standard may still change before 1.0. Upgrade with `uv tool upgrade swerepo`, then run `swerepo update` in each repository.

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import configparser
 import fnmatch
+import functools
 import json
 import re
 import subprocess
@@ -39,7 +40,9 @@ SWEREPO_FROM_GITHUB = "uvx --from git+https://github.com/swerepo/swerepo@main sw
 SWEREPO_OWN_CHECKOUT = "uv run --locked swerepo"
 # The jobs `ci-ok` waits for, before the optional ones (governance, then one lint and one test job per project).
 BASE_JOBS = ("lint", "test", "test-macos", "workflow-audit", "seamspec", "dependency-review")
-FIXED_JOBS = frozenset({*BASE_JOBS, "governance", "copilot-review", "ci-ok"})  # names a project's jobs may never take
+SHARED_JOBS = ("workflow-audit", "seamspec", "dependency-review")  # every workflow@5 has these
+# names a project's jobs may never take
+FIXED_JOBS = frozenset({*BASE_JOBS, "typecheck", "governance", "copilot-review", "ci-ok"})
 # Kept linters in CI, each told to skip locked SeamSpec tests on its command line (spec §6.3).
 KEPT_LINT = {
     "black": "black --check --extend-exclude '\\.seamspec' .",
@@ -131,6 +134,18 @@ def default_branch(root: Path) -> str:
 
 
 INSTALLS = ("uv sync", "uv sync --locked")
+# The package managers CI installs a project with (ADR-20261207-7a95, change B): uv for uv projects, Poetry run through
+# uvx at a pinned version, and pip projects through `uv venv` and `uv pip`. uv stays the one installer on the runner.
+MANAGERS = ("uv", "poetry", "pip")
+POETRY_PIN = "2.5.2"
+# Versions CI installs a tool at when the project doesn't (pip projects, type checkers; review P11-D11)
+TOOL_PINS = {
+    "ruff": "0.17.6", "pytest": "9.2.0", "pytest-xdist": "3.8.0", "mypy": "2.4.1", "pyright": "1.1.414", "ty": "1.3.0",
+}  # fmt: skip
+TYPECHECKERS = ("ty", "pyright", "mypy")
+# A pip project's requirement files CI installs: the runtime one, then the first development one found (P11-D03)
+RUNTIME_REQUIREMENTS = "requirements.txt"
+DEV_REQUIREMENTS = ("requirements-dev.txt", "dev-requirements.txt", "requirements-test.txt", "requirements/dev.txt")
 
 
 def workspace_root(root: Path, base: Path) -> Path | None:
@@ -154,20 +169,137 @@ def workspace_root(root: Path, base: Path) -> Path | None:
     return None
 
 
-def install_command(root: Path, folder: str = ".") -> tuple[str | None, str]:
-    """How CI installs the project in `folder`, or None and the reason it can't (ADR-20261122-4a06 point 6)."""
+def _uv_locked(root: Path, base: Path, folder: str) -> bool:
+    workspace = workspace_root(root, base) if folder != "." else None
+    return (base / "uv.lock").is_file() or (workspace is not None and (workspace / "uv.lock").is_file())
+
+
+def manager(root: Path, folder: str = ".") -> str | None:
+    """The package manager the project in `folder` uses, or None when CI can't install it (change B): `uv` with a
+    `uv.lock` (its own or its workspace's), `poetry` with a `poetry.lock` or a `[tool.poetry]` table, `uv` with a
+    `[project]` table and no other lock, `pip` with a `requirements.txt` or a `setup.py` and no other project."""
+    base = root / folder
+    data = _read_toml(base / "pyproject.toml")
+    if _uv_locked(root, base, folder):
+        return "uv" if isinstance(data.get("project"), dict) or (base / "pyproject.toml").is_file() else None
+    if (base / "poetry.lock").is_file() or isinstance(_tool(data, "poetry"), dict):
+        return "poetry"
+    if isinstance(data.get("project"), dict):
+        return "uv"
+    if (base / RUNTIME_REQUIREMENTS).is_file() or (base / "setup.py").is_file():
+        return "pip"
+    return None
+
+
+def requirement_files(root: Path, folder: str = ".") -> list[str]:
+    """The requirement files CI installs for a pip project: `requirements.txt`, then the first development one."""
+    base = root / folder
+    found = [RUNTIME_REQUIREMENTS] if (base / RUNTIME_REQUIREMENTS).is_file() else []
+    dev = next((name for name in DEV_REQUIREMENTS if (base / name).is_file()), None)
+    return [*found, *([dev] if dev else [])]
+
+
+def buildable(root: Path, folder: str = ".") -> bool:
+    """Whether `uv pip install -e .` can install a pip project itself: a `setup.py`, or a `pyproject.toml` that
+    names a build system (review P11-D03 point 3)."""
+    base = root / folder
+    return (base / "setup.py").is_file() or isinstance(_read_toml(base / "pyproject.toml").get("build-system"), dict)
+
+
+def install_command(root: Path, folder: str = ".", *, poetry: str = POETRY_PIN) -> tuple[str | None, str]:
+    """How CI installs the project in `folder` (one line, its steps joined by ` && `), or None and the reason it can't
+    (ADR-20261122-4a06 point 6; ADR-20261207-7a95, change B)."""
     base = root / folder
     where = "" if folder == "." else f"{folder}/"
-    data = _read_toml(base / "pyproject.toml")
-    if not (base / "pyproject.toml").is_file():
-        return None, f"no {where}pyproject.toml: swerepo-ci.yml installs the project with uv"
-    if not isinstance(data.get("project"), dict):
+    found = manager(root, folder)
+    if found == "uv":
+        if not isinstance(_read_toml(base / "pyproject.toml").get("project"), dict):
+            return None, f"{where}pyproject.toml has no [project] table: uv can't install it"
+        return ("uv sync --locked" if _uv_locked(root, base, folder) else "uv sync"), ""
+    if found == "poetry":
+        return f"uv venv && uvx poetry@{poetry} install", ""
+    if found == "pip":
+        steps = ["uv venv"]
+        files = requirement_files(root, folder)
+        if files:
+            steps.append("uv pip install " + " ".join(f"-r {name}" for name in files))
+        if buildable(root, folder):
+            steps.append("uv pip install -e .")
+        if len(steps) > 1:
+            return " && ".join(steps), ""
+        return None, f"{where}setup.py can't be read: CI can't install it"  # pragma: no cover - setup.py is buildable
+    if (base / "pyproject.toml").is_file():
         return None, f"{where}pyproject.toml has no [project] table: uv can't install it"
-    workspace = workspace_root(root, base) if folder != "." else None
-    locked = (base / "uv.lock").is_file() or (workspace is not None and (workspace / "uv.lock").is_file())
-    if (base / "poetry.lock").is_file() and not locked:
-        return None, f"{where}poetry.lock: swerepo-ci.yml installs with uv; Poetry projects come in a later version"
-    return ("uv sync --locked" if locked else "uv sync"), ""
+    return None, f"no {where}pyproject.toml, poetry.lock or requirements.txt: CI can't install the project"
+
+
+def with_tools(install: str, tools: list[str], pins: dict[str, str] | None = None) -> str:
+    """A pip project's install line with `tools` added at pinned versions, for those its requirements don't list."""
+    if not tools:
+        return install
+    pins = {**TOOL_PINS, **(pins or {})}
+    return f"{install} && uv pip install " + " ".join(f"{name}=={pins[name]}" for name in tools)
+
+
+_POETRY_INSTALL = re.compile(r"^uvx poetry@(?P<pin>[^ ]+) install$")
+REQUIREMENT_FILES = frozenset({RUNTIME_REQUIREMENTS, *DEV_REQUIREMENTS})
+
+
+def valid_install(command: object) -> bool:
+    """An install line standard 1 writes, nothing else (review P4-F03): a recorded one is rendered into the
+    workflow as it is, so it must be one of these forms, with plain pins and known file names."""
+    if command in INSTALLS:
+        return True
+    if not isinstance(command, str):
+        return False
+    parts = command.split(" && ")
+    if parts[0] != "uv venv" or len(parts) < 2:
+        return False
+    rest = parts[1:]
+    if len(rest) == 1 and (poetry := _POETRY_INSTALL.fullmatch(rest[0])):
+        return valid_pin(poetry["pin"])
+    installs = False
+    if rest and rest[0].startswith("uv pip install -r "):
+        words = rest[0].removeprefix("uv pip install ").split(" ")
+        if len(words) % 2 or any(w != "-r" for w in words[::2]) or any(f not in REQUIREMENT_FILES for f in words[1::2]):
+            return False
+        rest, installs = rest[1:], True
+    if rest and rest[0] == "uv pip install -e .":
+        rest, installs = rest[1:], True
+    if installs and rest and rest[0].startswith("uv pip install "):
+        for spec in rest[0].removeprefix("uv pip install ").split(" "):
+            name, _, version = spec.partition("==")
+            if name not in TOOL_PINS or not valid_pin(version):
+                return False
+        rest = rest[1:]
+    return installs and not rest
+
+
+def manager_of(install: str) -> str:
+    """The package manager an install line uses."""
+    if install in INSTALLS:
+        return "uv"
+    return "poetry" if " && uvx poetry@" in install else "pip"
+
+
+def typecheck_missing_locally(project: Project, checker: str) -> bool:
+    """Whether a project's local type check lacks the checker CI adds (review P11-D11 point 2, P11-F05): mypy reads
+    the project's own environment wherever it runs; under Poetry or pip, `Type check:` runs any checker from the
+    project's environment, which doesn't have it. (uv's runs add it with `uv run --with`.)"""
+    return project.typecheck_add and (checker == "mypy" or manager_of(project.install) != "uv")
+
+
+def run_prefix(install: str) -> str:
+    """How a project's tools run, by its install line: `uv run`, `uvx poetry@<pin> run`, or `uv run --no-project`."""
+    kind = manager_of(install)
+    if kind == "poetry":
+        return install.split(" && ", 1)[1].removesuffix(" install") + " run"
+    return "uv run" if kind == "uv" else "uv run --no-project"
+
+
+def pytest_command(install: str) -> str:
+    """The test command: through `python -m` for a pip project, so its own code imports (review P11-D03 point 3)."""
+    return f"{run_prefix(install)} {'python -m pytest' if manager_of(install) == 'pip' else 'pytest'}"
 
 
 _PIN = re.compile(r"^[0-9][0-9A-Za-z.+!-]*$")
@@ -527,7 +659,129 @@ def project_has_tests(root: Path, files: list[str], folder: str = ".", ignore: l
     return has_tests(left, folder, pytest_testpaths(root, folder))
 
 
+def _names(entries: Any) -> set[str]:
+    names = set()
+    for entry in entries if isinstance(entries, list) else []:
+        if isinstance(entry, str):
+            try:
+                names.add(canonicalize_name(Requirement(entry).name))
+            except InvalidRequirement:
+                continue
+    return names
+
+
+def poetry_dependencies(data: dict[str, Any], *, groups: bool) -> set[str]:
+    """A Poetry project's dependencies (normalised names): `[project] dependencies` and `[tool.poetry.dependencies]`
+    other than `python` and entries marked `optional = true` (extras); with `groups`, also each group Poetry installs
+    by default (`[tool.poetry.group.<name>.dependencies]`, not `optional = true`) and the older `dev-dependencies`."""
+    project = data.get("project") if isinstance(data.get("project"), dict) else {}
+    found = _names(project.get("dependencies"))
+    poetry = _tool(data, "poetry") if isinstance(_tool(data, "poetry"), dict) else {}
+    tables = [poetry.get("dependencies")]
+    if groups:
+        tables.append(poetry.get("dev-dependencies"))
+        for group in (poetry.get("group") or {}).values() if isinstance(poetry.get("group"), dict) else []:
+            if isinstance(group, dict) and group.get("optional") is not True:
+                tables.append(group.get("dependencies"))
+    for table in tables:
+        for name, spec in table.items() if isinstance(table, dict) else []:
+            if name.lower() == "python" or (isinstance(spec, dict) and spec.get("optional") is True):
+                continue
+            found.add(canonicalize_name(str(name)))
+    if groups:  # PEP 735 groups: Poetry 2 installs every one by default (checked with Poetry 2.5.2)
+        pep735 = data.get("dependency-groups") if isinstance(data.get("dependency-groups"), dict) else {}
+        found |= _group_names(pep735, list(pep735))
+    return found
+
+
+def _group_names(groups: dict[str, Any], chosen: list[str]) -> set[str]:
+    """The packages in the chosen PEP 735 groups, with `include-group` followed."""
+    found: list[Any] = []
+    seen: set[str] = set()
+    while chosen:
+        group = chosen.pop()
+        if group in seen:
+            continue
+        seen.add(group)
+        for entry in groups.get(group, []) if isinstance(groups.get(group), list) else []:
+            if isinstance(entry, dict) and isinstance(entry.get("include-group"), str):
+                chosen.append(entry["include-group"])
+            else:
+                found.append(entry)
+    return _names(found)
+
+
+def requirement_names(root: Path, folder: str, files: list[str]) -> set[str]:
+    """The packages named in requirement files (normalised): comments, `\\` continuations, options (`-r`, `-c`, `-e`,
+    `--…`) and local paths left out, and nothing about a line ever repeated (review P11-D03 point 5)."""
+    found: set[str] = set()
+    for name in files:
+        try:
+            text = (root / folder / name).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        for line in requirement_lines(text):
+            try:
+                found.add(canonicalize_name(Requirement(line).name))
+            except InvalidRequirement:
+                continue
+    return found
+
+
+def requirement_lines(text: str) -> list[str]:
+    """A requirements file's requirement lines: comments and options dropped, continuations joined."""
+    joined = re.sub(r"\\\r?\n", " ", text)
+    lines = []
+    for raw in joined.splitlines():
+        line = re.split(r"(^|\s)#", raw, maxsplit=1)[0]
+        line = re.split(r"\s--?[a-z]", line, maxsplit=1)[0].strip()  # options after it: --hash=…
+        if not line or line.startswith("-") or line.startswith((".", "/", "~")) or "://" in line.split(";")[0]:
+            continue
+        lines.append(line)
+    return lines
+
+
+def _lock_closure(lock: dict[str, Any], names: set[str]) -> set[str]:
+    """`names` and every package they depend on in a uv or Poetry lock file, followed to the end."""
+    graph: dict[str, set[str]] = {}
+    for package in lock.get("package", []) if isinstance(lock.get("package"), list) else []:
+        if not isinstance(package, dict) or not isinstance(package.get("name"), str):
+            continue
+        deps = package.get("dependencies")
+        if isinstance(deps, list):  # uv.lock: [{ name = "x" }, …]
+            found = {canonicalize_name(d["name"]) for d in deps
+                     if isinstance(d, dict) and isinstance(d.get("name"), str)}  # fmt: skip
+        elif isinstance(deps, dict):  # poetry.lock: [package.dependencies] x = "…"
+            found = {canonicalize_name(str(name)) for name in deps}
+        else:
+            found = set()
+        graph.setdefault(canonicalize_name(package["name"]), set()).update(found)
+    seen, todo = set(names), list(names)
+    while todo:
+        for dependency in graph.get(todo.pop(), ()):
+            if dependency not in seen:
+                seen.add(dependency)
+                todo.append(dependency)
+    return seen
+
+
 def installed_dependencies(root: Path, folder: str = ".") -> set[str]:
+    """The packages CI's install gives the project in `folder` (normalised names), by its manager, with what they
+    depend on in its lock file followed (`uv.lock`, its workspace's, or `poetry.lock`; review P11-D10). A pip project:
+    its requirement files. Poetry: its dependencies and the groups it installs. uv: see `_uv_dependencies`."""
+    kind = manager(root, folder)
+    base = root / folder
+    if kind == "pip":
+        return requirement_names(root, folder, requirement_files(root, folder))
+    if kind == "poetry":
+        return _lock_closure(_read_toml(base / "poetry.lock"), poetry_dependencies(_whole_pyproject(base), groups=True))
+    declared = _uv_dependencies(root, folder)
+    workspace = workspace_root(root, base) if folder != "." else None
+    lock = base / "uv.lock" if (base / "uv.lock").is_file() else (workspace / "uv.lock" if workspace else None)
+    return _lock_closure(_read_toml(lock), declared) if lock is not None else declared
+
+
+def _uv_dependencies(root: Path, folder: str = ".") -> set[str]:
     """The packages `uv sync` installs for the project in `folder` (normalised names): its dependencies and its
     default dependency groups (`[tool.uv] default-groups`, else `dev`, which also holds uv's older
     `dev-dependencies`), with `include-group` followed. Extras (`[project.optional-dependencies]`) and other
@@ -613,7 +867,15 @@ def install_group(root: Path, folder: str = ".") -> str | None:
 
 def tools_fix(root: Path, folder: str, missing: list[str]) -> str:
     """The command that adds `missing` to a dependency group `uv sync` installs, runnable as written (review P8-K, PR
-    #25 review). With no such group, the dev group, and `dev` to add to `[tool.uv] default-groups`."""
+    #25 review). With no such group, the dev group, and `dev` to add to `[tool.uv] default-groups`. A Poetry
+    project: `poetry add --group dev`; a pip project: its development requirements file (change B)."""
+    kind = manager(root, folder)
+    if kind == "poetry":
+        return f"poetry {'' if folder == '.' else f'-C {folder} '}add --group dev {' '.join(missing)}"
+    if kind == "pip":
+        files = requirement_files(root, folder)
+        dev = next((f for f in files if f != RUNTIME_REQUIREMENTS), DEV_REQUIREMENTS[0])
+        return f"add {' '.join(missing)} to {'' if folder == '.' else f'{folder}/'}{dev}"
     where = "" if folder == "." else f"--directory {folder} "
     group = install_group(root, folder)
     to = "--dev" if group in ("dev", None) else f"--group {group}"
@@ -626,6 +888,10 @@ def missing_tools_note(root: Path, folder: str, missing: list[str]) -> str:
     valid names; nothing else from the project is repeated (ADR-20261125-5f22, PR #25 review)."""
     where = "the project's" if folder == "." else f"{folder}/'s"
     note = f"not among {where} installed dependencies: {', '.join(missing)} ({tools_fix(root, folder, missing)})"
+    if manager(root, folder) == "pip":  # CI adds them at pinned versions (review P11-D, question 2)
+        return note + "; CI installs them at SWERepo's pinned versions meanwhile"
+    if manager(root, folder) == "poetry":
+        return note
     if install_group(root, folder) is None:
         note += '; [tool.uv] default-groups leaves the dev group out: add "dev" there, or uv sync won\'t install it'
     extras = extras_holding(root, folder)
@@ -647,17 +913,27 @@ class Project:
     folder: str
     install: str
     python: list[str]
-    lint: str = "ruff"  # "ruff" or "kept"
+    lint: str = "ruff"  # "ruff" or "kept"; "gradual" from workflow@5 (review P11-D09)
     linters: list[str] = field(default_factory=list)  # kept ones
+    typecheck_add: bool = False  # CI adds the type checker: the project doesn't list it (change C)
+    typecheck_args: str = ""  # "." for mypy with no files configured (review P11-D11)
 
     @property
     def lint_runs(self) -> list[str]:
-        return lint_runs(self.lint, self.linters)
+        return lint_runs(self.lint, self.linters, run_prefix(self.install))
 
     @property
     def inputs(self) -> dict[str, str | list[str]]:
-        """What `.swerepo.toml` records for this project (`[projects.inputs."<folder>"]`)."""
-        return {"python": self.python, "install": self.install, "lint": self.lint, "linters": self.linters}
+        """What `.swerepo.toml` records for this project (`[projects.inputs."<folder>"]`): what 0.3 recorded, and the
+        type checker's settings only when set, so earlier records stay as they were."""
+        found: dict[str, str | list[str]] = {
+            "python": self.python, "install": self.install, "lint": self.lint, "linters": self.linters,
+        }  # fmt: skip
+        if self.typecheck_add:
+            found["typecheck_add"] = "true"
+        if self.typecheck_args:
+            found["typecheck_args"] = self.typecheck_args
+        return found
 
     @classmethod
     def from_inputs(cls, folder: str, values: dict[str, Any]) -> Project | None:
@@ -667,15 +943,17 @@ class Project:
             return None
         python, install = values.get("python"), values.get("install")
         lint, linters = values.get("lint"), values.get("linters", [])
+        add, args = values.get("typecheck_add", "false"), values.get("typecheck_args", "")
         if not (isinstance(python, list) and python and all(v in KNOWN_PYTHONS for v in python)):
             return None
-        if install not in INSTALLS or lint not in ("ruff", "kept"):
+        if not valid_install(install) or lint not in LINT_MODES:
             return None
         if not isinstance(linters, list) or not all(name in KEPT_LINT for name in linters):
             return None
-        if lint == "kept" and not linters:
+        if (lint == "kept" and not linters) or add not in ("true", "false") or args not in ("", "."):
             return None
-        return cls(folder, str(install), [str(v) for v in python], str(lint), [str(n) for n in linters])
+        return cls(folder, str(install), [str(v) for v in python], str(lint), [str(n) for n in linters],
+                   add == "true", str(args))  # fmt: skip
 
     @property
     def job(self) -> str:
@@ -700,6 +978,41 @@ class Inputs:
     protected: list[str] = field(default_factory=list)
     # Copilot's review is advisory (review P10-D, change E): the job waits only while a review is coming, never failing
     copilot_advisory: bool = False
+    # From workflow@5 (ADR-20261207-7a95). `root`: the root has a Python project of its own; without one, only the
+    # listed projects have jobs (change A).
+    root: bool = True
+    typecheck: str = ""  # the type checker, one of TYPECHECKERS, or "" for none (change C)
+    typecheck_pin: str = ""
+    typecheck_advisory: bool = False  # its check doesn't fail the job yet (review P11-D01)
+    typecheck_add: bool = False  # the root's: CI adds the checker
+    typecheck_args: str = ""
+    seamspec_project: str = ""  # the listed project the rootless seamspec job installs (review P11-D13)
+
+    @property
+    def root_project(self) -> Project:
+        return Project(".", self.install, self.python, self.lint, self.linters, self.typecheck_add, self.typecheck_args)
+
+    @property
+    def python_main(self) -> str:
+        """The Python the single-version jobs run: the root's newest, else the newest any listed project tests."""
+        if self.root:
+            return self.python[-1]
+        tested = {v for project in self.projects for v in project.python}
+        return next((v for v in reversed(KNOWN_PYTHONS) if v in tested), DEFAULT_PYTHONS[-1])
+
+    def job_names(self) -> list[str]:
+        """Every job workflow@5 writes, in the order `ci-ok` names them."""
+        names = [*(["lint", "test", "test-macos"] if self.root else []), *(["typecheck"] if self.root and self.typecheck
+                                                                          else []), *SHARED_JOBS]  # fmt: skip
+        if self.swerepo:
+            names.append("governance")
+        if self.copilot_review:
+            names.append("copilot-review")
+        for project in self.projects:
+            names += [f"lint-{project.job}", f"test-{project.job}"]
+            names += [f"test-macos-{project.job}"] if not self.root else []
+            names += [f"typecheck-{project.job}"] if self.typecheck else []
+        return names
 
 
 def root_pytest(projects: list[Project]) -> str:
@@ -708,11 +1021,11 @@ def root_pytest(projects: list[Project]) -> str:
     return " ".join(["uv run pytest", *(f"--ignore={project.folder}" for project in projects)])
 
 
-def lint_runs(lint: str, linters: list[str]) -> list[str]:
-    """The lint job's commands: ruff's two, or each kept linter's."""
+def lint_runs(lint: str, linters: list[str], run: str = "uv run") -> list[str]:
+    """The lint job's commands: ruff's two, or each kept linter's, run through `run` (the project's manager)."""
     if lint == "kept":
-        return [f"uv run {KEPT_LINT[name]}" for name in sorted(linters) if name in KEPT_LINT]
-    return ["uv run ruff check .", "uv run ruff format --check ."]
+        return [f"{run} {KEPT_LINT[name]}" for name in sorted(linters) if name in KEPT_LINT]
+    return [f"{run} ruff check .", f"{run} ruff format --check ."]
 
 
 def _steps(commands: list[str]) -> str:
@@ -732,6 +1045,14 @@ def render_workflow(store: TemplateStore, inputs: Inputs, version: int | None = 
     template = store.get(f"{WORKFLOW}@{version}") if version else workflow_template(store)
     if inputs.protected and template.version < 3:
         raise TemplateError(f"{template.id} protects the default branch alone: protected branches come with @3")
+    if template.version >= 5:
+        return template.id, _render_v5(store, template, inputs)
+    new_shape = (not inputs.root or inputs.typecheck or inputs.lint not in ("ruff", "kept", "gradual")
+                 or any(p.install not in INSTALLS or p.lint == "gradual" for p in [*inputs.projects])
+                 or inputs.install not in INSTALLS)  # fmt: skip
+    if new_shape:
+        raise TemplateError(f"{template.id} has no jobs for this: a root-less, Poetry, pip or type-checked CI "
+                            "comes with ci/workflow@5")  # fmt: skip
     main = inputs.python[-1]
     values = {"python_main": main, "install": inputs.install, "root_pytest": root_pytest(inputs.projects)}
     if inputs.lint == "gradual":
@@ -778,6 +1099,225 @@ def render_workflow(store: TemplateStore, inputs: Inputs, version: int | None = 
         }
     )
     return template.id, text
+
+
+# --- workflow@5 (ADR-20261207-7a95) ------------------------------------------------------------------------
+
+WORKSPACE = "${{ github.workspace }}"
+TYPECHECK_COMMANDS = {"ty": "ty check", "pyright": "pyright", "mypy": "mypy"}
+
+
+def venv_path(folder: str) -> str:
+    """A project's `.venv`, absolute on the runner (review P11-D14 point 3)."""
+    return f"{WORKSPACE}/.venv" if folder == "." else f"{WORKSPACE}/{folder}/.venv"
+
+
+def poetry_env(folder: str) -> dict[str, str]:
+    """Poetry installs into the `.venv` `uv venv` made at the job's Python (review P11-D03 point 2)."""
+    return {"VIRTUAL_ENV": venv_path(folder), "POETRY_VIRTUALENVS_IN_PROJECT": '"true"'}
+
+
+def job_settings(folder: str, install: str) -> str:
+    """A job's `env:` (Poetry's environment) and `defaults:` (a listed project's folder), each line ending in a
+    newline, or "" for neither."""
+    lines = []
+    if manager_of(install) == "poetry":
+        lines += ["    env:", *(f"      {key}: {value}" for key, value in poetry_env(folder).items())]
+    if folder != ".":
+        lines += ["    defaults:", "      run:", f"        working-directory: {folder}"]
+    return "".join(f"{line}\n" for line in lines)
+
+
+# Where each checker keeps its settings: a pyproject.toml table, or its own files (review P11-D01 point 1)
+TYPECHECK_FILES = {"ty": ("ty.toml",), "pyright": ("pyrightconfig.json",), "mypy": ("mypy.ini", ".mypy.ini")}
+
+
+def _ini_section(path: Path, section: str) -> configparser.SectionProxy | None:
+    parser = configparser.ConfigParser(interpolation=None)
+    try:
+        parser.read_string(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, configparser.Error):
+        return None
+    return parser[section] if parser.has_section(section) else None
+
+
+def typecheckers_configured(root: Path, folder: str = ".") -> list[str]:
+    """The type checkers the project in `folder` already configures, in TYPECHECKERS order: read only, the checker
+    never runs (review P11-D01 point 2)."""
+    base = root / folder
+    data = _read_toml(base / "pyproject.toml")
+    found = []
+    for checker in TYPECHECKERS:
+        own = any((base / name).is_file() for name in TYPECHECK_FILES[checker])
+        in_setup = checker == "mypy" and (base / "setup.cfg").is_file() and _ini_section(base / "setup.cfg", "mypy")
+        if own or in_setup or isinstance(_tool(data, checker), dict):
+            found.append(checker)
+    return found
+
+
+def typecheck_args(root: Path, folder: str, checker: str) -> str:
+    """`.` for mypy when its settings name no `files` or `packages`: with no target it stops (review P11-D11)."""
+    if checker != "mypy":
+        return ""
+    base = root / folder
+    table = _tool(_read_toml(base / "pyproject.toml"), "mypy")
+    if isinstance(table, dict) and (table.get("files") or table.get("packages")):
+        return ""
+    for name in (*TYPECHECK_FILES["mypy"], "setup.cfg"):
+        section = _ini_section(base / name, "mypy") if (base / name).is_file() else None
+        if section is not None and (section.get("files") or section.get("packages")):
+            return ""
+    return "."
+
+
+def typecheck_command(checker: str, args: str = "") -> str:
+    return TYPECHECK_COMMANDS[checker] + (f" {args}" if args else "")
+
+
+def typecheck_steps(install: str, checker: str, pin: str, *, add: bool, args: str, advisory: bool) -> str:
+    """The type-check job's own steps: adding the checker when the project doesn't list it (through `uv run --with`
+    for uv, `uv pip install` into the environment otherwise), then the check; when advisory, the check's failure
+    only warns, on its step, so the job still succeeds and `ci-ok` keeps requiring it (review P11-D01 point 3)."""
+    command = typecheck_command(checker, args)
+    steps = []
+    if add and manager_of(install) == "uv":
+        run = f"uv run --with {checker}=={pin} {command}"
+    else:
+        if add:
+            steps.append(f"      - run: uv pip install {checker}=={pin}")
+        run = f"{run_prefix(install)} {command}"
+    if not advisory:
+        return "\n".join([*steps, f"      - run: {run}"])
+    # no ": " in it: the line is a plain YAML value
+    warning = f"{checker} found type errors; advisory until swerepo init --typecheck-enforce"
+    return "\n".join([
+        *steps,
+        f"      - name: {checker} (advisory)",
+        "        id: check",
+        "        continue-on-error: true",
+        f"        run: {run}",
+        "      - if: steps.check.outcome == 'failure'",
+        f'        run: echo "::warning title={checker}::{warning}"',
+    ])  # fmt: skip
+
+
+def _render_project_jobs(store: TemplateStore, version: int, inputs: Inputs, project: Project, name: str) -> list[str]:
+    """One project's jobs (the root's when `project.folder` is "."): lint, test, test-macos at the root or without
+    one, and the type checker when chosen. `name` is the job suffix: "" at the root, `-<job>` for a listed one."""
+    install, folder = project.install, project.folder
+    main = project.python[-1] if folder != "." else inputs.python_main
+    settings = job_settings(folder, install)
+    steps = _steps(install.split(" && "))
+    values = {"python_main": main, "install_steps": steps, "run": run_prefix(install), "job_settings": settings}
+    if project.lint == "gradual":
+        lint_steps = _fragment(store, "lint-gradual", version, values)
+    else:
+        lint_steps = _fragment(store, "lint", version, {**values, "lint_runs": _steps(project.lint_runs)})
+    comment = "" if folder == "." else f"  # The project in {folder} (spec §11).\n"
+    pytest = pytest_command(install)
+    if folder == ".":
+        pytest = " ".join([pytest, *(f"--ignore={other.folder}" for other in inputs.projects)])
+    jobs = [
+        _fragment(store, "job-lint", version, {**values, "comment": comment, "name": f"lint{name}",
+                                               "lint_steps": lint_steps}),
+        _fragment(store, "job-test", version, {**values, "name": f"test{name}", "pytest": pytest,
+                                               "python_matrix": matrix(project.python)}),
+    ]  # fmt: skip
+    if folder == "." or not inputs.root:
+        jobs.append(_fragment(store, "job-test-macos", version, {**values, "name": f"test-macos{name}",
+                                                                 "pytest": pytest}))  # fmt: skip
+    if inputs.typecheck:
+        checks = typecheck_steps(install, inputs.typecheck, inputs.typecheck_pin, add=project.typecheck_add,
+                                 args=project.typecheck_args, advisory=inputs.typecheck_advisory)  # fmt: skip
+        note = ", advisory until `swerepo init --typecheck-enforce`" if inputs.typecheck_advisory else ""
+        jobs.append(_fragment(store, "job-typecheck", version, {**values, "name": f"typecheck{name}",
+                                                                "checker": inputs.typecheck, "advisory_note": note,
+                                                                "check_steps": checks}))  # fmt: skip
+    return jobs
+
+
+IF_SEAMSPEC = "      - if: steps.setup.outputs.on == 'true'"
+
+
+def _seamspec_step(command: str, env: dict[str, str] | None = None, *, guard: bool = True) -> str:
+    """One install step: in swerepo-ci.yml's `seamspec` job only when SeamSpec is set up (`guard`); always in
+    SeamSpec's own `seamspec.yml`, which exists only then."""
+    lines = [IF_SEAMSPEC] if guard else []
+    if env:
+        lines += ["        env:", *(f"          {key}: {value}" for key, value in env.items())]
+    lines.append(f"        run: {command}")
+    if not guard:  # its first key opens the list item
+        lines[0] = "      - " + lines[0].lstrip()
+    return "\n".join(lines)
+
+
+def seamspec_install(inputs: Inputs, *, guard: bool = True) -> str:
+    """The seamspec job's install steps, each run only when SeamSpec is set up. With a root project, its own install
+    (SeamSpec runs the root's `.venv/bin/pytest`). Without one: a `.venv` at the root, the listed project named by
+    `[seamspec] project` installed into it, then pytest and pytest-xdist, last so no sync removes them (review
+    P11-D02 point 4, P11-D13); `VIRTUAL_ENV` is never left set, or SeamSpec 0.1.2 skips `.venv`. One function for
+    both workflows, so `seamspec.yml` (`guard=False`) runs the same setup as this job (spec §6.8, P11-D13 point 2)."""
+    step = functools.partial(_seamspec_step, guard=guard)
+    if inputs.root:
+        env = poetry_env(".") if manager_of(inputs.install) == "poetry" else None
+        return "\n".join(step(command, env) for command in inputs.install.split(" && "))
+    steps = [step("uv venv")]
+    project = next((p for p in inputs.projects if p.folder == inputs.seamspec_project), None)
+    if project is not None:
+        kind, folder = manager_of(project.install), project.folder
+        if kind == "uv":
+            steps.append(step(f"{project.install} --inexact --directory {folder}",
+                                        {"UV_PROJECT_ENVIRONMENT": venv_path(".")}))  # fmt: skip
+        elif kind == "poetry":
+            poetry = project.install.split(" && ", 1)[1].removesuffix(" install")
+            steps.append(step(f"{poetry} -C {folder} install", {"VIRTUAL_ENV": venv_path(".")}))
+        else:
+            for command in project.install.split(" && ")[1:]:
+                if command.startswith("uv pip install -r "):
+                    command = command.replace("-r ", f"-r {folder}/")
+                elif command == "uv pip install -e .":
+                    command = f"uv pip install -e {folder}"
+                else:
+                    continue  # its tools: pytest comes next
+                steps.append(step(command))
+    pins = TOOL_PINS
+    steps.append(step(f"uv pip install pytest=={pins['pytest']} pytest-xdist=={pins['pytest-xdist']}"))
+    return "\n".join(steps)
+
+
+def _render_v5(store: TemplateStore, template: Template, inputs: Inputs) -> str:
+    version = template.version
+    if inputs.typecheck and (inputs.typecheck not in TYPECHECKERS or not valid_pin(inputs.typecheck_pin)):
+        raise TemplateError("a type checker needs one of ty, pyright or mypy, and a version")
+    if not inputs.root and not inputs.projects:
+        raise TemplateError("a workflow without a root project needs listed projects (review P11-D02)")
+    names = inputs.job_names()
+    if len(set(names)) != len(names):
+        raise TemplateError("two jobs would have the same name")
+    root_jobs = _render_project_jobs(store, version, inputs, inputs.root_project, "") if inputs.root else []
+    jobs = []
+    if inputs.swerepo:
+        jobs.append(_fragment(store, "job-governance", version, {"python_main": inputs.python_main,
+                                                                 "swerepo": inputs.swerepo}))  # fmt: skip
+    if inputs.copilot_review:
+        if inputs.copilot_advisory:
+            jobs.append(_fragment(store, "job-copilot-advisory", version, {}))
+        else:
+            jobs.append(_fragment(store, "job-copilot-review", version, {"protected": " ".join(inputs.protected)}))
+    for project in inputs.projects:
+        jobs += _render_project_jobs(store, version, inputs, project, f"-{project.job}")
+    return template.render(
+        {
+            "default_branch": inputs.default_branch,
+            "push_branches": push_branches(inputs.default_branch, inputs.protected),
+            "python_main": inputs.python_main,
+            "root_jobs": "".join(f"{job}\n\n" for job in root_jobs),
+            "seamspec_install": seamspec_install(inputs),
+            "seamspec": inputs.seamspec,
+            "optional_jobs": ("\n" + "\n\n".join(jobs) + "\n") if jobs else "",
+            "ci_ok_needs": "[" + ", ".join(names) + "]",
+        }
+    )
 
 
 def settings_block(

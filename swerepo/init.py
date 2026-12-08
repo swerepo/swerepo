@@ -37,13 +37,10 @@ from swerepo.commands import commands, make_targets, uv_run_tools
 from swerepo.detect import KNOWN_PYTHONS, Detection, adr_dirs_in, detect
 from swerepo.fingerprint import HTML, BlockError, comment_style, find_block, fingerprint
 from swerepo.render import TemplateError, TemplateStore, parse_id
-from swerepo.state import COMPONENTS, FILE_NAME, Record, State, StateError
+from swerepo.state import COMPONENTS, FILE_NAME, TYPECHECK_CHOICES, Record, State, StateError
 
 HOSTS = ("claude", "cursor", "vscode", "antigravity", "gemini")
-HOST_NAMES = {
-    "claude": "Claude Code", "cursor": "Cursor", "vscode": "VS Code Copilot", "antigravity": "Antigravity",
-    "gemini": "Gemini CLI",
-}  # fmt: skip
+HOST_NAMES = standard.HOST_NAMES  # shared with check (review P11-F09)
 RECORDED_VALUES = ("project", "adr_dir", "progress_dir", "commands", "test_inline")  # managed templates use these
 # What `update` takes from the project as it is now, not from `[values]`: each record keeps the values its own render
 # used, so moving these on never loses an earlier render (ADR-20261124-7afa point 10).
@@ -123,6 +120,7 @@ class Plan:
     copilot_ask_note: str = ""
     # Phase 10, change A: each listed project's own ADRs and spec (review P10-D03)
     service_docs: bool | None = None  # to record as `[projects] service_docs`: given, or answered in a terminal
+    changelog_fragments: bool | None = None  # to record as `[docs] changelog` (change E): given with the flag
     service_docs_question: bool = False  # asked in a terminal: --projects lists two or more, nothing given or recorded
     service_adopt: dict[str, str] = field(default_factory=dict)  # a project's own spec to record, relative to it
     service_adopt_adr: dict[str, str] = field(default_factory=dict)  # its own ADR folder, likewise (P10-F02)
@@ -295,6 +293,36 @@ def compute_values(
     }
 
 
+def typecheck_runs(root: Path, folders: list[str], checker: str, pin: str) -> list[str]:
+    """The type check each project runs, from the repository's root, as its CI job runs it (change C): through the
+    project's own runner, with the pinned checker added for a uv project that doesn't list it."""
+    runs = []
+    for folder in folders:
+        install, _ = ci.install_command(root, folder)
+        if install is None or (folder != "." and not ci.valid_folder(folder)):  # the root's too (P11-F03 tests)
+            continue
+        command = ci.typecheck_command(checker, ci.typecheck_args(root, folder, checker))
+        prefix = ci.run_prefix(install)
+        if ci.manager_of(install) == "uv":
+            where = "" if folder == "." else f" --directory {folder}"
+            added = f" --with {checker}=={pin}" if checker not in ci.installed_dependencies(root, folder) else ""
+            runs.append(f"uv run{where}{added} {command}")
+        elif ci.manager_of(install) == "poetry":
+            runs.append(f"poetry run {command}" if folder == "." else f"(cd {folder} && poetry run {command})")
+        else:
+            runs.append(f"{prefix} {command}" if folder == "." else f"(cd {folder} && {prefix} {command})")
+    return runs
+
+
+def with_typecheck(listed: str, runs: list[str]) -> str:
+    """AGENTS.md's commands with a `Type check:` line before the check of the standard (agents/block@6)."""
+    if not runs:
+        return listed
+    lines = listed.splitlines()
+    at = next((i for i, line in enumerate(lines) if line.startswith("- Check the standard")), len(lines))
+    return "\n".join([*lines[:at], f"- Type check: {_code(runs)}", *lines[at:]])
+
+
 def root_project(root: Path, detection: Detection) -> bool:
     """Whether the repository's root is a Python project of its own, or has a Makefile whose targets the commands
     use: a root `Cargo.toml` or `package.json` isn't one (review P10-T02)."""
@@ -379,6 +407,10 @@ class _Context:
     listed: list[str] = field(default_factory=list)  # the listed projects: given in this run, else recorded (Phase 10)
     service_docs_given: bool = False  # --service-docs or its --no-: the agents' files say where decisions go (Phase 10)
     projects_changed: bool = False  # --projects lists others than recorded: the commands move with them (P10-T03)
+    typecheck: str | None = None  # --typecheck given in this run (ADR-20261207-7a95, change C)
+    typecheck_enforce: bool = False  # --typecheck-enforce: the type check fails the job (review P11-D01)
+    changelog_fragments: bool = False  # given or recorded: changelog.d/ and its README (change E)
+    changelog_fragments_given: bool = False  # --changelog-fragments or its --no-: the agents' files say so (P11-F03)
 
     def exists(self, path: str) -> bool:
         return (self.root / path).is_file()
@@ -788,6 +820,8 @@ def _docs(
         actions.append(_starter(ctx, c, "CONTRIBUTING.md", "docs/contributing", _contributing(ctx, components or [])))
     actions += _contributing_behind(ctx, contributing or "CONTRIBUTING.md")
     actions.append(_spec(ctx, found_spec, services or []))
+    if ctx.changelog_fragments:  # change E: what the folder is for, and it stays in git (review P11-D06 point 2)
+        actions.append(_starter(ctx, c, "changelog.d/README.md", "docs/changelog-fragments", ctx.values))
     if not d.documents.get("license"):
         actions.append(Action(c, NOTE, None, "no LICENSE: init never picks one; add the license you choose"))
     return actions
@@ -916,7 +950,9 @@ def _agents(ctx: _Context, hosts: list[str]) -> list[Action]:
     # AGENTS.md's block and the runbooks name the protected branches: rewritten with them when they're given, as the
     # workflows and settings are (review P9-F06)
     block = _managed_block(ctx, c, "AGENTS.md", "agents/block", "# Agent instructions\n\n")
-    asked = ctx.protected_given or ctx.service_docs_given or ctx.projects_changed
+    # ... and the type check and changelog fragments they name, when given (review P11-F03)
+    asked = (ctx.protected_given or ctx.service_docs_given or ctx.projects_changed or ctx.typecheck is not None
+             or ctx.changelog_fragments_given)  # fmt: skip
     actions = [_rewrite_block_if_asked(ctx, block, _latest(ctx, "agents/block"), asked)]
     if standard.editor_chosen("CLAUDE.md", hosts):
         actions.append(_managed_block(ctx, c, "CLAUDE.md", "agents/claude"))
@@ -926,6 +962,10 @@ def _agents(ctx: _Context, hosts: list[str]) -> list[Action]:
         template = f"agents/{Path(path).stem}"
         action = _managed_file(ctx, c, path, template)
         actions.append(_rewrite_if_asked(ctx, action, _latest(ctx, template), asked))
+    for host, runbook, path in standard.editor_commands(hosts):  # starter files: written when missing, never changed
+        name = Path(runbook).stem  # (review P11-D07)
+        values = {"name": name, "runbook": runbook, "description": standard.COMMAND_DESCRIPTIONS[name]}
+        actions.append(_starter(ctx, c, path, f"agents/command-{host}", values))
     return actions
 
 
@@ -1099,13 +1139,35 @@ def _toml_problem(text: str, content: str, path: str, ruff: bool, pytest: bool) 
     return None if after == before else "SWERepo's settings would change its values: add them yourself"
 
 
-def _settings(ctx: _Context, folder: str, lint: str) -> Action:
-    """SWERepo's ruff and pytest settings, as a marked block at the end of the project's pyproject.toml."""
-    c = "ci"
+def _settings(ctx: _Context, folder: str, lint: str) -> list[Action]:
+    """SWERepo's ruff and pytest settings, as a marked block at the end of the project's pyproject.toml; for a pip
+    project without one, starter `ruff.toml` and `pytest.ini` instead (review P11-F01)."""
     path = "pyproject.toml" if folder == "." else f"{folder}/pyproject.toml"
     ruff = lint in ("ruff", "gradual") and not ci.ruff_configured(ctx.root, folder)
     pytest = not ci.pytest_configured(ctx.root, folder)
     length = ci.line_length(ctx.root, folder) if lint == "gradual" else None
+    if ci.manager(ctx.root, folder) == "pip" and not ctx.exists(path) and not (ctx.root / path).is_symlink():
+        return _pip_settings(ctx, folder, ruff=ruff, pytest=pytest, length=length)
+    return [_settings_block(ctx, path, ruff=ruff, pytest=pytest, length=length)]
+
+
+def _pip_settings(ctx: _Context, folder: str, *, ruff: bool, pytest: bool, length: str | None) -> list[Action]:
+    """A pip project with no pyproject.toml gets none: one would switch a setup.py build to PEP 517's isolated build,
+    and tools would read a pyproject.toml without `[project]` (review P11-F01). Starter files instead, written once
+    and never changed: `ruff.toml` keeping ruff off `.seamspec/`, and `pytest.ini` with `pythonpath = .`, as nothing
+    installs a requirements.txt project's own modules."""
+    where = "" if folder == "." else f"{folder}/"
+    actions = []
+    if ruff:
+        line = f"line-length = {length}" if length else "# line-length: ruff's default"
+        actions.append(_starter(ctx, "ci", f"{where}ruff.toml", "ci/ruff-starter", {"ruff_line_length": line}))
+    if pytest:
+        actions.append(_starter(ctx, "ci", f"{where}pytest.ini", "ci/pytest-ini", {}))
+    return actions  # both configured already: nothing to say, as no file of SWERepo's is involved
+
+
+def _settings_block(ctx: _Context, path: str, *, ruff: bool, pytest: bool, length: str | None) -> Action:
+    c = "ci"
     render = ci.settings_block(ctx.store, ruff=ruff, pytest=pytest, ruff_line_length=length)
     if render is None:
         return Action(c, KEEP, path, "ruff and pytest settings: yours")
@@ -1162,9 +1224,25 @@ def _agents_tools(ctx: _Context, lint: str, linters: list[str]) -> str:
     return _missing_tools(ctx, ".", lint, linters, needed=uv_run_tools(listed))
 
 
-def _project_inputs(ctx: _Context, folders: list[str]) -> tuple[list[Action], list[ci.Project]]:
-    """Jobs and settings for the Python projects listed with `--projects` (spec §11). A project's recorded inputs
-    are used while the workflow is recorded, so its jobs rebuild as written (review: Copilot on PR #8)."""
+def _poetry_pin(ctx: _Context) -> str:
+    """The Poetry CI runs through `uvx`: `[tools] poetry` when recorded, else SWERepo's (review P11-D11)."""
+    recorded = ctx.state.tools.get("poetry") if ctx.state else None
+    return recorded if recorded and ci.valid_pin(recorded) else ci.POETRY_PIN
+
+
+def _pip_tools(ctx: _Context, folder: str, install: str, lint: str, linters: list[str]) -> str:
+    """A pip project's install line with the tools its jobs run and its requirements don't list, at SWERepo's pins
+    (change B.2): only for tools SWERepo pins, so a kept linter it doesn't know stays the project's to list."""
+    if ci.manager_of(install) != "pip":
+        return install
+    needed = ci.missing_tools(ctx.root, folder, ci.tools_needed(lint, linters))
+    return ci.with_tools(install, [name for name in needed if name in ci.TOOL_PINS])
+
+
+def _project_inputs(ctx: _Context, folders: list[str], typecheck: str = "") -> tuple[list[Action], list[ci.Project]]:
+    """Jobs and settings for the projects listed with `--projects` (spec §11): uv, Poetry or pip (change B). A
+    project's recorded inputs are used while the workflow is recorded, so its jobs rebuild as written (review: Copilot
+    on PR #8); `typecheck` is the checker this run chose, whose settings are each project's own (change C)."""
     actions: list[Action] = []
     projects: list[ci.Project] = []
     recorded = ctx.state.project_inputs if ctx.state and standard.CI_WORKFLOW in ctx.state.files() else {}
@@ -1174,8 +1252,9 @@ def _project_inputs(ctx: _Context, folders: list[str]) -> tuple[list[Action], li
             python, _ = ci.python_versions(detect(ctx.root / folder))
             if python:
                 project = dataclasses.replace(project, python=[str(v) for v in python])
+        fresh = project is None
         if project is None:
-            install, note = ci.install_command(ctx.root, folder)
+            install, note = ci.install_command(ctx.root, folder, poetry=_poetry_pin(ctx))
             found = detect(ctx.root / folder)
             python, python_note = ci.python_versions(found)
             if install is None or not python:
@@ -1184,42 +1263,54 @@ def _project_inputs(ctx: _Context, folders: list[str]) -> tuple[list[Action], li
             lint, others = project_lint(ctx.root, folder)
             own_ruff = lint == "ruff" and ("ruff" in {linter.name for linter in found.linters}
                                            or ci.ruff_configured(ctx.root, folder, inherit=False))  # fmt: skip
-            project = ci.Project(folder, install, python, lint, others)
+            if lint == "ruff" and not own_ruff and _existing_codebase(ctx):  # review P11-D09; ADR-20261125-5f22
+                lint = "gradual"
+                note = (f"{folder}/: never linted, so ruff checks only the files each change touches there; to check "
+                        f"every file, fix it in one pull request, then set lint = \"ruff\" under "
+                        f"[projects.inputs.\"{folder}\"] in .swerepo.toml and run swerepo update --only "
+                        f"ci,agents")  # fmt: skip
+                actions.append(Action("ci", NOTE, None, note))
+            project = ci.Project(folder, _pip_tools(ctx, folder, install, lint, others), python, lint, others)
             note = _missing_tools(ctx, folder, project.lint, project.linters)  # each project installs on its own
             if note:
                 actions.append(Action("ci", NOTE, None, note))
-            if lint == "ruff" and not own_ruff and _existing_codebase(ctx):  # review P8-G03; ADR-20261125-5f22
-                note = (f"{folder}/: ruff checks every file of it (a listed project gets no gradual move to ruff "
-                        f"until v0.4): its lint-{project.job} job fails until its code passes ruff")  # fmt: skip
-                actions.append(Action("ci", NOTE, None, note))
+        if typecheck:  # the checker's settings follow the project as it is now
+            add = typecheck not in ci.installed_dependencies(ctx.root, folder)
+            project = dataclasses.replace(project, typecheck_add=add,
+                                          typecheck_args=ci.typecheck_args(ctx.root, folder, typecheck))  # fmt: skip
+        elif project.typecheck_add or project.typecheck_args:
+            project = dataclasses.replace(project, typecheck_add=False, typecheck_args="")
+        if fresh:
             if not ci.project_has_tests(ctx.root, list(ctx.detection.files), folder):  # review P8-G01
                 note = f"{folder}/: no tests yet: its test-{project.job} job fails until there is one"
                 actions.append(Action("ci", NOTE, None, note))
             if ci.workspace_members(ctx.root, [folder]):  # `uv init` adds one unasked (trials after PR #41)
                 actions.append(Action("ci", NOTE, None, ci.workspace_note(folder)))
         projects.append(project)
-        actions.append(_settings(ctx, folder, project.lint))
+        actions += _settings(ctx, folder, project.lint)
     return actions, projects
 
 
 # When `--projects` lists another language's projects (spec §20)
 _LANGUAGE_WHEN = {
-    "typescript": "TypeScript comes in v0.4",
-    "javascript": "TypeScript comes in v0.4",
+    "typescript": "TypeScript comes in v0.7",
+    "javascript": "TypeScript comes in v0.7",
     "go": "Go and Rust come in v0.5",
     "rust": "Go and Rust come in v0.5",
 }
 
 
 def _listed_projects(ctx: _Context, projects: list[str] | None) -> list[str]:
-    """`--projects`, else `[projects] listed`: each a repository folder with a pyproject.toml (spec §11)."""
+    """`--projects`, else `[projects] listed`: each a repository folder with a Python project, uv, Poetry or pip
+    (spec §11, change B)."""
     folders = projects if projects is not None else (ctx.state.projects_listed if ctx.state else [])
     checked: list[str] = []
     for given in folders:
         folder = given.strip().strip("/")
         if not ci.valid_folder(folder):
             raise UsageError("--projects: each project is a folder inside the repository, written with '/'")
-        if not inside(ctx.root, ctx.root / folder) or not (ctx.root / folder / "pyproject.toml").is_file():
+        python_project = (ctx.root / folder / "pyproject.toml").is_file() or ci.manager(ctx.root, folder) is not None
+        if not inside(ctx.root, ctx.root / folder) or not python_project:
             kind = next((p.kind for p in ctx.detection.projects if p.path == folder), None)
             if kind not in (None, "python"):  # the services trial: say why, and what to do instead
                 when = _LANGUAGE_WHEN.get(kind or "", "others come later")  # by its kind (review P10-T07)
@@ -1227,7 +1318,7 @@ def _listed_projects(ctx: _Context, projects: list[str] | None) -> list[str]:
                                  f"({when}); record it under [projects] not_covered in "
                                  f".swerepo.toml, or name its own workflow's checks under [github] "
                                  f"extra_required_checks")  # fmt: skip
-            raise UsageError(f"--projects: {folder} has no pyproject.toml")
+            raise UsageError(f"--projects: {folder} has no pyproject.toml, requirements.txt or setup.py")
         if folder not in checked:
             checked.append(folder)
     jobs = [ci.Project(f, "", []).job for f in checked]
@@ -1257,6 +1348,65 @@ def _coverage_notes(ctx: _Context, listed: list[str]) -> list[Action]:
     return notes
 
 
+def _typecheck(ctx: _Context, folders: list[str]) -> tuple[str, str, bool, list[str]]:
+    """(checker, pin, advisory, notes) for CI's type check (ADR-20261207-7a95, change C): `--typecheck`, else `[ci]
+    typecheck`. A new choice starts advisory on an existing codebase unless every project it covers (`folders`)
+    already configures that checker or `--typecheck-enforce` is given; required on a new one. The checker never runs
+    here (review P11-D01)."""
+    recorded = ctx.state.typecheck if ctx.state else None
+    chosen = ctx.typecheck if ctx.typecheck is not None else recorded
+    if chosen in (None, "none"):
+        notes = []
+        if ctx.typecheck_enforce:
+            notes.append("--typecheck-enforce: no type checker is chosen; --typecheck ty, pyright or mypy adds one")
+        configured = {name for folder in folders for name in ci.typecheckers_configured(ctx.root, folder)}
+        if chosen is None and configured:
+            name = next(n for n in ci.TYPECHECKERS if n in configured)
+            notes.append(f"{name} is configured here: --typecheck {name} adds a type check to CI")
+        return "", "", False, notes
+    pin = ctx.state.tools.get(chosen) if ctx.state else None
+    pin = pin if pin and ci.valid_pin(pin) else ci.TOOL_PINS[chosen]
+    if ctx.typecheck_enforce:
+        advisory = False
+    elif chosen == recorded and ctx.state is not None:
+        advisory = ctx.state.typecheck_advisory
+    else:
+        configured = all(chosen in ci.typecheckers_configured(ctx.root, folder) for folder in folders)
+        advisory = _existing_codebase(ctx) and not configured
+    return chosen, pin, advisory, []
+
+
+def _typecheck_notes(ctx: _Context, inputs: ci.Inputs) -> list[Action]:
+    """What the plan says about a chosen type checker: advisory, and a checker the local `Type check:` won't find."""
+    notes = []
+    checker = inputs.typecheck
+    if inputs.typecheck_advisory:
+        notes.append(f"type check: {checker} only warns on this existing codebase; once its errors are fixed, "
+                     "swerepo init --typecheck-enforce makes it fail the job")  # fmt: skip
+    for project in ([inputs.root_project] if inputs.root else []) + inputs.projects:
+        if checker and ci.typecheck_missing_locally(project, checker):  # review P11-D11 point 2, P11-F05
+            where = "the project's" if project.folder == "." else f"{project.folder}/'s"
+            fix = ci.tools_fix(ctx.root, project.folder, [checker])
+            pinned = f"{checker}=={inputs.typecheck_pin}"
+            notes.append(f"{checker} isn't among {where} installed dependencies: CI adds {pinned} for its type check; "
+                         f"add it to run it locally too ({fix})")  # fmt: skip
+    return [Action("ci", NOTE, None, note) for note in notes]
+
+
+def _check_job_names(inputs: ci.Inputs) -> None:
+    """Every job name in swerepo-ci.yml is its own: two listed projects never share one, nor one of the fixed jobs
+    (review P11-D02 point 2). Refused with both named."""
+    taken = {name: f"swerepo-ci.yml's own {name} job" for name in ci.FIXED_JOBS}
+    for project in inputs.projects:
+        mine = [f"lint-{project.job}", f"test-{project.job}"]
+        mine += [f"test-macos-{project.job}"] if not inputs.root else []
+        mine += [f"typecheck-{project.job}"] if inputs.typecheck else []
+        for name in mine:
+            if name in taken:
+                raise UsageError(f"--projects: {project.folder} and {taken[name]} would both have a job named {name}")
+            taken[name] = project.folder
+
+
 def _ci(
     ctx: _Context,
     shared: _Workflows,
@@ -1271,27 +1421,35 @@ def _ci(
     wait is advisory (review P10-D, change E)."""
     c = "ci"
     actions: list[Action] = []
-    install, install_note = ci.install_command(ctx.root)
+    install, install_note = ci.install_command(ctx.root, poetry=_poetry_pin(ctx))
     recorded_python = _recorded(ctx, standard.CI_WORKFLOW, "python")
     keep = _valid_python(recorded_python) and not (ctx.update and shared.python)  # update: requires-python
     python = [str(v) for v in recorded_python] if keep else shared.python  # type: ignore[union-attr]
     python_note = "" if python is not shared.python else shared.python_note
-    if install is None or not python:
-        reason = install_note or python_note
+    listed = _listed_projects(ctx, projects)
+    # no Python project CI can install at the root (no pyproject.toml, or one without a project, a virtual uv workspace
+    # included): the listed projects' jobs only (ADR-20261207-7a95, change A)
+    rootless = install is None
+    if rootless and not listed:
         sub = [p.path for p in ctx.detection.projects if p.path != "." and p.kind == "python"]
-        if not (ctx.root / "pyproject.toml").is_file() and (projects or ctx.listed):  # review P10-F06
-            reason += " (monorepo CI without a root pyproject.toml comes in v0.4)"
-        elif not (ctx.root / "pyproject.toml").is_file() and sub:  # the services trial: say what can be done now
-            reason += (
-                f" (CI for the Python projects in {', '.join(sub)} comes in v0.4; --projects "
-                f"{','.join(sub)} gives them Dependabot now, and --service-docs their own ADRs and spec)"
-            )
+        reason = install_note
+        if sub:  # the services trial: say what to run (review P11-D02 point 1)
+            reason += (f"; without a root project, CI covers the projects --projects lists: --projects {','.join(sub)} "
+                       "gives them jobs and Dependabot, and --service-docs their own ADRs and spec")  # fmt: skip
         actions.append(Action(c, NOTE, None, f"{standard.CI_WORKFLOW} not written: {reason}"))
         return _CiResult(actions, None, False)
-    recorded_install = _recorded(ctx, standard.CI_WORKFLOW, "ci_install")
-    if recorded_install in ci.INSTALLS:  # only the commands standard 1 writes (P4-F03)
-        install = str(recorded_install)
+    if not rootless and (install is None or not python):
+        actions.append(Action(c, NOTE, None, f"{standard.CI_WORKFLOW} not written: {install_note or python_note}"))
+        return _CiResult(actions, None, False)
     lint, linters = lint_mode
+    recorded_install = _recorded(ctx, standard.CI_WORKFLOW, "ci_install")
+    if rootless:
+        install, python, lint, linters, python_note = "", [], "ruff", [], ""
+    elif ci.valid_install(recorded_install) and ci.manager_of(str(recorded_install)) == ci.manager_of(str(install)):
+        install = str(recorded_install)  # only the commands standard 1 writes (P4-F03), for the same manager
+    else:
+        install = _pip_tools(ctx, ".", str(install), lint, linters)
+    checker, checker_pin, advisory_check, check_notes = _typecheck(ctx, ([] if rootless else ["."]) + listed)
     recorded_copilot = _recorded(ctx, standard.CI_WORKFLOW, "ci_copilot_review")
     recorded_wait = recorded_copilot == "true"  # a version 1 workflow recorded none: it doesn't wait
     recorded_advisory = recorded_wait and _recorded(ctx, standard.CI_WORKFLOW, "ci_copilot_advisory") == "true"
@@ -1302,16 +1460,29 @@ def _ci(
     changed = (copilot, advisory) != (recorded_wait, recorded_advisory)
     asked = asked and (changed or standard.CI_WORKFLOW not in (ctx.state.files() if ctx.state else {}))
     asked = asked or ctx.protected_given  # the branches it runs on and reads the rules of (Phase 9)
-    listed = _listed_projects(ctx, projects)
-    project_actions, project_inputs = _project_inputs(ctx, listed)
+    asked = asked or ctx.typecheck is not None or ctx.typecheck_enforce  # change C
+    project_actions, project_inputs = _project_inputs(ctx, listed, checker)
+    if rootless and not project_inputs:  # no listed project gets jobs: nothing for ci-ok to wait for
+        note = f"{standard.CI_WORKFLOW} not written: the root has no Python project, and no listed project gets jobs"
+        return _CiResult([*project_actions, Action(c, NOTE, None, note)], None, False)
     seamspec = ctx.seamspec_pin or ci.seamspec_pin(ctx.state.tools.get("seamspec") if ctx.state else None)
     governance, governance_note = _command(ctx, shared, "governance_command")
+    seamspec_project = (ctx.state.seamspec_project if ctx.state else None) or ""
+    if seamspec_project and (not rootless or seamspec_project not in listed):
+        if rootless:  # the root's own install serves SeamSpec when there is a root project
+            actions.append(Action(c, NOTE, None, f"[seamspec] project is {seamspec_project}, which --projects doesn't "
+                                                 "list: the seamspec job installs no project"))  # fmt: skip
+        seamspec_project = ""
     inputs = ci.Inputs(shared.default_branch, install, python, lint, linters, governance, seamspec,
-                       project_inputs, copilot, shared.protected, advisory)  # fmt: skip
-    versions = f"{python[0]}–{python[-1]}" if len(python) > 1 else python[0]
+                       project_inputs, copilot, shared.protected, advisory, not rootless, checker, checker_pin,
+                       advisory_check, seamspec_project=seamspec_project)  # fmt: skip
+    if checker and not rootless:
+        inputs.typecheck_add = checker not in ci.installed_dependencies(ctx.root, ".")
+        inputs.typecheck_args = ci.typecheck_args(ctx.root, ".", checker)
+    _check_job_names(inputs)
     render = ci.render_workflow(ctx.store, inputs)
     legacy = None
-    if ctx.update:  # the workflow as recorded before this run, for an older record without inputs (PR #18 review)
+    if ctx.update and not rootless:  # the workflow as recorded before this run, for an older record without inputs
         before = dataclasses.replace(ctx, update=False)
         old_python = [str(v) for v in recorded_python] if _valid_python(recorded_python) else python  # type: ignore[union-attr]
         _, old_projects = _project_inputs(before, listed)
@@ -1325,18 +1496,28 @@ def _ci(
         ctx, c, standard.CI_WORKFLOW, ci.WORKFLOW, render=render, inputs=rebuild.workflow_inputs(inputs), legacy=legacy
     )
     workflow = _rewrite_if_asked(ctx, workflow, render, projects is not None or shared.with_governance or asked)
-    if workflow.verb == CREATE:
+    if workflow.verb == CREATE and rootless:
+        workflow.note = f"no root project: jobs for {', '.join(p.folder for p in project_inputs)}"
+    elif workflow.verb == CREATE:
+        versions = f"{python[0]}–{python[-1]}" if len(python) > 1 else python[0]
         how = {"ruff": "ruff", "kept": ", ".join(linters) + " (kept)", "gradual": "ruff on changed files"}[lint]
         workflow.note = f"Python {versions}; lint: {how}"
-    elif workflow.verb in (OUTDATED, CHANGED) and (projects is not None or shared.with_governance):
-        workflow.note += "; what you asked for (--projects, --with-governance) waits for it"
+    elif workflow.verb in (OUTDATED, CHANGED) and (projects is not None or shared.with_governance or asked):
+        workflow.note += "; what you asked for (--projects, --with-governance, --typecheck) waits for it"
     actions.append(workflow)
-    actions.append(_settings(ctx, ".", lint))
+    if not rootless:
+        actions += _settings(ctx, ".", lint)
     actions += project_actions
-    for note in (python_note, f"governance job: {governance_note}" if governance_note else ""):
+    for note in (python_note, f"governance job: {governance_note}" if governance_note else "", *check_notes):
         if note:
             actions.append(Action(c, NOTE, None, note))
-    missing = _missing_tools(ctx, ".", lint, linters)
+    if checker and workflow.verb in WRITTEN:
+        actions += _typecheck_notes(ctx, inputs)
+    macos = [name for name in inputs.job_names() if name.startswith("test-macos-")]
+    if workflow.verb == CREATE and len(macos) > 2:  # review P11-D02 point 3
+        actions.append(Action(c, NOTE, None, f"each push to {shared.default_branch} runs {len(macos)} macOS jobs, "
+                                             "one per listed project"))  # fmt: skip
+    missing = "" if rootless else _missing_tools(ctx, ".", lint, linters)
     before: list[str] = []
     adds: list[str] = []  # one step, one command a line: the root's, then each project's (trials after PR #41)
     if missing and workflow.verb == CREATE:
@@ -1353,7 +1534,10 @@ def _ci(
                 "check every file, fix the codebase in one pull request, then set lint = \"ruff\" under [values] in "
                 ".swerepo.toml and run swerepo update --only ci,agents")  # fmt: skip
         actions.append(Action(c, NOTE, None, note))
-    if workflow.verb == CREATE and not ci.project_has_tests(ctx.root, list(ctx.detection.files), ignore=ctx.listed):
+    if workflow.verb == CREATE and rootless:  # locally, the locked rules need a root .venv with pytest (change A.7)
+        actions.append(Action(c, NOTE, None, "no root project: run the locked rules locally with `uv venv && uv pip "
+                                             "install pytest pytest-xdist`, then `seamspec verify --all`"))  # fmt: skip
+    elif workflow.verb == CREATE and not ci.project_has_tests(ctx.root, list(ctx.detection.files), ignore=ctx.listed):
         note = ("no tests yet: the test job fails until there is one (pytest exits 5 when it collects none); write a "
                 "real first test, never mask the job (docs/agents/prepare-pr.md)")  # fmt: skip
         actions.append(Action(c, NOTE, None, note))
@@ -1898,15 +2082,28 @@ def _settings_files(ctx: _Context, choice: _GitHubChoice, given: dict[str, Any])
 
 
 def _ci_workflow_here(ctx: _Context) -> bool:
-    """Whether the repository has `swerepo-ci.yml`, or can have it: a project at its root uv installs, with Python
-    versions to test (as `_ci` decides), whichever components this run applies. Only a repository that can't (a
-    monorepo with no root project, until v0.4) gets a ruleset without `ci-ok`; any other waits for the workflow
-    before its ruleset is applied (P8-S05)."""
+    """Whether the repository has `swerepo-ci.yml`, or can have it (as `_ci` decides), whichever components this run
+    applies: a project at its root CI installs, with Python versions to test, or, without one, a listed project that
+    gets jobs (change A). Only a repository that can't gets a ruleset without `ci-ok`; any other waits for the
+    workflow before its ruleset is applied (P8-S05)."""
     if ctx.exists(standard.CI_WORKFLOW):
         return True  # a record alone isn't: the workflow may be gone with the root project (review P10-T04)
+    if ci.install_command(ctx.root, ".")[0] is None:
+        return any(_gets_jobs(ctx, folder) for folder in ctx.listed)
     recorded = _recorded(ctx, standard.CI_WORKFLOW, "python")
-    python = ci.python_versions(ctx.detection)[0] or _valid_python(recorded)
-    return ci.install_command(ctx.root, ".")[0] is not None and bool(python)
+    return bool(ci.python_versions(ctx.detection)[0] or _valid_python(recorded))
+
+
+def _gets_jobs(ctx: _Context, folder: str) -> bool:
+    """Whether a listed project gets CI jobs, as `_project_inputs` decides: its recorded inputs while the workflow is
+    recorded, else CI can install it and it names Python versions to test."""
+    if not ci.valid_folder(folder) or not inside(ctx.root, ctx.root / folder):
+        return False
+    recorded = ctx.state.project_inputs if ctx.state and standard.CI_WORKFLOW in ctx.state.files() else {}
+    if folder in recorded and ci.Project.from_inputs(folder, recorded[folder]) is not None:
+        return True
+    python = ci.python_versions(detect(ctx.root / folder))[0]
+    return ci.install_command(ctx.root, folder)[0] is not None and bool(python)
 
 
 def _github(ctx: _Context, choice: _GitHubChoice, plan: Plan, files: _SettingsFiles) -> list[Action]:
@@ -2746,10 +2943,9 @@ def _indexed_services(ctx: _Context, plan: Plan) -> list[str]:
 
 def _outgrown(ctx: _Context, plan: Plan, name: str) -> str | None:
     """Why an earlier version of a locked hygiene rule no longer covers this repository, or None while it still does
-    (PR #40 review): adr-index@1 checks the root's ADR index only."""
-    if name == "adr-index" and _indexed_services(ctx, plan):
-        return "the locked one checks only the root's ADR index, not the listed projects'"
-    return None
+    (PR #40 review; review P11-D05)."""
+    why = ssc.outgrown(ctx.root, name, list(ctx.listed), _indexed_services(ctx, plan))
+    return f"the locked one {why}" if why else None
 
 
 def _hygiene_applies(ctx: _Context, plan: Plan, name: str, adr_dir: str) -> bool:
@@ -2771,21 +2967,39 @@ def _service_adr_dirs(ctx: _Context, plan: Plan) -> dict[str, str]:
     return {project: _project_adr_dir(ctx, project)[0] for project in ctx.listed} if on else {}
 
 
+def _seamspec_project(ctx: _Context, folder: str) -> ci.Project | None:
+    """The listed project `[seamspec] project` names, as its own jobs install it, or None if CI can't."""
+    install, _ = ci.install_command(ctx.root, folder, poetry=_poetry_pin(ctx))
+    python, _ = ci.python_versions(detect(ctx.root / folder))
+    return ci.Project(folder, install, python) if install and python else None
+
+
 def _seamspec_workflow(ctx: _Context, plan: Plan, shared: _Workflows | None) -> list[Action]:
     """SWERepo's own `seamspec.yml`, with actions pinned to commits (ADR-20261124-cd64 point 3)."""
     c = "seamspec"
-    install, note = ci.install_command(ctx.root)
-    if install is None:
+    install, note = ci.install_command(ctx.root, poetry=_poetry_pin(ctx))
+    rootless = install is None and any(p.path != "." and p.kind == "python" for p in ctx.detection.projects)
+    if install is None and not rootless:
         return [Action(c, NOTE, None, f"{ssc.WORKFLOW} not written: {note}")]
     python, python_note = ci.python_versions(ctx.detection) if shared is None else (shared.python, shared.python_note)
-    if not python:  # requires-python allows no version standard 1 knows: no guessing one (PR #20 review)
+    if not python and not rootless:  # requires-python allows no version standard 1 knows: no guessing (PR #20 review)
         return [Action(c, NOTE, None, f"{ssc.WORKFLOW} not written: {python_note}")]
     branch = shared.default_branch if shared is not None else ctx.default_branch or ci.default_branch(ctx.root)
     pin = ctx.seamspec_pin or ci.seamspec_pin(ctx.state.tools.get("seamspec") if ctx.state else None)
+    if rootless:  # a root .venv with pytest, and the `[seamspec] project` (ADR-20261207-7a95; review P11-D13)
+        chosen = (ctx.state.seamspec_project if ctx.state else None) or ""
+        project = _seamspec_project(ctx, chosen) if chosen in ctx.listed else None
+        inputs = ci.Inputs(branch, "", [], "ruff", projects=[project] if project else [], root=False,
+                           seamspec_project=project.folder if project else "")  # fmt: skip
+    else:
+        needed = ci.missing_tools(ctx.root, ".", ["pytest"]) if ci.manager_of(str(install)) == "pip" else []
+        inputs = ci.Inputs(branch, ci.with_tools(str(install), needed), python, "ruff")
     template = ctx.store.latest("seamspec", "workflow")
     push = ci.push_branches(branch, branches.roles(branch, ctx.protected).others)
-    values = {"default_branch": branch, "push_branches": push, "python_main": python[-1], "install": install,
-              "seamspec": pin}  # fmt: skip
+    values = {"default_branch": branch, "push_branches": push, "python_main": inputs.python_main,
+              "install": inputs.install, "seamspec": pin}  # fmt: skip
+    if template.version >= 3:  # one setup for both workflows (spec §6.8)
+        values["seamspec_install"] = ci.seamspec_install(inputs, guard=False)
     render = (template.id, template.render(values))
     inputs = rebuild.used(template, values)
     action = _managed_file(ctx, c, ssc.WORKFLOW, "seamspec/workflow", render=render, inputs=inputs)
@@ -2831,6 +3045,9 @@ def make_plan(
     copilot_review_on_push: bool | None = None,
     copilot_advisory: bool | None = None,
     service_docs: bool | None = None,
+    typecheck: str | None = None,
+    typecheck_enforce: bool = False,
+    changelog_fragments: bool | None = None,
 ) -> Plan:
     """What `swerepo init` would do. Writes nothing. `lint`: "kept" or "gradual" when other linters are found
     (spec §6.3); `contact`: "github", "placeholder" or an email address for SECURITY.md (ADR-20261122-a48e).
@@ -2848,7 +3065,10 @@ def make_plan(
     integration branch, then any release branches (`--protected-branches`, Phase 9), recorded in `[github]` whatever
     `--only` says (P9-D11); `copilot_review_on_push`: whether Copilot reviews every push (review P9-D, change 3);
     `copilot_advisory`: CI waits for Copilot's review only while one is coming, and no rule requests it (review P10-D,
-    change E); `service_docs`: each listed project keeps its own ADRs and spec (`--service-docs`, change A)."""
+    change E); `service_docs`: each listed project keeps its own ADRs and spec (`--service-docs`, change A).
+    `typecheck`: the type checker CI runs (`ty`, `pyright`, `mypy`, or `none`), and `typecheck_enforce` makes its
+    check fail the job (ADR-20261207-7a95, change C); `changelog_fragments`: entries in `changelog.d/`, compiled at
+    release (change E)."""
     call = dict(locals())
     components = resolve_components(only, skip)
     state_for_seamspec = _load_quietly(root)
@@ -2861,6 +3081,12 @@ def make_plan(
         raise UsageError("--projects lists Python projects: it needs ci, docs, agents or github")
     if lint is not None and lint not in ("kept", "gradual"):
         raise UsageError(f"lint choice {lint!r}: kept or gradual")
+    if typecheck is not None and typecheck not in TYPECHECK_CHOICES:
+        raise UsageError(f"--typecheck: one of {', '.join(TYPECHECK_CHOICES)}")
+    if (typecheck is not None or typecheck_enforce) and "ci" not in components:
+        raise UsageError("--typecheck and --typecheck-enforce change swerepo-ci.yml: they need the ci component")
+    if changelog_fragments is not None and "docs" not in components:
+        raise UsageError("--changelog-fragments changes how CHANGELOG.md is kept: it needs the docs component")
     unknown_hosts = [h for h in hosts or [] if h not in HOSTS]
     if unknown_hosts:
         raise UsageError(f"unknown editor {', '.join(unknown_hosts)} (known: {', '.join(HOSTS)})")
@@ -2888,6 +3114,7 @@ def make_plan(
     ctx.default_branch = default_branch or branches.default_branch(root, recorded.get("default_branch")).name
     ctx.allow_privacy = list(dict.fromkeys(allow_privacy or []))
     ctx.skip = list(skip)
+    ctx.typecheck, ctx.typecheck_enforce = typecheck, typecheck_enforce
     if protected_branches is not None:
         if problem := branches.protected_problem(protected_branches):
             raise UsageError(f"--protected-branches: {problem}")
@@ -2926,10 +3153,25 @@ def make_plan(
     computed = compute_values(root, detection, adr_dir, progress_dir, kept, lint_mode, found_spec.name, ctx.listed)
     computed.update(branches.wording(ctx.default_branch, ctx.protected))  # every render has them (P9-D05 point 1)
     computed.update(_service_wording(docs_on, found_spec.name))  # review P10-D, change A.5
+    checker = typecheck if typecheck is not None else (state.typecheck if state else None)
+    if checker in ci.TYPECHECKERS:  # the type check CI runs, for agents too (change C)
+        pinned = state.tools.get(checker) if state else None
+        pin = pinned if pinned and ci.valid_pin(pinned) else ci.TOOL_PINS[checker]
+        folders = ([] if ci.install_command(root)[0] is None else ["."]) + list(ctx.listed)
+        computed["commands"] = with_typecheck(computed["commands"], typecheck_runs(root, folders, checker, pin))
+    fragments = changelog_fragments if changelog_fragments is not None else bool(state and state.changelog_fragments)
+    ctx.changelog_fragments = fragments
+    ctx.changelog_fragments_given = changelog_fragments is not None
+    computed["changelog_where"] = (  # change E: where a pull request's changelog line goes
+        ' A change people would notice adds a changelog fragment: `swerepo changelog new "Line" --type <type>` '
+        "(added, changed, fixed, removed, deprecated or security)."
+        if fragments
+        else ""
+    )
     ctx.before = {**computed, **{k: str(recorded[k]) for k in RECORDED_VALUES if isinstance(recorded.get(k), str)}}
     # update brings the project's commands as they are now, and so does init when it lists other projects: AGENTS.md
     # and prepare-pr.md move with swerepo-ci.yml (review P10-T03)
-    refresh = update or ctx.projects_changed
+    refresh = update or ctx.projects_changed or typecheck is not None  # a new type check is a new command
     ctx.values = {**ctx.before, **({k: computed[k] for k in REFRESHED_VALUES} if refresh else {})}
 
     hosts_recorded = bool(state and state.hosts_chosen)
@@ -2942,6 +3184,7 @@ def make_plan(
     plan.command = "update" if update else "init"
     plan.state_before = _state_text(root)
     plan.service_docs = service_docs
+    plan.changelog_fragments = changelog_fragments
     plan.projects_listed = listed if projects is not None else None
     recorded_docs = state.service_docs_recorded if state else None
     plan.service_docs_question = (terminal and "docs" in components and projects is not None and len(listed) > 1
@@ -3210,6 +3453,8 @@ def _new_state(
     if "docs" in applied:
         if plan.service_docs is not None and state.service_docs_recorded != plan.service_docs:
             state.set_service_docs(plan.service_docs)
+        if plan.changelog_fragments is not None and state.changelog_fragments != plan.changelog_fragments:
+            state.set_changelog_fragments(plan.changelog_fragments)
         for name, adopt in (("spec", plan.service_adopt), ("adr_dir", plan.service_adopt_adr)):
             for project, value in adopt.items():
                 if state.project_adopted.get(project, {}).get(name) != value:
@@ -3221,8 +3466,9 @@ def _new_state(
     if privacy is not None:
         values.update(privacy_command=privacy[0], privacy_python=privacy[1])
     if inputs is not None:  # each workflow's own snapshot (review: Copilot on PR #8)
-        values.update(python=inputs.python, ci_install=inputs.install, lint=inputs.lint,
-                      governance_command=inputs.swerepo,
+        if inputs.root:  # without a root project, nothing of the root's is recorded (change A)
+            values.update(python=inputs.python, ci_install=inputs.install, lint=inputs.lint)
+        values.update(governance_command=inputs.swerepo,
                       ci_copilot_review="true" if inputs.copilot_review else "false")  # fmt: skip
         if inputs.copilot_advisory or "ci_copilot_advisory" in state.values:  # from Phase 10, once advisory (P10-D08)
             values["ci_copilot_advisory"] = "true" if inputs.copilot_advisory else "false"
@@ -3240,6 +3486,17 @@ def _new_state(
             state.set_project_inputs(project_inputs)
         if state.tools.get("seamspec") != inputs.seamspec:
             state.set_tool("seamspec", inputs.seamspec)
+        installs = [inputs.install] if inputs.root else []
+        poetry = [i for i in installs + [p.install for p in inputs.projects] if ci.manager_of(i) == "poetry"]
+        if poetry:  # the Poetry pin, moved by update like the others (review P11-D11)
+            pin = ci.run_prefix(poetry[0]).split("@", 1)[1].removesuffix(" run")
+            if state.tools.get("poetry") != pin:
+                state.set_tool("poetry", pin)
+        if inputs.typecheck and state.tools.get(inputs.typecheck) != inputs.typecheck_pin:
+            state.set_tool(inputs.typecheck, inputs.typecheck_pin)
+        checker = inputs.typecheck or ("none" if ctx.typecheck == "none" else None)
+        if checker and (state.typecheck, state.typecheck_advisory) != (checker, inputs.typecheck_advisory):
+            state.set_typecheck(checker, inputs.typecheck_advisory)
     elif plan.seamspec_pin_written and state.tools.get("seamspec") != plan.seamspec_pin_written:
         state.set_tool("seamspec", plan.seamspec_pin_written)  # no swerepo-ci.yml: SWERepo's seamspec.yml pins it
     if "seamspec" in applied:
@@ -3577,13 +3834,23 @@ EARNED = f"seamspec spec --out {ssc.EARNED_SPEC}"
 
 
 def install_runner(root: Path) -> list[str]:
-    """What installs `pytest` for SeamSpec here (review P8-T02), one step a line: `uv add --dev pytest` first when
-    `uv sync` won't install it, then `uv sync`, for a project uv installs; otherwise the person's own way."""
+    """What installs `pytest` for SeamSpec here (review P8-T02), one step a line, into the root's `.venv` where
+    SeamSpec runs it: for a uv project, `uv add --dev pytest` first when `uv sync` won't install it, then `uv sync`;
+    for Poetry, its environment kept in the project (`.venv`); for a pip project, CI's own install; with no project
+    at the root, a `.venv` with pytest, as CI's seamspec job makes (ADR-20261207-7a95, changes A and B)."""
     command, _ = ci.install_command(root)
     if command is None and not _pip_files(root):  # no project at the root, as in a monorepo of services (P10-F06)
-        return ["install pytest at the repository root, where SeamSpec runs it (a .venv there, or on PATH)"]
+        pins = ci.TOOL_PINS
+        return ["uv venv", f"uv pip install pytest=={pins['pytest']} pytest-xdist=={pins['pytest-xdist']}"]
     if command is None:
         return ["install the project's dev dependencies (with pytest)"]
+    kind = ci.manager(root)
+    missing = ci.missing_tools(root, ".", ["pytest"])
+    if kind == "poetry":
+        add = [ci.tools_fix(root, ".", ["pytest"])] if missing else []
+        return [*add, "poetry config virtualenvs.in-project true --local", "poetry install"]
+    if kind == "pip":
+        return [*command.split(" && "), *(["uv pip install pytest"] if missing else [])]
     # `[tool.uv] default-groups = []` leaves the dev group out of uv sync: said as check says it (Copilot on PR #29)
     groups = ['add "dev" to [tool.uv] default-groups'] if ci.install_group(root, ".") is None else []
     if ci.missing_tools(root, ".", ["pytest"]):
@@ -3598,7 +3865,7 @@ def seamspec_steps(root: Path) -> list[str]:
     return steps if ssc.runner_found(root) else [*install_runner(root), *steps]
 
 
-_COMMANDS = ("uv ", "seamspec ", "git ", "swerepo ", "pip ")
+_COMMANDS = ("uv ", "seamspec ", "git ", "swerepo ", "pip ", "poetry ")
 
 
 def joined(steps: list[str]) -> str:

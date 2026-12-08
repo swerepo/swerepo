@@ -39,6 +39,7 @@ class UsageError(ValueError):
 
 
 INIT, APPLY = "init", "apply-github"  # what fixes a finding: `swerepo init`, or applying GitHub's settings
+TYPECHECK_ENFORCE = "swerepo init --typecheck-enforce"  # what makes an advisory type check fail the job
 
 
 @dataclass(frozen=True)
@@ -454,7 +455,26 @@ def _agents(ctx: Context) -> list[Finding]:
         found.append(_missing(c, "agents.runbooks", f"docs/agents/ runbooks missing: {names}", "docs/agents"))
     else:
         found.append(_ok(c, "agents.runbooks", "docs/agents/ runbooks", "docs/agents"))
+    found.extend(_editor_commands(ctx, hosts))
     return found
+
+
+def _editor_commands(ctx: Context, hosts: list[str]) -> list[Finding]:
+    """The chosen editors' commands for the runbooks (v0.4): starter files, so only whether they exist, and never
+    blocking, since a repository set up before v0.4 has none until `init` writes them (review P11-D07)."""
+    commands = standard.editor_commands(hosts)
+    if not commands:
+        return []
+    absent = [path for _, _, path in commands if not ctx.exists(path)]
+    if not absent:
+        return [_ok("agents", "agents.commands", "editor commands for the runbooks", None)]
+    if len(absent) <= 4:  # one editor's worth: the paths themselves
+        message = f"editor commands for the runbooks missing: {', '.join(absent)}"
+    else:  # more, grouped by editor, so the fix isn't buried (review P11-F09)
+        counts = {host: sum(1 for h, _, p in commands if h == host and p in absent) for host, _, _ in commands}
+        named = [f"{standard.HOST_NAMES.get(h, h)} ({n})" for h, n in counts.items() if n]
+        message = f"editor commands for the runbooks missing: {', '.join(named)}"
+    return [_missing("agents", "agents.commands", message, None, blocking=False, fix="swerepo init --only agents")]
 
 
 def _ci_unchanged(ctx: Context) -> Record | None:
@@ -481,7 +501,7 @@ def _ci_projects(ctx: Context, record: Record) -> list[tuple[str, str, list[str]
         inputs = None
     if inputs is not None:
         listed = [(p.folder, p.lint, list(p.linters)) for p in inputs.projects]
-        return [(".", inputs.lint, list(inputs.linters)), *listed]
+        return [*([(".", inputs.lint, list(inputs.linters))] if inputs.root else []), *listed]
     state = ctx.state
     assert state is not None  # a record comes from the state file
     recorded = state.values.get("lint")
@@ -492,6 +512,34 @@ def _ci_projects(ctx: Context, record: Record) -> list[tuple[str, str, list[str]
         project = ci.Project.from_inputs(folder, values)
         if project is not None:
             found.append((folder, project.lint, list(project.linters)))
+    return found
+
+
+def _typecheck(ctx: Context) -> list[Finding]:
+    """The type check the recorded workflow runs, while it is as SWERepo wrote it (v0.4, change C): `↑` while it only
+    warns, with the command that makes it fail the job, and a warning for each project whose local `Type check:` won't
+    find the checker, as init's plan says (review P11-D11 point 2, P11-F05)."""
+    record = _ci_unchanged(ctx)
+    try:
+        inputs = rebuild.workflow_from(record.inputs) if record is not None and record.inputs is not None else None
+    except (ValueError, KeyError, TypeError, json.JSONDecodeError):
+        inputs = None
+    if inputs is None or not inputs.typecheck:
+        return []
+    checker, found = inputs.typecheck, []
+    if inputs.typecheck_advisory:
+        message = (f"type check: {checker} only warns; once its errors are fixed, swerepo init --typecheck-enforce "
+                   "makes it fail the job")  # fmt: skip
+        found.append(Finding("ci", "ci.typecheck", OUTDATED, message, standard.CI_WORKFLOW, fix=TYPECHECK_ENFORCE))
+    else:
+        found.append(_ok("ci", "ci.typecheck", f"type check: {checker}", standard.CI_WORKFLOW))
+    for project in ([inputs.root_project] if inputs.root else []) + inputs.projects:
+        if ci.typecheck_missing_locally(project, checker):  # as init's plan says (P11-F05)
+            where = "the project's" if project.folder == "." else f"{project.folder}/'s"
+            message = f"{checker} isn't among {where} installed dependencies: CI adds it; add it to run it locally too"
+            fix = ci.tools_fix(ctx.root, project.folder, [checker])
+            item = f"ci.typecheck.{checker}" + ("" if project.folder == "." else f".{project.folder}")
+            found.append(_missing("ci", item, message, project.folder, blocking=False, fix=fix))
     return found
 
 
@@ -506,7 +554,7 @@ def _ci_tools(ctx: Context) -> list[Finding]:
     for folder, lint, linters in _ci_projects(ctx, record):
         if folder != "." and not inside(ctx.root, ctx.root / folder):  # never read through a link out (P8-K08)
             continue
-        if ci.install_command(ctx.root, folder)[0] is None:  # Poetry's lock, no [project]: uv add is the wrong advice
+        if ci.install_command(ctx.root, folder)[0] is None:  # nothing CI can install there: no advice to give
             continue
         missing = ci.missing_tools(ctx.root, folder, ci.tools_needed(lint, linters))
         if missing:
@@ -564,18 +612,32 @@ def _ci_fix(ctx: Context) -> str:
     return "make the project one CI can install: swerepo init --only ci --dry-run says why it can't"
 
 
-WAIT_FOR_ROOT = "give the root a project again (a pyproject.toml with a [project] table), or wait for v0.4's CI"
-
-
-def _waits_for_root(ctx: Context) -> bool:
-    """A set-up repository with no swerepo-ci.yml, no project at its root at all (no `pyproject.toml`, nor any other
-    project file there) and Python projects below it: v0.3's path for a monorepo without a root project, where CI
-    comes in v0.4. Its listed projects' CI then warns, never fails, as on a repository set up that way from the start
-    (review P10-T08). A root with a project of any kind isn't waiting: its CI fails as before (review P10-T12)."""
-    if ctx.state is None or ctx.exists(standard.CI_WORKFLOW) or (ctx.root / "pyproject.toml").exists():
+def _rootless(ctx: Context) -> bool:
+    """A set-up repository with no Python project CI can install at its root, no project of another kind there, and
+    Python projects below it: swerepo-ci.yml covers the listed projects only (ADR-20261207-7a95, change A). A root
+    with a project of another kind isn't: its CI fails as before (review P10-T12)."""
+    if ctx.state is None or ci.install_command(ctx.root)[0] is not None:
         return False
     projects = ctx.detection.projects
-    return not any(p.path == "." for p in projects) and any(p.path != "." and p.kind == "python" for p in projects)
+    other = any(p.path == "." and p.kind != "python" for p in projects)
+    return not other and any(p.path != "." and p.kind == "python" for p in projects)
+
+
+def _rootless_written(ctx: Context) -> bool:
+    """swerepo-ci.yml was written for a repository without a root project (recorded with `root = "false"`), not for a
+    root project that has gone since (review P11-F06)."""
+    record = ctx.state.files().get(standard.CI_WORKFLOW) if ctx.state else None
+    return record is not None and (record.inputs or {}).get("root") == "false"
+
+
+def _rootless_fix(ctx: Context) -> str:
+    """How a repository without a root project gets swerepo-ci.yml: its listed projects' jobs and, with the github
+    component, a ruleset requiring ci-ok again (review P11-D02 point 6)."""
+    listed = ctx.state.projects_listed if ctx.state else []
+    skipped = ctx.state.projects_not_covered if ctx.state else []
+    python = [p.path for p in ctx.detection.projects if p.kind == "python" and p.path not in (".", *skipped)]
+    projects = "" if listed else f" --projects {','.join(python)}"
+    return f"swerepo init --only ci,github{projects}"
 
 
 def _workspace(ctx: Context) -> list[Finding]:
@@ -593,20 +655,20 @@ def _workspace(ctx: Context) -> list[Finding]:
 
 
 def _ci_never_written(ctx: Context) -> Finding:
-    """`ci` was never set up because there is no root project to install (trial B after PR #41): said as waiting
-    for v0.4, never as "not chosen", which reads as the person's choice. A workflow of the repository's own that runs
-    pytest may test the projects already: named, with how the ruleset can require it (Copilot on PR #42)."""
+    """`ci` was never set up because 0.3 had no CI without a root project (trial B after PR #41): said as missing,
+    with how to add it, never as "not chosen", which reads as the person's choice. A workflow of the repository's own
+    that runs pytest may test the projects already: named too (Copilot on PR #42). A warning: a repository set up
+    with 0.3 doesn't start failing when SWERepo is upgraded (review P11-D02 point 6)."""
     found = sorted(p.path for p in ctx.detection.projects if p.path != ".")
     names = ", ".join(f"{path}/" for path in found)
     own = sorted(w.path.rsplit("/", 1)[-1] for w in ctx.detection.workflows if w.runs_pytest)
-    message = "no swerepo-ci.yml: no root project to install (SWERepo's CI without one comes in v0.4)"
+    message = "no swerepo-ci.yml: without a root project, it covers the projects --projects lists"
+    fix = _rootless_fix(ctx)
     if own:
         message += f"; your own {', '.join(own)} runs pytest"
-        fix = "name its checks under [github] extra_required_checks, so the ruleset requires them"
+        fix += ", or name your own workflow's checks under [github] extra_required_checks"
     else:
         message += f", and no workflow runs pytest, so nothing tests {names} on pull requests"
-        fix = ("before merging, run each project's commands from AGENTS.md; or name your own workflow's checks under "
-               "[github] extra_required_checks")  # fmt: skip
     return _missing("ci", "ci.workflow", message, blocking=False, fix=fix)
 
 
@@ -614,10 +676,16 @@ def _ci(ctx: Context) -> list[Finding]:
     c, d = "ci", ctx.detection
     found: list[Finding] = []
     text = ctx.read(standard.CI_WORKFLOW)
-    waiting = _waits_for_root(ctx)
-    if text is None and waiting:
-        message = "swerepo-ci.yml not written: there is no root project to install (CI without one comes in v0.4)"
-        found.append(_missing(c, "ci.workflow", message, standard.CI_WORKFLOW, blocking=False, fix=WAIT_FOR_ROOT))
+    rootless = _rootless(ctx)
+    waiting = rootless and text is None  # a warning while it is missing (review P10-T08, P11-D02 point 6)
+    if waiting:
+        # once SWERepo wrote it for the listed projects, the ruleset requires ci-ok: deleting it fails (P11-F06)
+        written = _rootless_written(ctx)
+        message = "swerepo-ci.yml missing: without a root project, it covers the projects --projects lists"
+        if written:
+            message = "swerepo-ci.yml removed (SWERepo wrote it for the projects --projects lists): ci-ok never runs"
+        fix = _rootless_fix(ctx)
+        found.append(_missing(c, "ci.workflow", message, standard.CI_WORKFLOW, blocking=written, fix=fix))
     elif text is None:
         others = [w.path.rsplit("/", 1)[-1] for w in d.workflows if w.runs_pytest]
         note = f" (you run pytest in {', '.join(others)}: kept)" if others else ""
@@ -632,16 +700,17 @@ def _ci(ctx: Context) -> list[Finding]:
             message = f"swerepo-ci.yml installs the root project ({why.split(':')[0]} now): every pull request fails"
             fix = (
                 "give the root a project again (a pyproject.toml with a [project] table, and a first test), or "
-                "delete swerepo-ci.yml and run swerepo init --only github (CI without a root project comes in v0.4)"
+                f"rewrite swerepo-ci.yml for the projects below it: {_rootless_fix(ctx)}"
             )
             found.append(_missing(c, "ci.workflow", message, standard.CI_WORKFLOW, fix=fix))
         else:
             found.append(_ok(c, "ci.workflow", "swerepo-ci.yml", standard.CI_WORKFLOW))
         found.append(_ci_ok(text))
-        found.extend(_python_matrix(ctx, text))
+        root_jobs = "test" in workflow_jobs(text) or not rootless  # without a root project, only the listed ones'
+        found.extend(_python_matrix(ctx, text, root=root_jobs))
         files = list(ctx.detection.files)
         listed = ctx.state.projects_listed if ctx.state else []  # the root's pytest leaves them out (P10-T05)
-        if not ci.project_has_tests(ctx.root, files, ignore=listed):  # the test job fails without (ADR-5f22)
+        if root_jobs and not ci.project_has_tests(ctx.root, files, ignore=listed):  # the test job fails (ADR-5f22)
             message = "no tests yet: the test job fails until there is one (a real test: docs/agents/prepare-pr.md)"
             found.append(_missing(c, "ci.tests", message, blocking=False))
         for folder in ctx.state.projects_listed if ctx.state else []:  # each listed project's own job (P8-G01)
@@ -649,13 +718,14 @@ def _ci(ctx: Context) -> list[Finding]:
                 message = f"{folder}/: no tests yet: its test job fails until there is one"
                 found.append(_missing(c, f"ci.tests.{folder}", message, folder, blocking=False))
         found.extend(_ci_tools(ctx))
+        found.extend(_typecheck(ctx))
         found.extend(_workspace(ctx))
 
     detected = {linter.name for linter in d.linters}
     kept = [str(name) for name in ctx.adopted.get("linters", [])]
     unfound = [name for name in kept if name not in detected]
-    if waiting:
-        pass  # nothing at the root to lint: each project's lint comes with its CI, in v0.4
+    if rootless:
+        pass  # nothing at the root to lint: each listed project has its own lint job (ci.projects)
     elif "ruff" in detected:
         found.append(_ok(c, "ci.linter", "linting: ruff"))
     elif kept and unfound:
@@ -806,14 +876,16 @@ def job_blocks(text: str) -> dict[str, str]:
     return {name: "\n".join(lines) for name, lines in blocks.items()}
 
 
-def _python_matrix(ctx: Context, text: str) -> list[Finding]:
-    """Each test job's matrix matches what its project declares (spec §6.2): the root's `test` job, and each listed
-    project's `test-<name>` job against that project's own `requires-python` (review: Copilot on PR #8)."""
+def _python_matrix(ctx: Context, text: str, *, root: bool = True) -> list[Finding]:
+    """Each test job's matrix matches what its project declares (spec §6.2): the root's `test` job (when there is a
+    root project), and each listed project's `test-<name>` job against that project's own `requires-python`
+    (review: Copilot on PR #8, P11-D02 point 5)."""
     c = "ci"
     blocks = job_blocks(text)
     listed = ctx.state.projects_listed if ctx.state else []
     found: list[Finding] = []
-    for folder, job in ((".", "test"), *((f, "test-" + ci.Project(f, "", []).job) for f in listed)):
+    jobs = [*([(".", "test")] if root else []), *((f, "test-" + ci.Project(f, "", []).job) for f in listed)]
+    for folder, job in jobs:
         item = "ci.python-matrix" if folder == "." else f"ci.python-matrix:{folder}"
         where = "" if folder == "." else f"{folder}/: "
         match = next((m for line in blocks.get(job, "").splitlines() if (m := _MATRIX.match(line))), None)
@@ -855,9 +927,9 @@ def _projects_covered(ctx: Context, text: str, waiting: bool = False) -> list[Fi
         job = ci.Project(folder, "", []).job
         if folder in listed and f"lint-{job}" in jobs and f"test-{job}" in jobs:
             found.append(_ok(c, item, f"{folder}/ has its own jobs in swerepo-ci.yml", folder))
-        elif folder in listed and waiting:  # its jobs need a root project until v0.4 (review P10-T08)
-            message = f"{folder}/ is listed; its CI jobs wait for a root project (v0.4)"
-            found.append(_missing(c, item, message, folder, blocking=False, fix=WAIT_FOR_ROOT))
+        elif folder in listed and waiting:  # its jobs come with swerepo-ci.yml (review P10-T08, P11-D02)
+            message = f"{folder}/ is listed; its CI jobs come with swerepo-ci.yml"
+            found.append(_missing(c, item, message, folder, blocking=False, fix=_rootless_fix(ctx)))
         elif folder in listed:
             command = f"swerepo init --only ci --projects {','.join(listed)}"
             message = f"{folder}/ is listed, but swerepo-ci.yml lacks its lint or test job: {command}"
@@ -874,8 +946,7 @@ def _projects_covered(ctx: Context, text: str, waiting: bool = False) -> list[Fi
         else:  # the whole command, every Python project named (a repository that grew services, ADR-20261207-b1dd)
             python = [p.path for p in ctx.detection.projects if p.kind == "python" and p.path not in (".", *skipped)]
             command = f"swerepo init --projects {','.join(dict.fromkeys([*listed, *python]))}"
-            gives = "Dependabot now and CI jobs in v0.4" if waiting else "CI jobs"
-            fix = f"{command} gives it {gives}, or record it under [projects] not_covered"
+            fix = f"{command} gives it CI jobs, or record it under [projects] not_covered"
             message = f"{folder}/ not covered by any required check"
             found.append(_missing(c, item, message, folder, fix=fix))  # until listed or recorded (review P10-T12)
     return found
@@ -1568,12 +1639,13 @@ def _seamspec_rules(ctx: Context) -> list[Finding]:
         ):
             continue  # no subject here yet: init wouldn't propose it either (review P7-F06)
         item, label = f"seamspec.hygiene.{rule.name}", f"hygiene/{rule.name}"
-        older = ledger.older(rule) if status == "locked" and rule.name == "adr-index" and services else None
-        if older and (older[1] is None or older[1].status == "PROPOSED"):  # @1 checks the root's index only (PR #40)
+        listed = ctx.state.projects_listed if ctx.state else []
+        why = ssc.outgrown(ctx.root, rule.name, listed, services) if status == "locked" else None
+        older = ledger.older(rule) if why else None
+        if older and (older[1] is None or older[1].status == "PROPOSED"):  # PR #40 review; review P11-D05
             then = (f"@{rule.version} ({older[1].id}) waiting for seamspec review to replace it" if older[1] else
                     f"swerepo init --only seamspec proposes @{rule.version} to replace it")  # fmt: skip
-            message = f"{label}: the locked rule ({older[0]}) checks only the root's ADR index, not the listed " \
-                      f"projects': {then}"  # fmt: skip
+            message = f"{label}: the locked rule ({older[0]}) {why}: {then}"
             found.append(_missing(c, item, message, blocking=False))
         elif status in ("locked", "adopted", "declined"):
             word = {"locked": "locked", "adopted": "adopted", "declined": "declined by you"}[status]
@@ -1786,9 +1858,12 @@ def _record_findings(ctx: Context, chosen: list[str], store: TemplateStore) -> l
 def _record(ctx: Context, kind: str, path: str, record: Record, component: str, store: TemplateStore) -> Finding:
     item = f"{component}.{kind}:{path}"
     text = ctx.read(path)
-    if text is None and component == "ci" and path in ("pyproject.toml", standard.CI_WORKFLOW) and _waits_for_root(ctx):
+    if text is None and component == "ci" and path in ("pyproject.toml", standard.CI_WORKFLOW) and _rootless(ctx):
+        if (record.inputs or {}).get("root") == "false":  # written without a root project: removed (P11-F06)
+            message = f"{path} removed (SWERepo wrote it for the projects --projects lists)"
+            return _missing(component, item, message, path, fix=_rootless_fix(ctx))
         message = f"{path} gone with the root project (SWERepo wrote it)"  # review P10-T08
-        return _missing(component, item, message, path, blocking=False, fix=WAIT_FOR_ROOT)
+        return _missing(component, item, message, path, blocking=False, fix=_rootless_fix(ctx))
     if text is None:
         fix = _ci_fix(ctx) if component == "ci" else INIT  # no CI for a project init can't install (P10-T12)
         return _missing(component, item, f"{path} removed (SWERepo wrote it)", path, fix=fix)
@@ -1875,9 +1950,11 @@ def run_check(
     exclude: tuple[str, ...] = (),
     read_github: bool = False,
     local: bool = False,
+    labels: tuple[str, ...] = (),
 ) -> Report:
     """Check the repository at `root`. `exclude`: components to leave out (`--no-<component>`), from `only`
-    or, without it, from the chosen ones. Raises UsageError for wrong usage (exit 2)."""
+    or, without it, from the chosen ones. `labels`: the pull request's, for `[pr] skip_progress_label`. Raises
+    UsageError for wrong usage (exit 2)."""
     if only is not None and not only:
         raise UsageError(f"--only needs at least one component (known: {', '.join(COMPONENTS)})")
     unknown = [c for c in [*(only or []), *exclude] if c not in COMPONENTS]
@@ -1918,7 +1995,7 @@ def run_check(
         if component in exclude or (only is not None and component not in only):
             continue
         if component not in chosen and only is None:
-            if component == "ci" and _waits_for_root(ctx):  # not a choice: nothing to install yet (v0.4)
+            if component == "ci" and _rootless(ctx) and not ctx.exists(standard.CI_WORKFLOW):  # set up with 0.3
                 findings.append(_ci_never_written(ctx))
                 continue
             findings.append(Finding(component, f"{component}.chosen", NOT_CHOSEN, "not chosen"))
@@ -1930,10 +2007,31 @@ def run_check(
     if base is not None:
         from swerepo.prrules import pr_findings  # needs git history; kept apart from the file checks
 
-        findings.extend(pr_findings(ctx, base=base, author=author, skip_progress="progress" in skip))
+        label = state.skip_progress_label if state else None
+        by_label = label if label is not None and label in labels else None  # review P11-D04
+        findings.extend(pr_findings(ctx, base=base, author=author, skip_progress="progress" in skip,
+                                    skip_label=by_label))  # fmt: skip
     return Report(folder=root.name, mode=state.mode if state else None, has_state=state is not None,
                   components=checked, findings=findings)  # fmt: skip
 
 
 def in_github_actions() -> bool:
     return os.environ.get("GITHUB_ACTIONS") == "true"
+
+
+def pull_request_labels() -> tuple[str, ...]:
+    """The pull request's labels, from the event payload GitHub Actions names in `GITHUB_EVENT_PATH` (review P11-D04,
+    P11-D14): nothing from them reaches a shell. Unset, unreadable or not a pull request's payload: no labels,
+    silently, and the path is never printed."""
+    path = os.environ.get("GITHUB_EVENT_PATH")
+    if not path:
+        return ()
+    try:
+        event = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return ()
+    pull = event.get("pull_request") if isinstance(event, dict) else None
+    labels = pull.get("labels") if isinstance(pull, dict) else None
+    if not isinstance(labels, list):
+        return ()
+    return tuple(label["name"] for label in labels if isinstance(label, dict) and isinstance(label.get("name"), str))

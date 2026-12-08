@@ -127,7 +127,7 @@ def test_check_tells_a_grown_repository_what_to_run(grown: Path):
     assert services["fix"] == f"swerepo init --projects {ORDERS},{PAYMENTS} --service-docs"
     workflow = found["ci.workflow"]  # the root's jobs install a project that is gone
     assert workflow["status"] == "missing" and "every pull request fails" in workflow["message"]
-    assert "swerepo init --only github" in workflow["fix"]
+    assert f"swerepo init --only ci,github --projects {ORDERS},{PAYMENTS}" in workflow["fix"]
     assert found[f"ci.projects:{ORDERS}"]["fix"].startswith(f"swerepo init --projects {ORDERS},{PAYMENTS}")
     answered = _cli("init", "--path", str(grown), "--only", "docs", "--no-service-docs", "--yes")
     assert answered.exit_code == 0, answered.output
@@ -165,8 +165,9 @@ def test_a_service_with_its_own_layout_gets_no_docs_folder(tmp_path: Path):
 
 
 def test_the_no_root_project_path_warns_and_never_fails_ci(grown: Path):
-    """P10-T08: after following ci.workflow's own fix (delete swerepo-ci.yml; CI without a root project is v0.4),
-    check failed five `ci` items it gave no way to fix."""
+    """P10-T08: after following ci.workflow's own fix (in 0.3, delete swerepo-ci.yml), check failed five `ci` items
+    it gave no way to fix. From 0.4 they still only warn, each naming the init that writes the workflow back (review
+    P11-D02 point 6)."""
     listed = _cli("init", "--path", str(grown), "--only", "docs,agents", "--editors", "none", "--projects",
                   f"{ORDERS},{PAYMENTS}", "--service-docs", "--yes")  # fmt: skip
     assert listed.exit_code == 0, listed.output
@@ -174,8 +175,10 @@ def test_the_no_root_project_path_warns_and_never_fails_ci(grown: Path):
     found = _findings(grown)
     ci = {item: f for item, f in found.items() if f["component"] == "ci"}
     assert not [item for item, f in ci.items() if f["status"] == "missing" and f["blocking"]], ci
-    assert "v0.4" in ci["ci.workflow"]["message"] and "ci.linter" not in ci
-    assert ci[f"ci.projects:{ORDERS}"]["message"] == f"{ORDERS}/ is listed; its CI jobs wait for a root project (v0.4)"
+    assert "without a root project, it covers the projects --projects lists" in ci["ci.workflow"]["message"]
+    assert ci["ci.workflow"]["fix"] == "swerepo init --only ci,github" and "ci.linter" not in ci
+    assert ci[f"ci.projects:{ORDERS}"]["message"] == f"{ORDERS}/ is listed; its CI jobs come with swerepo-ci.yml"
+    assert "v0.4" not in " ".join(f["message"] + (f["fix"] or "") for f in ci.values())
     assert ci["ci.block:pyproject.toml"]["message"] == "pyproject.toml gone with the root project (SWERepo wrote it)"
 
 
@@ -282,7 +285,7 @@ def test_an_unlisted_service_still_fails_while_ci_waits(grown: Path):
     (grown / ".github/workflows/swerepo-ci.yml").unlink()
     found = _findings(grown, "--only", "ci")[f"ci.projects:{ORDERS}"]
     assert found["status"] == "missing" and found["blocking"]
-    assert "gives it Dependabot now and CI jobs in v0.4" in found["fix"]
+    assert "gives it CI jobs" in found["fix"] and "v0.4" not in found["fix"]
 
 
 def test_a_backfilled_service_entry_counts(services: Path):

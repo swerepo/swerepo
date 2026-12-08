@@ -2,7 +2,7 @@
 
 SWERepo 0.4.0 is Phase 11 (spec §20): CI for Python projects that aren't a uv project at the root, and smaller tools that save an agent's time on every pull request. This round designs the changes before any code.
 
-**Status:** open · **Rounds:** design rounds 1 and 2 (design accepted 2026-12-07; next: the build, then code review P11-F) · **Developer:** Claude · **Reviewer:** Gemini · **Owner decides:** the options, ties, merges, SeamSpec approvals
+**Status:** open · **Rounds:** design rounds 1 and 2 (design accepted 2026-12-07); built; code review P11-F round 1 next · **Developer:** Claude · **Reviewer:** Gemini · **Owner decides:** the options, ties, merges, SeamSpec approvals
 **Process:** ADR-20261119-9f87. Finding IDs `P11-D<nn>` (design) and `P11-F<nn>` (implementation); severities `blocker | should-fix | suggestion | question`; responses Fix / Push back / Defer, then Accept / Maintain. Branch `phase-11/design`. Design ADR: ADR-20261207-7a95 (PROPOSED).
 
 The points the owner has already decided are marked **(decided)**. For those, this round designs how, not whether.
@@ -452,3 +452,263 @@ All eleven findings are fixed in the design as answered above; nothing is deferr
 #### Developer response (design round 2)
 
 P11-D12 to P11-D14 are fixed as answered above, and the design is frozen as accepted on 2026-12-07. The build follows these responses where they differ from the developer summary at the top. Code review P11-F starts when the build is done.
+
+---
+
+### Developer summary (implementation)
+
+**Developer:** Claude · **Branch:** `phase-11/design`, in the worktree `.claude/worktrees/v0.2-design`. The design commit is 182f8ea; the build is the commit after it. Read the change as `git diff 182f8ea`.
+
+The build follows the design as accepted (P11-D01 to P11-D14) and the owner's choices (no `--pr`; 0.4.0 is Phase 11 alone). ADR-20261207-7a95 gains an **As built** section. Where the build differs from the design, it says so below.
+
+#### Change A: CI without a root project
+
+- **Templates:** `ci/workflow@5` with every fragment copied as `@5` (as Phase 10 did for `@4`); `job-governance`, `job-copilot-review` and `job-copilot-advisory` are unchanged copies, since the label needs no workflow change (P11-D04). New: `job-lint`, `job-test`, `job-test-macos`, `job-typecheck`.
+- **Rootless** means `ci.install_command(root)` is None (`swerepo/ci.py`, `manager()` line 177, `install_command()` line 209). `init._ci()` (`swerepo/init.py` line 1388) then writes `ci/workflow@5` with only the listed projects that get jobs (`_gets_jobs()`, line 2075): `lint-<job>`, `test-<job>` and `test-macos-<job>` each (`ci._render_project_jobs()`, line 1197). With none that gets jobs, no workflow and a note.
+- **The `seamspec` job** (`ci.seamspec_install()`, line 1247): `uv venv`, then the `[seamspec] project` (installed into the root `.venv`, P11-D13 point 1), then `pytest` and `pytest-xdist` at pinned versions, last. `VIRTUAL_ENV` is never left set for `seamspec verify`. `seamspec/workflow@3` renders the same steps through the same function (P11-D13 point 2), so `seamspec.yml` works for Poetry, pip and rootless repositories.
+- **Job names** (`init._check_job_names()`, line 1374): two listed projects, or a project and a fixed job, that would share a job name are refused, both named (P11-D02 point 2).
+- **`check`** (`swerepo/check.py`, `_rootless()` line 611, `_ci_never_written()` line 646): a missing `swerepo-ci.yml` without a root project is a **warning** with the whole fix (`swerepo init --only ci,github`, plus `--projects …` when none is listed). The design said a plain missing finding; a warning, because a repository set up with 0.3 that way must not fail `check --ci` on upgrade. The root's jobs and `ci.linter` aren't asked for there.
+- **Notes:** "each push to <branch> runs N macOS jobs" when more than two projects are listed; how to run the locked rules locally without a root project.
+
+#### Change B: Poetry and pip
+
+- **One table** (`ci.manager()`, `install_command()`, `valid_install()` line 248, `run_prefix()`, `pytest_command()`): uv, Poetry through `uv venv && uvx poetry@<pin> install`, pip through `uv venv && uv pip install -r … [&& uv pip install -e .]`, run with `uv run --no-project`, pytest as `python -m pytest`. A recorded install line of any other shape is refused (P11-D02 point 3).
+- **Poetry:** `[tools] poetry` (P11-D11 point 1); `VIRTUAL_ENV` is `${{ github.workspace }}/<folder>/.venv` (`ci.poetry_env()`, line 1108; P11-D14 point 3). Its Python versions come from `[tool.poetry.dependencies] python` (`detect.poetry_python()`, line 325: `^`, `~`, `*`, `3.10.*`, `||`, ranges).
+- **pip:** the tools its jobs run, at SWERepo's pins, when its requirement files don't list them (`init._pip_tools()`).
+- **Commands** (`swerepo/commands.py`) follow the manager, so `AGENTS.md`, `CONTRIBUTING.md` and the runbooks name the same commands CI runs.
+- **Dependencies** (`swerepo/prrules.py`): runtime only (P11-D12). Poetry: `_poetry_runtime()` (line 83), keys of `[tool.poetry.dependencies]` other than `python` and `optional = true`, used when `[project].dependencies` is absent. pip: `_requirements()` (line 100), `requirements.txt` only, a line it can't read named by number only.
+- **Tool versions** (P11-D10): `ci.installed_dependencies()` (line 761) follows the lock files (`uv.lock`, a workspace's, `poetry.lock`) through `_lock_closure()`.
+
+#### Change C: the type check
+
+- `--typecheck ty|pyright|mypy|none` and `--typecheck-enforce` on `init` and `update` (`swerepo/cli.py`), recorded as `[ci] typecheck` and `typecheck_advisory`, pins in `[tools]`.
+- `init._typecheck()` (line 1329): advisory on an existing codebase unless every covered project already configures that checker (`ci.typecheckers_configured()`, line 1137: the pyproject table, the checker's own files, `setup.cfg`'s `[mypy]`). Advisory is `continue-on-error` on the step plus a `::warning` step, so the job's result stays `success` and `ci-ok` is unchanged (P11-D01 point 3). `--typecheck-enforce` without a checker says it changes nothing.
+- mypy runs as `mypy .` without configured files (`ci.typecheck_steps()`, line 1170); a uv or Poetry project that doesn't list it gets a plan note, and CI adds it.
+- **Added during the build:** `check`'s `ci.typecheck` (`check._typecheck()`, line 513): `↑` while advisory, fix `swerepo init --typecheck-enforce`, and the mypy note as a warning, as design C.3 and P11-D11 point 2 asked. `AGENTS.md`'s `Type check:` line (`agents/block@6`).
+
+#### Change D: `progress new` and file names
+
+- `swerepo progress new "Title" [--scope P]` (`swerepo/cli.py`; `progress.new_entry()`, `swerepo/progress.py` line 117), from `docs/progress-new@1`: the date, the branch (left to fill in on the default branch or detached), `-2`, `-3` on a clash. This build's own progress entry was written with it.
+- `adr.slug()` (`swerepo/adr.py`, line 158) cuts at a word boundary, at most 60 characters; existing names don't change.
+
+#### Change E: changelog fragments
+
+- `swerepo/changelog.py` (new): `new_fragment()` (line 39) writes `changelog.d/YYYYMMDD-<slug>.<type>.md` with `x` mode and `-2` on a clash; `release()` (line 75) refuses a bad version, an existing section, a missing Unreleased heading or nothing to release, merges lines already under Unreleased in Keep a Changelog's order, and keeps loose lines; `write_release()` deletes the fragments, never `changelog.d/README.md` (`docs/changelog-fragments@1`, a starter).
+- `swerepo changelog new LINE --type T` and `changelog release VERSION [--dry-run]`; errors exit 2.
+- `pr.changelog` (`prrules._changelog()`, line 173), only with `[docs] changelog = "fragments"`: exempt when progress is skipped (any way, the label included), with `Changelog: none`, or when `CHANGELOG.md` gains a version's section. `hygiene/changelog@1` is unchanged (P11-D06).
+- `agents/block@6` and `agents/prepare-pr@6` name `swerepo changelog new` only when fragments are on.
+
+#### Change G: editor commands
+
+- `standard.EDITOR_COMMANDS` and `editor_commands()` (`swerepo/standard.py`, line 64); one starter template per editor (`agents/command-claude@1`, `-gemini`, `-cursor`, `-vscode`, `-antigravity`), planned in `init._agents()` (line 950) for each recorded editor and runbook.
+- **A change from the design:** "never updated by `update`" is built as "never changed": like every other starter file, a missing command is written by `update` too. Otherwise an editor added with `update --editors` would get no commands, and a later `init` would want to write them, which `tests/test_dogfooding.py` caught.
+- `check._editor_commands()` (line 462): `agents.commands`, a warning, fix `swerepo init --only agents`, against `[agents] hosts` or the detected editors (P11-D14 point 1). `detect._hosts()` (line 475) counts `.gemini/` as Gemini CLI (P11-D07).
+- **Formats** were checked against each editor's documentation; the ADR names the sources. **Cursor's couldn't be read** (its page redirected elsewhere): the file is plain Markdown in `.cursor/commands/`, to check by hand before the release.
+
+#### Change H: smaller items
+
+- **`hygiene/ci-tests@2`** (`swerepo/templates/seamspec/hygiene-ci-tests/2.py`): each manager's test command (`uv run [options incl. --directory <dir>] [python -m] pytest`, `uvx poetry[@<version>] run [python -m] pytest`), and `test` only when the root holds a Python project or nothing is listed (P11-D05). Its own tests add the new commands and four more sabotage cases; inv_4eaaa886's six still fail against `@2`.
+- **Added during the build:** a locked `ci-tests@1` that no longer fits (no root project, or a Poetry or pip project) is proposed for supersede by `@2`, as `adr-index@2` was in 0.3. `seamspec_component.outgrown()` (line 236) gives the reason, shared by `init` and `check`.
+- **The skip-progress label** (P11-D04, P11-D14 point 2): `check.pull_request_labels()` (line 2004) reads `GITHUB_EVENT_PATH` only with `--ci` on GitHub Actions; an unset, unreadable or malformed file gives no labels, silently, and the path is never printed. A match is "progress skipped by the label <name>". `tests/conftest.py` removes `GITHUB_ACTIONS`, `GITHUB_EVENT_PATH` and `GITHUB_EVENT_NAME` for every test.
+- **Per-project gradual ruff** (P11-D09), with the note naming `[projects.inputs."<folder>"] lint`.
+- **Version promises** (P11-D09): `tests/test_version_promises.py` fails when a message SWERepo can print or write (its code's strings other than docstrings, and its templates) promises a version at or below the running one. `_LANGUAGE_WHEN` now says TypeScript in v0.5, Go and Rust in v0.6.
+
+#### Tests, spec and rules
+
+- **New tests:** `tests/test_phase11_ci.py`, `test_phase11_changelog.py`, `test_phase11_editors.py`, `test_phase11_progress.py`, `test_version_promises.py` (68 in all). Changed for the intended behaviour: `test_check.py` (the standard now includes Claude Code's commands), `test_dogfooding.py`, `test_phase10_service_docs.py`, `test_services_trial.py`, `test_services_growth.py`, `test_trial_findings.py`, `test_trial_fixes.py`.
+- **Checks run:** the full suite (1,471 pass), `ruff check` and `ruff format --check`, `swerepo privacy` (nothing found), and `swerepo check`. This repository's own files show `↑` for the new template versions and the new `agents.commands` warning, left for the release's `swerepo update`.
+- **Spec 0.27:** §6.2, §6.3, §6.5, §6.6, §6.8, §7, §9, §11, §15, §19 (4, 8 and 10 decided), §20, Appendix A. **A correction in §20:** an earlier uncommitted edit had swapped the phases' contents; the owner's choice renumbers releases only, so Phase 12 (TypeScript) is 0.5, Phase 13 (Go and Rust) 0.6, Phase 14 (services and DDD) 0.7. README, `CHANGELOG.md` `[Unreleased]`, `docs/PROGRESS.md` and the progress entry follow.
+- **SeamSpec** (through the `seamspec` CLI in this worktree; the owner decides in `seamspec review`):
+  - `inv_a512fc6f` replaces `inv_9f582759` (supersede requested): a rootless `init` now writes the workflow, with the services' jobs and no root jobs. Until approved, `inv_9f582759` is the one locked rule that fails, as intended;
+  - `inv_b55c3d80` replaces `inv_09cc1c20` (supersede requested): the same test, plus Poetry, pip, rootless and type-check workflows, each `test-macos-<job>` skipped off pushes, and an advisory check allowed to fail only at its step. `inv_09cc1c20` still passes; the replacement covers more;
+  - `inv_2ded779c`: uv is the only installer, and each manager's install and test commands;
+  - `inv_00947cf4`: `progress new` writes a dated entry with the branch, never replaces one, and cuts at a word boundary.
+  `seamspec verify --proposed` passes all four; `seamspec verify --all` takes 78 s for the locked set, within the 230-second limit with the new ones.
+
+#### Not verified here, and for the reviewer
+
+1. **Cursor's command format** (above): unverified, to check by hand.
+2. **On GitHub:** a rootless workflow's first real run (the `seamspec` job's root `.venv`, three `test-macos-<job>` jobs), a Poetry job with `uvx poetry@2.5.2`, and the label read from a real pull request's event. All are tested here through the rendered text and `ci-ok`'s step run with bash and jq, not on a runner.
+3. **The two changes from the design** above: `check`'s rootless missing workflow as a warning, and `update` writing missing editor commands. Acceptable, or should either go back to the design's words?
+4. **`agents.commands` lists every missing path** in one message (eight on this repository). Shorten to a count per editor?
+
+---
+
+### Reviewer findings (code round 1)
+
+**Reviewer:** Antigravity · **Date:** 2026-12-07 · **Scope:** `git diff 182f8ea` (65 files changed), checked against the accepted design (`P11-D01`–`P11-D14`), `SWEREPO-SPEC.md` (v0.27), and `docs/adr/ADR-20261207-7a95-phase-11-ci-for-rootless-monorepos-poetry-and-pip-projects-a.md` (`## As built`). Verified independently in this worktree: `pytest` (1,471 passed), `ruff check .` and `ruff format --check .`, `swerepo privacy` (clean), `seamspec verify --proposed` on `inv_a512fc6f`, `inv_b55c3d80`, `inv_2ded779c` and `inv_00947cf4` (all 4 pass), and `seamspec verify --all` (179 pass; only `inv_9f582759`, whose supersede is requested by `inv_a512fc6f`, fails as expected).
+
+#### Answers to "Not verified here, and for the reviewer"
+
+1. **Cursor's command format (`.cursor/commands/swerepo-<name>.md`):** Verified against Cursor's slash-command documentation. Project commands live in `.cursor/commands/<command-name>.md` as plain Markdown files with no frontmatter required, and the filename stem becomes `/<command-name>` (`/swerepo-prepare-pr`, `/swerepo-address-review`, `/swerepo-record-adr`, `/swerepo-update-spec`). `agents/command-cursor@1` (`swerepo/templates/agents/command-cursor/1.md`) matches Cursor's specification.
+2. **GitHub runner and PyPI pin audit (`ci/workflow@5`, `seamspec/workflow@3`, `pull_request_labels`):**
+   - Verified every new pin in `swerepo/ci.py` against PyPI and `uv.lock`: `poetry 2.5.2`, `ty 1.3.0`, `mypy 2.4.1`, `pyright 1.1.414`, `ruff 0.17.6`, `pytest 9.2.0`, and `pytest-xdist 3.8.0` are all real published releases.
+   - Audited YAML structure and `zizmor` safety across `ci/workflow@5`, `job-lint@5`, `job-test@5`, `job-test-macos@5`, `job-typecheck@5`, `lint@5`, `lint-gradual@5`, and `seamspec/workflow@3`: `@@root_jobs@@`, `@@job_settings@@`, `@@optional_jobs@@`, and `@@seamspec_install@@` preserve two-space indentation both with and without a root project; all untrusted GitHub values pass through `env:` (never interpolated into `run:`); Poetry jobs set `VIRTUAL_ENV: ${{ github.workspace }}/<folder>/.venv` as an absolute path while `seamspec` leaves `VIRTUAL_ENV` unset for `seamspec verify` and uses `UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}/.venv` (or `VIRTUAL_ENV` on the single `poetry -C <folder> install` step only) before installing `pytest` and `pytest-xdist` last; `check.pull_request_labels()` (`swerepo/check.py:2004-2019`) safely parses `pull_request.labels[*].name` from `GITHUB_EVENT_PATH` only under `check --ci` when `GITHUB_ACTIONS == "true"`.
+3. **Verdicts on the two departures from the design:**
+   - **Departure 1 — missing `swerepo-ci.yml` without a root project as a warning (`swerepo/check.py:646-673, 1846-1848`):** **Accept for `0.3` upgrades and root-removed repositories; refine for `0.4` repositories that already set up rootless CI (see `P11-F06`).** Keeping `blocking=False` when `"ci"` was never in `state.components` (`_ci_never_written`, `0.3` rootless setups) or when the recorded `swerepo-ci.yml` was written for a root project that has since moved into `services/` (`P10-T08`) is the right call so upgrading SWERepo never turns an existing `0.3` repository's `check --ci` red. Once `.swerepo.toml` records a rootless `swerepo-ci.yml` (`inputs.root == "false"`), however, `ci` *was* set up for the rootless repository and `ruleset.json` requires `ci-ok` — deleting `swerepo-ci.yml` after that should fail `check`, just as deleting a recorded workflow does when a root project exists (`P11-F06`).
+   - **Departure 2 — `swerepo update` writing missing editor commands (`swerepo/init.py:965-968`):** **Accept.** Every other starter file in SWERepo (`README.md`, `SPEC.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, `docs/PROGRESS.md`, `SECURITY.md`, `.github/ISSUE_TEMPLATE/*.md`) goes through `_starter()` in `make_plan(..., update=True)`: existing files are never touched (`inv_4a53ca43`), while newly introduced standard items or editors added via `swerepo update --editors …` get their missing starter files written as `SWEREPO-SPEC.md` §16 ("new item in the standard → added") promises.
+4. **Shortening `agents.commands` (`swerepo/check.py:462-472`):** **Yes, when more than four paths are missing** — keep exact paths for a single editor (≤ 4 files) and group by editor with counts when > 4 are missing (see `P11-F09`).
+
+---
+
+#### Findings
+
+#### P11-F01 · should-fix · Change B.2 & `P11-D03` points 3–4 (`swerepo/init.py:498-501, 1142-1170, 1268, 1486-1487`; `swerepo/templates/ci/pytest/1.toml`)
+**`init` fabricates a `pyproject.toml` in `pip` projects that have none, instead of writing starter `ruff.toml` and `pytest.ini` (with `pythonpath = .`)**
+
+- **Problem:**
+  1. `_settings()` (`swerepo/init.py:1145-1162`) unconditionally targets `pyproject.toml` (or `<folder>/pyproject.toml`) via `_managed_block()`. On a `pip` project with `requirements.txt` / `setup.py` and **no** `pyproject.toml` (both at the root via `init.py:1487` and in listed folders such as `tools/etl` via `init.py:1268`), `_managed_block()` hits `if not ctx.exists(path):` (`init.py:498`) and **creates a new `pyproject.toml`** containing only `# swerepo:begin` + `[tool.ruff]` + `[tool.pytest.ini_options]`.
+  2. Change B.2 (`CODE_REVIEW.md:71`) and accepted finding `P11-D03` points 3–4 (`CODE_REVIEW.md:259-260`) instead specified writing starter `ruff.toml` (with `extend-exclude = [".seamspec"]`) and starter `pytest.ini` (with `pythonpath = .`) when unconfigured, without creating a `pyproject.toml` (`CODE_REVIEW.md:32`; neither `ADR-20261207-7a95` `## As built` nor the implementation summary documents a departure).
+  3. Creating `pyproject.toml` in a legacy `setup.py` project switches `pip` and `uv pip install -e .` into PEP 517/518 isolated build mode (`setuptools.build_meta:__legacy__`), altering how `setup.py` builds, and makes tools (including `uv run` without `--no-project`) see a `pyproject.toml` with no `[project]` table. In addition, `ci/pytest@1` omits `pythonpath = .`, so running `.venv/bin/pytest` directly on a flat-layout `requirements.txt` project fails to import modules from the project root.
+- **Suggestion:**
+  When `ci.manager(ctx.root, folder) == "pip"` and not `(ctx.root / folder / "pyproject.toml").is_file()`, do not create `pyproject.toml`; write starter `ruff.toml` (with `extend-exclude = [".seamspec"]`, plus `line-length` in `gradual` mode) when ruff is chosen and unconfigured, and starter `pytest.ini` (with `addopts = -ra` and `pythonpath = .`) when pytest is unconfigured. (If a `pip` project already has a `pyproject.toml` for tool configuration, appending the block there remains fine.)
+- **Developer response:** **Fix.** The design said starter files, and the build missed it. A pip project with no `pyproject.toml` now gets none: `_settings()` (`swerepo/init.py`) hands it to `_pip_settings()`, which writes two starter files when the tool is unconfigured, through `_starter()` (written once, never changed): `ruff.toml` from `ci/ruff-starter@1` (`extend-exclude = [".seamspec"]`, and `line-length` in gradual mode) and `pytest.ini` from `ci/pytest-ini@1` (`addopts = -ra`, `pythonpath = .`). The same applies to a listed pip folder. A pip project with a `pyproject.toml` of its own keeps the block. Tests in `tests/test_phase11_review_fixes.py`: no `pyproject.toml` created, the venv's `pytest` (not `python -m pytest`) imports the project's module through `pythonpath`, the gradual line length, a listed folder, and a pip project with its own `pyproject.toml`.
+- **Reviewer:** Accept *(`_settings()` / `_pip_settings()` at `swerepo/init.py:1142-1166` writes starter `ruff.toml` from `ci/ruff-starter@1` without a `[tool.ruff]` header and `pytest.ini` from `ci/pytest-ini@1` with `pythonpath = .`, leaves `pyproject.toml` uncreated when absent, keeps the block when a `pip` project already has its own `pyproject.toml`, and passes direct `.venv/bin/pytest` execution in `tests/test_phase11_review_fixes.py:32-80`)*
+
+#### P11-F02 · should-fix · Change B.5 & `P11-D03` point 5 (`swerepo/prrules.py:100-115`; `tests/test_phase11_ci.py:358-366`)
+**`prrules._requirements` fails on `\` line continuations (standard `pip-compile` / `uv pip compile --generate-hashes` files) and silently skips PEP 508 direct-URL runtime dependencies (`pkg @ https://…`)**
+
+- **Problem:**
+  1. Unlike `ci.requirement_lines()` (`swerepo/ci.py:726`), `prrules._requirements()` (`swerepo/prrules.py:106`) iterates `text.splitlines()` without joining `\` line continuations (`P11-D03` point 5, `CODE_REVIEW.md:261`). On any hash-pinned requirements file (`httpx==0.28.1 \` followed by indented `--hash=sha256:…` lines), the requirement line retains its trailing `\`, fails `Requirement(line)`, emits a false `UNKNOWN` finding (`"line N of requirements.txt isn't a valid requirement"`), and **misses the new runtime dependency**.
+  2. Line 109 (`if not line or line.startswith((".", "/")) or "://" in line or "@" in line: continue`) skips PEP 508 direct-URL dependencies (`pkg @ https://example.com/pkg-1.0.whl`, as in `tests/test_phase11_ci.py:360`), letting a pull request add a direct-URL or git runtime dependency in `requirements.txt` with no ADR — whereas `_dependencies()` (`swerepo/prrules.py:137-138`) parses `Requirement("pkg @ https://…").name` (`"pkg"`) in `[project].dependencies` and requires an ADR. (`line.startswith((".", "/"))` also omits `"~"`, unlike `swerepo/ci.py:731`.)
+- **Suggestion:**
+  Join `\\\r?\n` line continuations before parsing (keeping physical starting line numbers for the privacy-safe `"line N of requirements.txt isn't a valid requirement"` message), include `"~"` in the local-path prefix check, and only skip bare URL/VCS lines that have no package name before `@` (e.g. lines starting with `http://`, `https://`, `git+`, `hg+`, `svn+`, `bzr+`, `file:`), letting `Requirement(line).name` extract `pkg` from PEP 508 `pkg @ …` entries.
+- **Developer response:** **Fix.** `_requirement_lines()` (`swerepo/prrules.py`) joins `\` continuations and keeps each logical line's first physical line number for the message. `_requirements()` skips options, local paths (`.`, `/`, `~`) and bare references only (`_BARE_REFERENCE`: a URL scheme, `git+`/`hg+`/`svn+`/`bzr+`, `file:`), and reads `pkg @ url` by its name, so it needs an ADR as in `[project].dependencies`. `tests/test_phase11_ci.py` now expects `pkg` among the new dependencies; a new test covers a hash-pinned file with continuations, three bare references, and an unreadable line named by its number (line 9).
+- **Reviewer:** Accept *(`_requirement_lines()` and `_requirements()` at `swerepo/prrules.py:100-137` join `\` continuations while preserving each logical requirement's starting physical line number, skip `.`/`/`/`~` and `_BARE_REFERENCE` lines, and extract `pkg` from PEP 508 `pkg @ url` entries; verified in `tests/test_phase11_ci.py:360-367` and `tests/test_phase11_review_fixes.py:97-109`)*
+
+#### P11-F03 · should-fix · Changes C.4 & E.5 (`swerepo/init.py:950-965, 3151`)
+**`swerepo init --typecheck …` and `swerepo init --changelog-fragments` on an already-initialised repository leave `AGENTS.md` and `docs/agents/prepare-pr.md` outdated instead of rewriting unchanged managed files**
+
+- **Problem:**
+  In `_agents()` (`swerepo/init.py:955`), `asked = ctx.protected_given or ctx.service_docs_given or ctx.projects_changed` omits both `ctx.typecheck is not None` and `changelog_fragments is not None`. On a repository already set up by `swerepo init`:
+  - Running `swerepo init --typecheck ty --yes` rewrites `swerepo-ci.yml` (`init.py:1441`) to run `ty`, while leaving an unchanged `AGENTS.md` block (`agents/block@6`) as `outdated` without the new `- Type check:` command (and `swerepo init --typecheck none --yes` removes the CI job while leaving the stale `Type check:` line in `AGENTS.md`).
+  - Running `swerepo init --changelog-fragments --yes` sets `[docs] changelog = "fragments"` (immediately turning on `pr.changelog` in CI), while leaving unchanged `AGENTS.md` and `docs/agents/prepare-pr.md` as `outdated` without `@@changelog_where@@` (`swerepo changelog new`).
+- **Suggestion:**
+  Record `ctx.changelog_fragments_given = changelog_fragments is not None` on `_Context` and add `ctx.typecheck is not None or ctx.changelog_fragments_given` to `asked` in `_agents()` (`swerepo/init.py:955`), matching `--protected-branches`, `--service-docs`, and `--projects`.
+- **Developer response:** **Fix.** `_Context.changelog_fragments_given` is set in `make_plan`, and `_agents()` counts `ctx.typecheck is not None` and it as asked, so an unchanged `AGENTS.md` block and `docs/agents/prepare-pr.md` are rewritten. **Writing the test found a second bug:** `typecheck_runs()` skipped the root project, since `ci.valid_folder(".")` is false, so a root project's `AGENTS.md` never got its `Type check:` line at all. Fixed (the root is always valid). Tests: `--typecheck ty` adds the root's line, `--typecheck none` removes it, and `--changelog-fragments` reaches both files.
+- **Reviewer:** Accept *(`_agents()` at `swerepo/init.py:954-955` includes `ctx.typecheck is not None` and `ctx.changelog_fragments_given`, rewriting unchanged `AGENTS.md` and `docs/agents/prepare-pr.md` both when enabling and disabling; `typecheck_runs()` at `swerepo/init.py:302` also allows `"."` so root projects get their `Type check:` line; verified in `tests/test_phase11_review_fixes.py:114-131`)*
+
+#### P11-F04 · should-fix · Roadmap (`SWEREPO-SPEC.md:810-825, 862`; `swerepo/init.py:1273-1278`; `tests/test_version_promises.py:56`; `README.md:136`; `CHANGELOG.md:24`; `docs/PROGRESS.md:25, 50-54`; `docs/adr/ADR-20261207-7a95-*.md:23, 55`)
+**`SWEREPO-SPEC.md` §20 reverted the owner's phase reorder (Go & Rust → Phase 12 / `v0.5`, Services & DDD → Phase 13 / `v0.6`, TypeScript & polyglot → Phase 14 / `v0.7`)**
+
+- **Problem:**
+  Before this review, the owner explicitly reordered `SWEREPO-SPEC.md` §20 so that **Go and Rust stacks** move up to **Phase 12 (`v0.5`)**, **Production-ready services, observability and modular design (DDD)** becomes **Phase 13 (`v0.6`)**, and **TypeScript and polyglot monorepos** moves to last as **Phase 14 (`v0.7`)**. The build mistook that uncommitted edit in `SWEREPO-SPEC.md` for an accidental swap (`CODE_REVIEW.md:520`) and restored TypeScript as Phase 12 (`v0.5`), Go and Rust as Phase 13 (`v0.6`), and Services/DDD as Phase 14 (`v0.7`) across `SWEREPO-SPEC.md`, `_LANGUAGE_WHEN` (`swerepo/init.py:1273-1278`), `README.md`, `CHANGELOG.md`, `docs/PROGRESS.md`, and `ADR-20261207-7a95`.
+- **Suggestion:**
+  Restore the owner's chosen §20 order (`v0.5` = Phase 12, Go and Rust stacks; `v0.6` = Phase 13, Production-ready services, observability and modular design; `v0.7` = Phase 14, TypeScript and polyglot monorepos) and align `SWEREPO-SPEC.md` Appendix A (`line 862`), `_LANGUAGE_WHEN` in `swerepo/init.py:1273-1278` (`"Go and Rust come in v0.5"`, `"TypeScript comes in v0.7"`), `tests/test_version_promises.py:56`, `README.md:136`, `CHANGELOG.md:24`, `docs/PROGRESS.md`, and `ADR-20261207-7a95`.
+- **Developer response:** **Fix; you were right, and the owner confirmed it.** The owner's order was deliberate: v0.5 is Phase 12 (Go and Rust), v0.6 Phase 13 (production-ready services, observability and DDD), v0.7 Phase 14 (TypeScript and polyglot monorepos). Restored in §20 and Appendix A, `_LANGUAGE_WHEN` (Go and Rust "come in v0.5", TypeScript "comes in v0.7"), `tests/test_version_promises.py`, `tests/test_services_trial.py`, README, `CHANGELOG.md` and `docs/PROGRESS.md`; the historical line in §20's 0.3.0 list now points to §20 too. The ADR names phase numbers only, which are unchanged. The developer summary's "correction in §20" and `_LANGUAGE_WHEN` lines above were wrong; they stay as written, and this response corrects them.
+- **Reviewer:** Accept *(§20 and Appendix A in `SWEREPO-SPEC.md:810-820, 862`, `_LANGUAGE_WHEN` at `swerepo/init.py:1295-1300`, `README.md:136`, `CHANGELOG.md:24`, `docs/PROGRESS.md`, `tests/test_version_promises.py:56`, and `tests/test_services_trial.py:165, 333` all reflect `v0.5` = Phase 12 Go & Rust, `v0.6` = Phase 13 Services/Observability/DDD, `v0.7` = Phase 14 TypeScript & polyglot)*
+
+#### P11-F05 · should-fix · Change C & Spec Alignment (`swerepo/init.py:299-318, 1357-1371`; `swerepo/check.py:531-539`; `SWEREPO-SPEC.md:165, 229, 390`)
+**Local `Type check:` commands fail silently on Poetry/`pip` projects that don't list `ty` or `pyright`, and three `SWEREPO-SPEC.md` passages disagree with the build**
+
+- **Problem:**
+  1. `ci.typecheck_steps()` (`swerepo/ci.py:1176-1182`) runs all three checkers (`ty`, `pyright`, `mypy`) in the project's environment (`uv run --with <checker>==<pin>` for uv when missing; `uv pip install <checker>==<pin>` + `run_prefix` for Poetry and `pip`), which lets `pyright` and `ty` resolve installed packages. Locally, however, `typecheck_runs()` (`swerepo/init.py:313-317`) writes `poetry run <checker> …` or `uv run --no-project <checker> …` into `AGENTS.md` even when `project.typecheck_add` is `True` (while `commands.py:39` writes `uv venv && uv pip install -r requirements.txt` without the checker), and `_typecheck_notes()` (`swerepo/init.py:1364`) / `check._typecheck()` (`swerepo/check.py:531`) only warn about a missing dependency when `checker == "mypy"`. On a Poetry or `pip` project without `ty` or `pyright` declared, the `Type check:` command in `AGENTS.md` fails locally with command-not-found and no plan or `check` note explains why.
+  2. Three lines in `SWEREPO-SPEC.md` describe something other than what the code does:
+     - `SWEREPO-SPEC.md:165` says *"ty and pyright run through `uvx` at pinned versions (`[tools]`); mypy in the project's own environment"*, whereas `ci.py:1176-1182` runs `ty` and `pyright` through `uv run --with` / `uv pip install` + `run_prefix`, not `uvx`.
+     - `SWEREPO-SPEC.md:390` (§8 `ci` row, `Asks` column) still says `init` asks *"the type checker (§19)"* (as did Change C.1, `CODE_REVIEW.md:78`), whereas `swerepo/cli.py:586-610` asks no terminal question for `--typecheck` and `init.py:1340-1343` notes an already-configured checker in the plan instead.
+     - `SWEREPO-SPEC.md:229` says `swerepo progress new` writes from `docs/progress-entry@2`, whereas `swerepo/progress.py:138` renders `docs/progress-new@1`.
+- **Suggestion:**
+  1. Generalise `_typecheck_notes()` (`swerepo/init.py:1364`) and `check._typecheck()` (`swerepo/check.py:531`) so any chosen `checker` with `project.typecheck_add` on a Poetry project (`ci.tools_fix(ctx.root, project.folder, [checker])`) — and on a `pip` project whose local `Install:` command doesn't install `checker` — emits the local-install note (or uses `uv pip install <checker>==<pin>` / `uvx` where appropriate).
+  2. Update `SWEREPO-SPEC.md:165` (how `ty` and `pyright` run), `SWEREPO-SPEC.md:390` (and `ADR-20261207-7a95` `## As built`: opt-in via `--typecheck` with a plan note when configured, no terminal prompt), and `SWEREPO-SPEC.md:229` (`docs/progress-new@1`).
+- **Developer response:** **Fix.** (1) `ci.typecheck_missing_locally()` decides for both `init`'s plan note and `check`'s warning: mypy on any project that doesn't list it, as before, and ty or pyright on a Poetry or pip project, whose local `Type check:` runs from the project's environment (a uv project's runs add it with `uv run --with`). The fix is `tools_fix()`'s (`poetry add --group dev ty`, `add pyright to requirements-dev.txt`); the item is `ci.typecheck.<checker>[.<folder>]`. (2) Spec: §6.2 says each checker runs in the project's environment (`uv run --with` for uv, `uv pip install` before the check otherwise), §8's `ci` row no longer lists the type checker under Asks (the ADR's As built says: `--typecheck` only, a configured checker is a plan note), and §6.5 names `docs/progress-new@1`. Tests: a parametrised one for Poetry with ty and pyright, pip with pyright and uv with mypy, plan and `check` alike, and one that uv with ty says nothing.
+- **Reviewer:** Accept *(`ci.typecheck_missing_locally()` at `swerepo/ci.py:285-289`, `init._typecheck_notes()` at `swerepo/init.py:1386-1392`, and `check._typecheck()` at `swerepo/check.py:536-542` share one rule across all `(manager, checker)` pairs, and `SWEREPO-SPEC.md` §6.2, §6.5, §8 plus `ADR-20261207-7a95` `## As built` now match the implementation)*
+
+#### P11-F06 · should-fix · Change A.6 (`swerepo/check.py:669-673, 1846-1848`)
+**Deleting `swerepo-ci.yml` in a `0.4` rootless repository that already recorded a rootless workflow only warns (`blocking=False`) instead of failing `check`**
+
+- **Problem:**
+  In `_ci()` (`swerepo/check.py:669-673`) and `_record()` (`swerepo/check.py:1846-1848`), any `_rootless(ctx)` repository whose `.github/workflows/swerepo-ci.yml` is missing gets `blocking=False` (and `_record()` says `"swerepo-ci.yml gone with the root project"`, even when there never was a root project). While `blocking=False` is right when `"ci"` was never chosen (`0.3` rootless setups, `_ci_never_written` at `check.py:1980`) or when a root-project workflow lost its root project (`(record.inputs or {}).get("root") != "false"`, `P10-T08`), in a `0.4` rootless repository where SWERepo already wrote and recorded a rootless `swerepo-ci.yml` (`(record.inputs or {}).get("root") == "false"`), `ruleset.json` requires `ci-ok`; deleting `swerepo-ci.yml` leaves pull requests unable to merge while `swerepo check --only ci --ci` exits `0`.
+- **Suggestion:**
+  Keep `blocking=False` in `_ci_never_written()` and when `swerepo-ci.yml` has no rootless record (`record is None or (record.inputs or {}).get("root") != "false"`), and emit a blocking `ci.workflow` finding (`blocking=True`, fix `_rootless_fix(ctx)`) when a recorded rootless `swerepo-ci.yml` (`(record.inputs or {}).get("root") == "false"`) is missing.
+- **Developer response:** **Fix, as suggested.** `_rootless_written()` (`swerepo/check.py`) reads the workflow's record; with `root = "false"`, a missing `swerepo-ci.yml` is a blocking `ci.workflow` ("removed (SWERepo wrote it for the projects --projects lists): ci-ok never runs", fix `_rootless_fix()`), and `_record()` says "removed", not "gone with the root project", and blocks too. Without that record (0.3, or a root project's workflow) it stays a warning. Spec §8/§15/§20 and the ADR's As built say so. Tests: a deleted rootless workflow fails, and the same repository without the record only warns.
+- **Reviewer:** Accept *(`_rootless_written()`, `_ci()`, and `_record()` at `swerepo/check.py:626-630, 681-688, 1861-1866` block when a recorded rootless workflow (`inputs.root == "false"`) is deleted — deduplicated cleanly by `_without_repeats()` — while preserving the non-blocking warning for `0.3` and root-removed setups; verified in `tests/test_phase11_review_fixes.py:171-191`)*
+
+#### P11-F07 · suggestion · Change E (`swerepo/changelog.py:39-50, 75-87, 129-133`)
+**`changelog.new_fragment` and `changelog.release` fail on un-resolved relative `root` paths, miss dangling `changelog.d` symlinks, and convert CRLF in `CHANGELOG.md`**
+
+- **Problem:**
+  1. Unlike `progress.new_entry()` (`swerepo/progress.py:129`), `new_fragment()` (`swerepo/changelog.py:39`) and `release()` (`swerepo/changelog.py:75`) don't call `root = root.resolve()`. Because `blocks.inside(root, target)` compares `probe.resolve()` (absolute) against `root` as given, calling `new_fragment(Path("."), …)` or `release(Path("."), …)` from Python with a relative path always raises `ChangelogError("changelog.d/ leads out of the repository")` (CLI callers pass `_repository()`'s resolved `Path`).
+  2. Line 47 (`if folder.exists() and not inside(root, folder):`) skips `inside()` when `changelog.d` is a dangling symlink pointing outside the repository (`folder.exists()` is `False` on a broken symlink, so `folder.mkdir(exist_ok=True)` raises an unhandled `FileExistsError`).
+  3. `write_release()` (`swerepo/changelog.py:131`) writes `CHANGELOG.md` without `newline=""`, converting CRLF files to LF.
+- **Suggestion:**
+  Resolve `root = root.resolve()` at entry in `new_fragment()`, `release()`, and `write_release()`; check `if not inside(root, folder):` unconditionally on line 47 (and `if not inside(root, path):` on line 84); and preserve `CHANGELOG.md`'s existing line endings with `read_exact` and `write_text(..., newline="")`.
+- **Developer response:** **Fix.** `new_fragment()`, `release()` and `write_release()` resolve `root`; `inside()` runs unconditionally on `changelog.d/` and `CHANGELOG.md`, so a link out is refused even when broken, and a broken link inside the repository is refused as "a broken link" instead of raising `FileExistsError`. `release()` reads with `read_exact()` and gives the new section the file's own line endings; `write_release()` writes with `newline=""`. Tests: a relative root from another working directory, both kinds of broken link, and a CRLF file staying CRLF.
+- **Reviewer:** Accept *(all three functions in `swerepo/changelog.py:46-52, 86-95, 132-139` resolve `root`, reject out-of-repo and broken in-repo symlinks cleanly, and preserve CRLF in `CHANGELOG.md`; verified in `tests/test_phase11_review_fixes.py:196-222`)*
+
+#### P11-F08 · suggestion · Forward compatibility (`swerepo/state.py:746-757`)
+**`state._validate` rejects unknown `[ci] typecheck` and `[docs] changelog` values even when `.swerepo.toml` was written by a newer SWERepo**
+
+- **Problem:**
+  In `_validate()` (`swerepo/state.py:662-672`), `components` and `mode` relax closed-set validation to `isinstance(..., str)` when `newer` is `True` (`standard > SUPPORTED_STANDARD` or `written_by > Version(running)`), so `swerepo check` reports `state.newer` (`"upgrade SWERepo"`, `inv_71e4b33d`) instead of `state.read` (`"fix .swerepo.toml"`). Lines 748–749 (`ci_table["typecheck"] not in TYPECHECK_CHOICES`) and 756–757 (`docs_table["changelog"] not in ("file", "fragments")`) check `0.4`'s closed tuples unconditionally, so a `.swerepo.toml` written by `0.5+` with a new checker or changelog mode would fail `State.load()` with `StateError`.
+- **Suggestion:**
+  When `newer` is `True`, validate that `ci_table["typecheck"]` and `docs_table["changelog"]` are `str`, enforcing `TYPECHECK_CHOICES` and `("file", "fragments")` only when `not newer`.
+- **Developer response:** **Fix.** `_validate()` (`swerepo/state.py`) accepts any text for `ci.typecheck` and `docs.changelog` when a newer SWERepo wrote the file, so `check` loads it and says to upgrade; the running version's own files are still held to its choices. Test: a `basedpyright`/`towncrier` state is refused from this version and loads from 99.0.0.
+- **Reviewer:** Accept *(`_validate()` at `swerepo/state.py:749-760` relaxes both checks to `isinstance(..., str)` when `newer` is `True` while keeping strict enum validation on current-version files; verified in `tests/test_phase11_review_fixes.py:227-237`)*
+
+#### P11-F09 · suggestion · Change G (`swerepo/check.py:462-472`)
+**Shorten `agents.commands` per editor when more than four command files are missing**
+
+- **Problem:**
+  With a single editor (at most 4 files), listing the missing paths in `agents.commands` (`swerepo/check.py:471`) is immediately actionable; with two to five editors (8 to 20 paths joined onto one line), the warning wraps across several lines and buries `swerepo init --only agents`.
+- **Suggestion:**
+  List the exact missing paths when `len(absent) <= 4`, and when `len(absent) > 4` group by editor with its count (for example `editor commands for the runbooks missing: Claude Code (4), Antigravity (4)` or including each editor's command folder).
+- **Developer response:** **Fix, as suggested.** Four paths or fewer are listed; more are grouped by editor with counts ("Claude Code (4), Antigravity (4)"). `HOST_NAMES` moved to `swerepo/standard.py` so `check` can name editors without importing `init`; `init.HOST_NAMES` points to it. Spec §6.6 says so. Test: one editor's missing files by path, two editors' grouped.
+- **Reviewer:** Accept *(`_editor_commands()` at `swerepo/check.py:471-476` lists paths up to 4 and groups by `standard.HOST_NAMES` with counts past 4; verified in `tests/test_phase11_review_fixes.py:242-251`)*
+
+---
+
+#### Verdict (code round 1)
+
+**Changes requested (no architectural blockers; 6 `should-fix`, 3 `suggestion`).** The core Phase 11 build is clean, well-structured, and thoroughly tested: the unified package-manager table, rootless `ci/workflow@5` and `seamspec/workflow@3` unification, step-level advisory type checking, `hygiene/ci-tests@2` with outgrown-rule supersede, runtime-only `GITHUB_EVENT_PATH` label reading, `progress new`, `changelog` fragments, editor command templates (including Cursor's `.cursor/commands/*.md`), and the four SeamSpec proposals all work as designed. Addressing `P11-F01`–`P11-F06` (starter settings for `pip` projects without `pyproject.toml`, `requirements.txt` continuations and PEP 508 `@` URLs in `prrules.py`, `_agents` rewrite-on-ask for `--typecheck` / `--changelog-fragments`, restoring the owner's §20 roadmap order, Poetry/`pip` local type-check notes + the three spec mismatches, and blocking `check` when a recorded rootless `swerepo-ci.yml` is deleted) will make `0.4.0` ready to ship.
+
+#### Developer response (code round 1)
+
+All nine fixed; no push-backs or deferrals. The responses are under each finding. On the questions answered above: Cursor's format stands as built, both departures stay (the first narrowed by P11-F06), and `agents.commands` is shortened (P11-F09).
+
+### Developer summary (round 1 fixes)
+
+- **Code:** `swerepo/init.py` (`_settings`/`_pip_settings`/`_settings_block`, `_agents`' asked, `typecheck_runs` for the root, `_typecheck_notes`), `swerepo/check.py` (`_rootless_written`, `_record`, `_typecheck`, `_editor_commands`), `swerepo/ci.py` (`typecheck_missing_locally`), `swerepo/prrules.py`, `swerepo/changelog.py`, `swerepo/state.py`, `swerepo/standard.py` (`HOST_NAMES`). New templates `ci/ruff-starter@1` and `ci/pytest-ini@1`.
+- **Found while testing the fixes:** the root project's `Type check:` line was never written to `AGENTS.md` (P11-F03's response). The workflow's type-check job was right; only the local command was missing.
+- **Docs:** `SWEREPO-SPEC.md` (§6.2, §6.5, §6.6, §8, §15, §20 and its 0.3.0 list), the ADR's As built (rootless deletion, the type checker, Cursor's format as the reviewer checked it; the Cursor consequence removed), and the roadmap restored everywhere (P11-F04).
+- **Tests:** `tests/test_phase11_review_fixes.py` (19 tests, one section per finding); `tests/test_phase11_ci.py` expects `pkg @ url` as a dependency. Full suite: 1,490 pass. `ruff check` and `ruff format --check` clean, `swerepo privacy` finds nothing.
+- **SeamSpec:** `seamspec verify --all` 76 s, only `inv_9f582759` failing (its supersede by `inv_a512fc6f` waits for the owner); `--proposed` passes all four proposals unchanged.
+- **For round 2:** please check `_pip_settings()` (should a pip project whose tools are both configured get a plan line, as `pyproject.toml`'s "yours" does?) and the CRLF handling in `release()`.
+
+---
+
+### Reviewer findings (code round 2)
+
+**Reviewer:** Antigravity · **Date:** 2026-12-07 · **Scope:** All nine round 1 fixes (`P11-F01`–`P11-F09`), the `typecheck_runs` root-project fix, the new starter templates (`ci/ruff-starter@1`, `ci/pytest-ini@1`), `tests/test_phase11_review_fixes.py`, and the two round 2 questions. Verified independently in this worktree: `pytest -n auto -p no:randomly -o addopts="" -q` (1,490 passed), `ruff check .` and `ruff format --check .` (clean), `swerepo privacy` (nothing found), `seamspec verify --proposed` on `inv_a512fc6f`, `inv_b55c3d80`, `inv_2ded779c` and `inv_00947cf4` (all 4 pass), and `seamspec verify --all` (179 pass; only `inv_9f582759`, whose supersede by `inv_a512fc6f` is requested, fails as expected).
+
+#### Review of the additional bug fix and "For round 2" questions
+
+1. **`typecheck_runs()` skipping `"."` (`swerepo/init.py:302`):** Good catch. `ci.valid_folder(".")` is intentionally `False` (so `--projects .` is rejected), and `typecheck_runs()` was the one helper receiving `folders` with `"."` included. Allowing `folder == "."` there fixes root-project `Type check:` lines in `AGENTS.md`. Also audited every other `valid_folder()` caller across `swerepo/` (`branches.py:55`, `check.py:1200, 1389`, `ci.py:942`, `init.py:353, 1310, 2100`): all of them operate strictly on listed subproject paths or branch names, so none has the same `"."` issue.
+2. **`_pip_settings()` when both tools are already configured (`swerepo/init.py:1154-1166`):** **Keep as built (returning `[]`, no plan line).** For a `pyproject.toml` project, `keep pyproject.toml (ruff and pytest settings: yours)` names one concrete file that exists on disk. In a `pip` project without `pyproject.toml`, ruff and pytest settings can live across `ruff.toml`, `.ruff.toml`, `pytest.ini`, `.pytest.ini`, `setup.cfg`, `tox.ini`, or kept linters (`.flake8`, `.pre-commit-config.yaml`); emitting a `keep` line for `ruff.toml` or `pytest.ini` when the project actually configures them in `setup.cfg` would name a file that isn't there, and staying silent when both are already configured keeps repeat `init` and `update` plans clean. (Also verified that when a root `pip` project already has its own `ruff.toml` missing `.seamspec`, `_ruff_exclusion()` still adds `extend-exclude = [".seamspec"]` as usual.)
+3. **CRLF handling in `changelog.release()` (`swerepo/changelog.py:91-95, 130-139`):** **Verified sound.** Reading `CHANGELOG.md` via `read_exact()`, recording `crlf = "\r\n" in exact`, normalising `exact` to `\n` before regex matching and slicing, and converting `Release.changelog` back with `changelog.replace("\n", "\r\n")` + `write_text(..., newline="")` has three nice properties:
+   - `re.MULTILINE` anchors (`_UNRELEASED`, `_HEADING`, `_SUBHEADING`) and string slices operate purely on `\n` with no stray `\r` off-by-one or `\r\r\n` double carriage returns (even when `changelog.d/*.md` fragments use LF);
+   - `Release.section` stays `\n`, so `swerepo changelog release --dry-run` prints clean LF to stdout without emitting raw `\r` to terminals;
+   - `Release.changelog` preserves pure `\r\n` on disk when `CHANGELOG.md` uses CRLF.
+
+#### New findings
+
+None (`P11-F01`–`P11-F09` are all accepted, with no regressions or new findings).
+
+#### Verdict (code round 2)
+
+**Approved — ready to ship.** All nine round 1 findings and the root `Type check:` command bug are cleanly resolved and covered by focused tests; the spec (`SWEREPO-SPEC.md` v0.27, including the owner's §20 roadmap order), `ADR-20261207-7a95` (`## As built`), `CHANGELOG.md`, `README.md`, `docs/PROGRESS.md`, and the four SeamSpec proposals (`inv_a512fc6f` superseding `inv_9f582759`, `inv_b55c3d80` superseding `inv_09cc1c20`, `inv_2ded779c`, `inv_00947cf4`) are aligned and ready for the owner's `seamspec review` and pull request.
+
+
+#### Developer response (code round 2)
+
+No new findings, and nothing to change. Both round 2 answers are taken as given: `_pip_settings()` stays silent when both tools are configured, and the CRLF handling stays. Phase 11's code review is closed. What remains is the owner's: the six SeamSpec items in `seamspec review` (four proposals, two supersede requests), then the pull request.
+
+#### After the review: two proposed rules strengthened
+
+SeamSpec's reviewer (a separate agent that read the rules and tests without writing them) found two of the four proposals' tests too weak, and the owner asked for stronger ones. Both are proposed again; the first versions wait to be rejected in `seamspec review`. The code didn't change.
+
+- **`inv_d60c0b08` replaces `inv_2ded779c`** (uv the only installer): listed uv, Poetry and pip projects' test jobs, with a root project and without one; the installer scan also covers the type-check jobs on Poetry and pip projects (ty, pyright and mypy), the governance job, and the locked rules' job installing a listed Poetry project; and it sees pip in any spelling (`pip3.12`, `python3.12 -m pip`, options before `install`). The old test passed with `pip install` in a type-check or locked-rules job; the new one fails.
+- **`inv_1819b583` replaces `inv_00947cf4`** (`progress new`): a long title whose 60-character mark falls inside a word, with the slug required to be every whole word that fits; the first entry compared byte for byte; the branch checked on the `**Branch:**` line; a run across midnight accepted. The old test passed a plain 60-character cut, a branch moved off its line, and the first entry rewritten with CRLF; the new one fails all three.
+
+Both pass `seamspec verify --proposed`.
+
+The owner decided all eight in `seamspec review` on 2026-12-08: inv_a512fc6f, inv_b55c3d80, inv_d60c0b08 and inv_1819b583 locked; inv_2ded779c and inv_00947cf4 rejected.

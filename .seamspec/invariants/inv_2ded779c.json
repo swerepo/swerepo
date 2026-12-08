@@ -1,0 +1,34 @@
+{
+  "schema_version": "1",
+  "id": "inv_2ded779c",
+  "title": "CI installs and tests every kind of Python project with uv as the only installer",
+  "assertion": "In the swerepo-ci.yml that `swerepo init` writes, a uv project's test job runs `uv sync --locked` and `uv run pytest`; a Poetry project's (at the root or listed) runs `uv venv`, a pinned `uvx poetry@<version> install` and `uvx poetry@<version> run pytest`, with `VIRTUAL_ENV` set to its own `.venv` as an absolute `${{ github.workspace }}` path; a pip project's runs `uv venv`, `uv pip install -r requirements.txt`, pytest added at a pinned version when the requirements don't list it, and `uv run --no-project python -m pytest`. No command in the workflow installs packages with pip, pipx, python -m pip, poetry, brew or apt.",
+  "scope": {
+    "paths": [
+      "swerepo/ci.py",
+      "swerepo/init.py",
+      "swerepo/templates/ci/"
+    ],
+    "tags": []
+  },
+  "status": "REJECTED",
+  "origin": {
+    "type": "manual",
+    "text": "Phase 11, ADR-20261207-7a95 change B (accepted in design review P11-D): one package-manager table, uv the only installer on the runner.",
+    "ref": null
+  },
+  "verification": {
+    "runner": "pytest",
+    "harness_path": ".seamspec/retired/inv_2ded779c/test_inv_2ded779c.py",
+    "harness_sha256": null,
+    "assertion_sha256": null
+  },
+  "adr_id": null,
+  "created_at": "2026-12-08T05:33:36.019524Z",
+  "approved_at": null,
+  "approved_by": null,
+  "superseded_by": null,
+  "status_reason": "weak first versions",
+  "decided_via": "terminal",
+  "critical": false
+}

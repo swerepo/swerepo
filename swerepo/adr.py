@@ -155,9 +155,14 @@ def write_index(folder: Path, *, label: str | None = None) -> bool:
     return True
 
 
-def slug(title: str) -> str:
+def slug(title: str, limit: int = 60, *, fallback: str = "decision") -> str:
+    """A file name's words from a title: lower case, `-` between words, at most `limit` characters, cut after a whole
+    word (review P11-D08); a first word longer than `limit` is cut at it. Existing files keep their names."""
     words = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
-    return words[:60].rstrip("-") or "decision"
+    if len(words) > limit:
+        cut = words[: limit + 1].rfind("-")
+        words = words[:cut] if cut > 0 else words[:limit]
+    return words.rstrip("-") or fallback
 
 
 def new_adr(

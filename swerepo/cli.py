@@ -20,7 +20,7 @@ from swerepo import reminder as reminders
 from swerepo import seamspec_component as ssc
 from swerepo.adr import AdrError, new_adr, write_index
 from swerepo.blocks import inside
-from swerepo.check import UsageError, in_github_actions, job_blocks, one_line, run_check
+from swerepo.check import UsageError, in_github_actions, job_blocks, one_line, pull_request_labels, run_check
 from swerepo.init import (
     APPLY,
     CANT_MERGE,
@@ -52,7 +52,7 @@ from swerepo.init import (
     seamspec_steps,
     write_earned_spec,
 )
-from swerepo.progress import ProgressError, report
+from swerepo.progress import ProgressError, new_entry, report
 from swerepo.reminder import colour_ok
 from swerepo.state import COMPONENTS, State, StateError
 
@@ -125,6 +125,7 @@ def check(
             path, only=components, base=base, author=author, skip=tuple(skip or ()), exclude=tuple(skipped),
             read_github=not ci,  # CI never needs GitHub access (spec §15)
             local=not ci,  # local git hooks exist only on a person's machine (ADR-20261123-24e0)
+            labels=pull_request_labels() if ci and in_github_actions() else (),  # review P11-D04
         )  # fmt: skip
     except UsageError as error:
         raise _fail(error, 2, "check") from error
@@ -226,6 +227,11 @@ PROTECTED_HELP = ("github: the branch pull requests merge into, then release bra
                   "is on it.")  # fmt: skip
 ON_PUSH_HELP = "github: Copilot reviews every push, and merges wait for its review of the latest commit."
 SERVICE_DOCS_HELP = "docs: each listed project keeps its own ADRs (docs/adr/) and SPEC.md."
+TYPECHECK_HELP = ("ci: the type checker CI runs, ty, pyright or mypy (none by default); it only warns on an existing "
+                  "codebase until --typecheck-enforce.")  # fmt: skip
+TYPECHECK_ENFORCE_HELP = "ci: the type check fails the job, once its errors are fixed."
+FRAGMENTS_HELP = ("docs: changelog entries go in changelog.d/ and swerepo changelog release compiles them; "
+                  "--no-changelog-fragments edits CHANGELOG.md directly.")  # fmt: skip
 ADVISORY_HELP = ("github: CI waits for Copilot's review only while one is coming, and no rule requests it; "
                  "--no-copilot-advisory makes every pull request wait for one.")  # fmt: skip
 
@@ -520,6 +526,11 @@ def init(
     service_docs: Annotated[
         bool | None, typer.Option("--service-docs/--no-service-docs", help=SERVICE_DOCS_HELP)
     ] = None,
+    typecheck: Annotated[str | None, typer.Option("--typecheck", help=TYPECHECK_HELP)] = None,
+    typecheck_enforce: Annotated[bool, typer.Option("--typecheck-enforce", help=TYPECHECK_ENFORCE_HELP)] = False,
+    changelog_fragments: Annotated[
+        bool | None, typer.Option("--changelog-fragments/--no-changelog-fragments", help=FRAGMENTS_HELP)
+    ] = None,
     protected_branches: Annotated[str | None, typer.Option("--protected-branches", help=PROTECTED_HELP)] = None,
     adopt: Annotated[
         list[str] | None,
@@ -551,6 +562,9 @@ def init(
             "copilot_review_on_push": copilot_review_on_push,
             "copilot_advisory": copilot_advisory,
             "service_docs": service_docs,
+            "typecheck": typecheck,
+            "typecheck_enforce": typecheck_enforce,
+            "changelog_fragments": changelog_fragments,
             "protected_branches": _parse_protected(protected_branches),
             "adopt": _parse_adopt(adopt),
             "terminal": interactive and not dry_run,
@@ -955,6 +969,11 @@ def update(
     service_docs: Annotated[
         bool | None, typer.Option("--service-docs/--no-service-docs", help=SERVICE_DOCS_HELP)
     ] = None,
+    typecheck: Annotated[str | None, typer.Option("--typecheck", help=TYPECHECK_HELP)] = None,
+    typecheck_enforce: Annotated[bool, typer.Option("--typecheck-enforce", help=TYPECHECK_ENFORCE_HELP)] = False,
+    changelog_fragments: Annotated[
+        bool | None, typer.Option("--changelog-fragments/--no-changelog-fragments", help=FRAGMENTS_HELP)
+    ] = None,
     as_json: Annotated[bool, typer.Option("--json", help="Print one JSON result instead of text.")] = False,
     path: Annotated[Path, typer.Option("--path", help="The repository to update.")] = Path("."),
 ) -> None:
@@ -970,7 +989,9 @@ def update(
                             protected_branches=_parse_protected(protected_branches),
                             copilot_review_on_push=copilot_review_on_push,  # P9-D06 point 6
                             copilot_advisory=copilot_advisory,  # review P10-D, change E
-                            service_docs=service_docs)  # change A  # fmt: skip
+                            service_docs=service_docs,  # change A
+                            typecheck=typecheck, typecheck_enforce=typecheck_enforce,  # ADR-20261207-7a95
+                            changelog_fragments=changelog_fragments)  # fmt: skip
     except UsageError as error:
         raise _fail(error, 2, "update") from error
     except InitError as error:
@@ -1199,25 +1220,109 @@ def adr_index(
         raise typer.Exit(1)
 
 
-@app.command()
+progress_app = typer.Typer(
+    help="Now, Next and the latest progress entries (changes nothing), or a new entry (progress new).",
+    invoke_without_command=True,
+)
+app.add_typer(progress_app, name="progress")
+PROGRESS_SCOPE_HELP = "A listed project's own progress (with --service-docs)."
+
+
+@progress_app.callback()
 def progress(
+    context: typer.Context,
     count: Annotated[int, typer.Option("-n", help="How many of the latest progress entries to show.")] = 3,
     path: Annotated[Path, typer.Option("--path", help="The repository.")] = Path("."),
-    scope: Annotated[
-        str | None, typer.Option("--scope", help="A listed project's own progress (with --service-docs).")
-    ] = None,
+    scope: Annotated[str | None, typer.Option("--scope", help=PROGRESS_SCOPE_HELP)] = None,
 ) -> None:
     """Now, Next and the latest progress entries, for people and agents. Changes nothing."""
-    if scope is not None:  # a service's own progress (ADR-20261207-b1dd), refused as `adr --scope` refuses
-        _adr_folders(path, "progress", scope)  # a listed project with service docs, or exit 2
-        root, state = _repository(path, "progress")
+    if context.invoked_subcommand is not None:
+        return
+    root, file, entries = _progress_place(path, "progress", scope)
+    typer.echo(_progress_report(root, progress_dir=entries, count=count, progress_file=file), nl=False)
+
+
+def _progress_place(path: Path, command: str, scope: str | None) -> tuple[Path, str | None, str | None]:
+    """The repository, and its progress file and entries folder: a listed service's own with `--scope`
+    (ADR-20261207-b1dd, refused as `adr --scope` refuses), the root's (`[adopted] progress_dir`, or None for
+    the standard's) otherwise."""
+    if scope is not None:
+        _adr_folders(path, command, scope)  # a listed project with service docs, or exit 2
+        root, state = _repository(path, command)
         project = scope.strip().strip("/")
         file, entries = standard.service_progress(root, project, state.service_adr_dirs()[project] if state else "")
-        typer.echo(_progress_report(root, progress_dir=entries, count=count, progress_file=file), nl=False)
-        return
-    root, state = _repository(path, "progress")
+        return root, file, entries
+    root, state = _repository(path, command)
     adopted = state.adopted.get("progress_dir") if state else None
-    typer.echo(_progress_report(root, progress_dir=str(adopted) if adopted else None, count=count), nl=False)
+    return root, None, str(adopted) if adopted else None
+
+
+_NOT_A_FEATURE_BRANCH = ("main", "master", "develop", "release")
+
+
+@progress_app.command("new")
+def progress_new(
+    title: Annotated[str, typer.Argument(help="What the pull request does, in one line.")],
+    scope: Annotated[str | None, typer.Option("--scope", help=PROGRESS_SCOPE_HELP)] = None,
+    path: Annotated[Path, typer.Option("--path", help="The repository.")] = Path("."),
+) -> None:
+    """Create this pull request's progress entry, YYYYMMDD-<title>.md, from the template, with the branch filled in."""
+    root, _, entries = _progress_place(path, "progress new", scope)
+    folder = entries or standard.PROGRESS_DIR
+    branch = branches.current_branch(root) if (root / ".git").exists() else None
+    protected = branch is None or branch in _NOT_A_FEATURE_BRANCH or branch == ci.default_branch(root)
+    try:
+        created = new_entry(root, folder, title, branch=None if protected else branch)
+    except ProgressError as error:
+        raise _fail(UsageError(str(error)), 1, "progress new") from error
+    typer.echo(one_line(f"Created {folder}/{created.name}"))
+    if protected:
+        where = f"on {branch}" if branch else "not on a branch"
+        typer.echo(one_line(f"You're {where}: fill in its Branch line, and commit it on the pull request's branch."))
+
+
+changelog_app = typer.Typer(help="Changelog fragments (changelog.d/): add one, or compile them into a release.")
+app.add_typer(changelog_app, name="changelog")
+
+
+@changelog_app.command("new")
+def changelog_new(
+    line: Annotated[str, typer.Argument(help="The changelog line, as a person using it would read it.")],
+    kind: Annotated[str, typer.Option("--type", help="added, changed, deprecated, removed, fixed or security.")],
+    path: Annotated[Path, typer.Option("--path", help="The repository.")] = Path("."),
+) -> None:
+    """Add a changelog fragment, changelog.d/YYYYMMDD-<line>.<type>.md: one per entry, so pull requests never
+    edit the same lines of CHANGELOG.md."""
+    from swerepo.changelog import FOLDER, ChangelogError, new_fragment
+
+    root, _ = _repository(path, "changelog new")
+    try:
+        created = new_fragment(root, line, kind)
+    except ChangelogError as error:
+        raise _fail(UsageError(str(error)), 2 if str(error).startswith("--type") else 1, "changelog new") from error
+    typer.echo(one_line(f"Created {FOLDER}/{created.name}"))
+
+
+@changelog_app.command("release")
+def changelog_release(
+    version: Annotated[str, typer.Argument(help="The version being released, e.g. 1.4.0.")],
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="Print the new section and change nothing.")] = False,
+    path: Annotated[Path, typer.Option("--path", help="The repository.")] = Path("."),
+) -> None:
+    """Move every fragment, and what is under ## [Unreleased], into a new ## [<version>] section of CHANGELOG.md,
+    and remove the fragments. Never commits."""
+    from swerepo.changelog import ChangelogError, release, write_release
+
+    root, _ = _repository(path, "changelog release")
+    try:
+        found = release(root, version)
+    except ChangelogError as error:
+        raise _fail(UsageError(str(error)), 2, "changelog release") from error
+    typer.echo(found.section, nl=False)
+    if dry_run:
+        return
+    write_release(root, found)
+    typer.echo(one_line(f"CHANGELOG.md: {version} added; {len(found.fragments)} fragment(s) removed."))
 
 
 def _progress_report(root: Path, **options: Any) -> str:

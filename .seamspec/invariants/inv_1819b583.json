@@ -1,0 +1,35 @@
+{
+  "schema_version": "1",
+  "id": "inv_1819b583",
+  "title": "progress new writes a dated entry with the branch on its Branch line, and never replaces one",
+  "assertion": "`swerepo progress new \"Title\"` on a feature branch writes `docs/progress/YYYYMMDD-<slug>.md` with today's date, the title on its first line and the branch on its `**Branch:**` line; the same title again the same day writes `-2` and leaves the first file byte for byte; a long title's slug is every whole word of the title that fits in 60 characters, never part of the next word; an empty title exits 1 and writes nothing.",
+  "scope": {
+    "paths": [
+      "swerepo/progress.py",
+      "swerepo/cli.py",
+      "swerepo/adr.py",
+      "swerepo/templates/docs/"
+    ],
+    "tags": []
+  },
+  "status": "LOCKED",
+  "origin": {
+    "type": "manual",
+    "text": "Phase 11, ADR-20261207-7a95 change D (accepted in design review P11-D). Replaces the proposal inv_00947cf4, strengthened after SeamSpec's reviewer found its long title didn't test the whole-word cut, it compared text rather than bytes, and it didn't check the Branch line.",
+    "ref": null
+  },
+  "verification": {
+    "runner": "pytest",
+    "harness_path": ".seamspec/tests/test_inv_1819b583.py",
+    "harness_sha256": "4eb1ab3b420dbc83a4d54b77cb9a7c49476572fd30a5e5571ad50ee129efeaeb",
+    "assertion_sha256": "c7b3044e59c0bc7e3fa1912ee9b3e5a450a607edeb545dd850dfcb26b910e6ba"
+  },
+  "adr_id": null,
+  "created_at": "2026-12-08T06:37:07.246477Z",
+  "approved_at": "2026-12-08T07:59:29.649713Z",
+  "approved_by": "Vamshidhar Pandrapagada <25401978+vamshidhar-pandrapagada@users.noreply.github.com>",
+  "superseded_by": null,
+  "status_reason": null,
+  "decided_via": "terminal",
+  "critical": false
+}

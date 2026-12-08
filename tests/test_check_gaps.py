@@ -120,12 +120,21 @@ class TestCiTools:
         init(root, ["ci"])
         assert by_item(root, only=["ci"])["ci.tools"].status == MISSING
 
-    def test_a_project_uv_can_t_install_is_left_out(self, tmp_path: Path):
+    def test_a_project_ci_can_t_install_is_left_out(self, tmp_path: Path):
         root = project_at(tmp_path / "app")
         init(root, ["ci"])
         (root / "uv.lock").unlink()
-        make(root, {"poetry.lock": "# poetry\n"})
+        (root / "pyproject.toml").write_text("[tool.black]\nline-length = 100\n")  # no [project]: nothing to install
         assert "ci.tools" not in by_item(root, only=["ci"])
+
+    def test_a_poetry_project_s_tools_are_read_from_its_groups(self, tmp_path: Path):
+        root = project_at(tmp_path / "app", TOOLS)  # its dev group holds pytest and ruff
+        init(root, ["ci"])
+        (root / "uv.lock").unlink()
+        make(root, {"poetry.lock": "# poetry\n"})  # Poetry 2 installs PEP 735 groups too (ADR-20261207-7a95)
+        assert "ci.tools" not in by_item(root, only=["ci"])  # nothing missing
+        (root / "pyproject.toml").write_text(BARE)
+        assert by_item(root, only=["ci"])["ci.tools"].fix == "poetry add --group dev pytest ruff"
 
     def test_an_edited_workflow_is_left_out(self, tmp_path: Path):
         root = project_at(tmp_path / "app")

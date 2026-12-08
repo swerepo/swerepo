@@ -45,7 +45,21 @@ def workflow_inputs(inputs: ci.Inputs) -> dict[str, str]:
         **({"protected": ",".join(inputs.protected)} if inputs.protected else {}),
         # recorded only when on, so every earlier record and render stays as it was (review P10-D08 point 1)
         **({"copilot_advisory": "true"} if inputs.copilot_advisory else {}),
+        # workflow@5's (ADR-20261207-7a95), likewise recorded only when set
+        **({"root": "false"} if not inputs.root else {}),
+        **({"typecheck": inputs.typecheck, "typecheck_pin": inputs.typecheck_pin} if inputs.typecheck else {}),
+        **({"typecheck_advisory": "true"} if inputs.typecheck_advisory else {}),
+        **({"typecheck_add": "true"} if inputs.typecheck_add else {}),
+        **({"typecheck_args": inputs.typecheck_args} if inputs.typecheck_args else {}),
+        **({"seamspec_project": inputs.seamspec_project} if inputs.seamspec_project else {}),
     }
+
+
+def _true(inputs: Mapping[str, str], key: str) -> bool:
+    value = inputs.get(key, "false")
+    if value not in ("true", "false"):
+        raise ValueError(f"{key} is true or false")
+    return value == "true"
 
 
 def workflow_from(inputs: Mapping[str, str]) -> ci.Inputs:
@@ -56,13 +70,25 @@ def workflow_from(inputs: Mapping[str, str]) -> ci.Inputs:
             raise ValueError("a project's inputs aren't ones standard 1 writes")
         projects.append(project)
     python = _listed(inputs["python"])
-    if not python:  # no Python version: there is no matrix to rebuild (PR #18 review)
+    root = inputs.get("root", "true")
+    if root not in ("true", "false"):
+        raise ValueError("root is true or false")
+    if root == "true" and not python:  # no Python version: there is no matrix to rebuild (PR #18 review)
         raise ValueError("a workflow's inputs name no Python version")
+    if root == "true" and not ci.valid_install(inputs["install"]):
+        raise ValueError("the root's install isn't one standard 1 writes")
+    checker, pin = inputs.get("typecheck", ""), inputs.get("typecheck_pin", "")
+    if checker and (checker not in ci.TYPECHECKERS or not ci.valid_pin(pin)):
+        raise ValueError("a type checker is one of ty, pyright or mypy, with a version")
+    args, project = inputs.get("typecheck_args", ""), inputs.get("seamspec_project", "")
+    if args not in ("", ".") or (project and project not in [p.folder for p in projects]):
+        raise ValueError("a workflow's inputs aren't ones standard 1 writes")
     return ci.Inputs(
         inputs["default_branch"], inputs["install"], python, inputs["lint"],
         _listed(inputs["linters"]), inputs["swerepo"], inputs["seamspec"], projects,
         inputs["copilot_review"] == "true", _listed(inputs.get("protected", "")),
-        inputs.get("copilot_advisory", "false") == "true",
+        inputs.get("copilot_advisory", "false") == "true", root == "true", checker, pin,
+        _true(inputs, "typecheck_advisory"), _true(inputs, "typecheck_add"), args, project,
     )  # fmt: skip
 
 
