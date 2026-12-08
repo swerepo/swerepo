@@ -52,6 +52,12 @@ def workflow_inputs(inputs: ci.Inputs) -> dict[str, str]:
         **({"typecheck_add": "true"} if inputs.typecheck_add else {}),
         **({"typecheck_args": inputs.typecheck_args} if inputs.typecheck_args else {}),
         **({"seamspec_project": inputs.seamspec_project} if inputs.seamspec_project else {}),
+        # workflow@6's (ADR-20261208-4d3b): a Go or Rust root project, recorded only when there is one
+        **(
+            {"root_project": json.dumps(inputs.root_other.inputs, sort_keys=True, separators=(",", ":"))}
+            if inputs.root_other is not None
+            else {}
+        ),
     }
 
 
@@ -73,9 +79,15 @@ def workflow_from(inputs: Mapping[str, str]) -> ci.Inputs:
     root = inputs.get("root", "true")
     if root not in ("true", "false"):
         raise ValueError("root is true or false")
-    if root == "true" and not python:  # no Python version: there is no matrix to rebuild (PR #18 review)
+    other = None
+    if "root_project" in inputs:  # a Go or Rust root (ADR-20261208-4d3b)
+        entry = json.loads(inputs["root_project"])
+        other = ci.Project.from_inputs(".", entry) if isinstance(entry, dict) else None
+        if other is None or other.stack == "python" or root != "true" or python or inputs["install"]:
+            raise ValueError("a Go or Rust root's inputs aren't ones standard 1 writes")
+    elif root == "true" and not python:  # no Python version: there is no matrix to rebuild (PR #18 review)
         raise ValueError("a workflow's inputs name no Python version")
-    if root == "true" and not ci.valid_install(inputs["install"]):
+    if root == "true" and other is None and not ci.valid_install(inputs["install"]):
         raise ValueError("the root's install isn't one standard 1 writes")
     checker, pin = inputs.get("typecheck", ""), inputs.get("typecheck_pin", "")
     if checker and (checker not in ci.TYPECHECKERS or not ci.valid_pin(pin)):
@@ -88,7 +100,7 @@ def workflow_from(inputs: Mapping[str, str]) -> ci.Inputs:
         _listed(inputs["linters"]), inputs["swerepo"], inputs["seamspec"], projects,
         inputs["copilot_review"] == "true", _listed(inputs.get("protected", "")),
         inputs.get("copilot_advisory", "false") == "true", root == "true", checker, pin,
-        _true(inputs, "typecheck_advisory"), _true(inputs, "typecheck_add"), args, project,
+        _true(inputs, "typecheck_advisory"), _true(inputs, "typecheck_add"), args, project, other,
     )  # fmt: skip
 
 

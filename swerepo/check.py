@@ -1890,7 +1890,7 @@ def _record(ctx: Context, kind: str, path: str, record: Record, component: str, 
         if github.is_builder(record.template):  # JSON built in Python, versioned like a template (ADR-4e40)
             latest = [int(github.latest(name).rsplit("@", 1)[1])]
         else:
-            latest = store.versions(component, name)
+            latest = _applicable(store, component, name, record)
     except TemplateError:
         latest = []
     if not latest:
@@ -1899,6 +1899,19 @@ def _record(ctx: Context, kind: str, path: str, record: Record, component: str, 
         message = f"{label}: {record.template} → @{latest[-1]} available (swerepo update)"
         return Finding(component, item, OUTDATED, message, path)
     return _ok(component, item, f"{label} (current{pins})", path)
+
+
+def _applicable(store: TemplateStore, component: str, name: str, record: Record) -> list[int]:
+    """The template's versions up to the newest that fits what the record was rendered for: a Python-only workflow's
+    newest is workflow@5, whatever newer one Go and Rust brought (ADR-20261208-4d3b)."""
+    versions = store.versions(component, name)
+    if f"{component}/{name}" == ci.WORKFLOW and record.inputs is not None:
+        try:
+            newest = ci.workflow_version(rebuild.workflow_from(record.inputs))
+        except (KeyError, ValueError, TypeError):
+            return versions
+        return [v for v in versions if v <= newest]
+    return versions
 
 
 def _only_newer_pins(store: TemplateStore, record: Record, text: str) -> bool:

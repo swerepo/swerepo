@@ -908,15 +908,32 @@ def missing_tools_note(root: Path, folder: str, missing: list[str]) -> str:
 # --- rendering -------------------------------------------------------------------------------------------
 
 
+STACKS = ("python", "go", "rust")  # a project's stack (ADR-20261208-4d3b, change A)
+STACK_LINT = ("strict", "gradual")  # Go's and Rust's lint: required, or only what a change touched / advisory
+RUST_PIN = "1.100.1"  # the stable Rust CI installs when the project names no toolchain of its own
+TOOLCHAIN_FILE = "toolchain-file"  # a Rust job's toolchain: the project's rust-toolchain(.toml)
+_RUST_VERSION = re.compile(r"^[0-9]+\.[0-9]+(?:\.[0-9]+)?$")
+_CRATE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]*$")  # a Cargo package name, as Cargo allows it
+
+
 @dataclass
 class Project:
     folder: str
     install: str
     python: list[str]
-    lint: str = "ruff"  # "ruff" or "kept"; "gradual" from workflow@5 (review P11-D09)
+    lint: str = "ruff"  # "ruff" or "kept"; "gradual" from workflow@5 (review P11-D09); Go and Rust: STACK_LINT
     linters: list[str] = field(default_factory=list)  # kept ones
     typecheck_add: bool = False  # CI adds the type checker: the project doesn't list it (change C)
     typecheck_args: str = ""  # "." for mypy with no files configured (review P11-D11)
+    # Go and Rust, from workflow@6 (ADR-20261208-4d3b): recorded only for those stacks
+    stack: str = "python"
+    msrv: str = ""  # Rust: the `rust-version` its test job also runs
+    toolchain_file: bool = False  # Rust: a rust-toolchain(.toml) names the toolchain
+    locked: bool = False  # Rust: Cargo.lock committed (`--locked`); Go: go.sum present (setup-go's cache)
+    crate: str = ""  # Rust: a listed workspace member's package, run with `-p` from its workspace (P12-D23)
+    cargo_root: str = ""  # Rust: that member's workspace folder, "." for the repository's root
+    exclude: list[str] = field(default_factory=list)  # Rust: listed members a workspace's own jobs leave out
+    fmt_packages: list[str] = field(default_factory=list)  # Rust: what its `cargo fmt` names when it excludes some
 
     @property
     def lint_runs(self) -> list[str]:
@@ -925,8 +942,21 @@ class Project:
     @property
     def inputs(self) -> dict[str, str | list[str]]:
         """What `.swerepo.toml` records for this project (`[projects.inputs."<folder>"]`): what 0.3 recorded, and the
-        type checker's settings only when set, so earlier records stay as they were."""
-        found: dict[str, str | list[str]] = {
+        type checker's settings only when set, so earlier records stay as they were. A Go or Rust project records its
+        stack and what its jobs need instead (ADR-20261208-4d3b)."""
+        if self.stack != "python":
+            found: dict[str, str | list[str]] = {"stack": self.stack, "lint": self.lint}
+            for key, value in (("msrv", self.msrv), ("crate", self.crate), ("cargo_root", self.cargo_root)):
+                if value:
+                    found[key] = value
+            for key, flag in (("toolchain_file", self.toolchain_file), ("locked", self.locked)):
+                if flag:
+                    found[key] = "true"
+            for key, names in (("exclude", self.exclude), ("fmt_packages", self.fmt_packages)):
+                if names:
+                    found[key] = list(names)
+            return found
+        found = {
             "python": self.python, "install": self.install, "lint": self.lint, "linters": self.linters,
         }  # fmt: skip
         if self.typecheck_add:
@@ -939,7 +969,12 @@ class Project:
     def from_inputs(cls, folder: str, values: dict[str, Any]) -> Project | None:
         """A project from its recorded inputs, or None if they aren't ones standard 1 writes (P4-F03), its folder
         included: a plain relative name, never `..`, an absolute path or a command-line option (review P8-K08)."""
-        if not valid_folder(folder):
+        if not valid_folder(folder) and folder != ".":
+            return None
+        stack = values.get("stack", "python")
+        if stack != "python":
+            return cls._stack_from(folder, stack, values)
+        if folder == ".":
             return None
         python, install = values.get("python"), values.get("install")
         lint, linters = values.get("lint"), values.get("linters", [])
@@ -955,9 +990,39 @@ class Project:
         return cls(folder, str(install), [str(v) for v in python], str(lint), [str(n) for n in linters],
                    add == "true", str(args))  # fmt: skip
 
+    @classmethod
+    def _stack_from(cls, folder: str, stack: object, values: dict[str, Any]) -> Project | None:
+        """A Go or Rust project's recorded inputs, checked as strictly as a Python one's."""
+        if stack not in STACKS or values.get("lint") not in STACK_LINT:
+            return None
+        msrv, crate, cargo_root = (values.get(key, "") for key in ("msrv", "crate", "cargo_root"))
+        flags = [values.get(key, "false") for key in ("toolchain_file", "locked")]
+        lists = [values.get(key, []) for key in ("exclude", "fmt_packages")]
+        if any(flag not in ("true", "false") for flag in flags):
+            return None
+        if not all(isinstance(names, list) and all(isinstance(n, str) and _CRATE.fullmatch(n) for n in names)
+                   for names in lists):  # fmt: skip
+            return None
+        if stack == "go" and (msrv or crate or cargo_root or flags[0] == "true" or any(lists)):
+            return None
+        if msrv and not (isinstance(msrv, str) and _RUST_VERSION.fullmatch(msrv)):
+            return None
+        if crate and not (isinstance(crate, str) and _CRATE.fullmatch(crate)):
+            return None
+        if bool(crate) != bool(cargo_root) or (cargo_root and cargo_root != "." and not valid_folder(cargo_root)):
+            return None
+        return cls(folder, "", [], str(values["lint"]), stack=str(stack), msrv=str(msrv),
+                   toolchain_file=flags[0] == "true", locked=flags[1] == "true", crate=str(crate),
+                   cargo_root=str(cargo_root), exclude=list(lists[0]), fmt_packages=list(lists[1]))  # fmt: skip
+
     @property
     def job(self) -> str:
         return re.sub(r"[^a-z0-9-]+", "-", self.folder.lower()).strip("-")
+
+    @property
+    def workdir(self) -> str:
+        """Where its jobs run: its folder, or a listed Cargo member's workspace (P12-D23)."""
+        return self.cargo_root or self.folder
 
 
 @dataclass
@@ -987,23 +1052,36 @@ class Inputs:
     typecheck_add: bool = False  # the root's: CI adds the checker
     typecheck_args: str = ""
     seamspec_project: str = ""  # the listed project the rootless seamspec job installs (review P11-D13)
+    # From workflow@6 (ADR-20261208-4d3b): the root's project when it is Go or Rust, not Python
+    root_other: Project | None = None
 
     @property
     def root_project(self) -> Project:
+        if self.root_other is not None:
+            return self.root_other
         return Project(".", self.install, self.python, self.lint, self.linters, self.typecheck_add, self.typecheck_args)
+
+    @property
+    def python_root(self) -> bool:
+        """The root has a Python project of its own (not a Go or Rust one, and not none)."""
+        return self.root and self.root_other is None
+
+    @property
+    def stacks(self) -> set[str]:
+        return {p.stack for p in ([self.root_project] if self.root else []) + self.projects}
 
     @property
     def python_main(self) -> str:
         """The Python the single-version jobs run: the root's newest, else the newest any listed project tests."""
-        if self.root:
+        if self.python_root:
             return self.python[-1]
         tested = {v for project in self.projects for v in project.python}
         return next((v for v in reversed(KNOWN_PYTHONS) if v in tested), DEFAULT_PYTHONS[-1])
 
     def job_names(self) -> list[str]:
         """Every job workflow@5 writes, in the order `ci-ok` names them."""
-        names = [*(["lint", "test", "test-macos"] if self.root else []), *(["typecheck"] if self.root and self.typecheck
-                                                                          else []), *SHARED_JOBS]  # fmt: skip
+        names = [*(["lint", "test", "test-macos"] if self.root else []),
+                 *(["typecheck"] if self.python_root and self.typecheck else []), *SHARED_JOBS]  # fmt: skip
         if self.swerepo:
             names.append("governance")
         if self.copilot_review:
@@ -1011,7 +1089,7 @@ class Inputs:
         for project in self.projects:
             names += [f"lint-{project.job}", f"test-{project.job}"]
             names += [f"test-macos-{project.job}"] if not self.root else []
-            names += [f"typecheck-{project.job}"] if self.typecheck else []
+            names += [f"typecheck-{project.job}"] if self.typecheck and project.stack == "python" else []
         return names
 
     def macos_jobs(self) -> list[str]:
@@ -1047,9 +1125,20 @@ def workflow_template(store: TemplateStore) -> Template:
     return store.latest(*WORKFLOW.split("/"))
 
 
+PYTHON_WORKFLOW = 5  # the newest workflow a Python-only repository is given (ADR-20261208-4d3b)
+
+
+def workflow_version(inputs: Inputs) -> int:
+    return 6 if inputs.stacks - {"python"} else PYTHON_WORKFLOW
+
+
 def render_workflow(store: TemplateStore, inputs: Inputs, version: int | None = None) -> tuple[str, str]:
-    """(template id, text) of swerepo-ci.yml."""
-    template = store.get(f"{WORKFLOW}@{version}") if version else workflow_template(store)
+    """(template id, text) of swerepo-ci.yml: `version`, else the version this shape needs. A Python-only workflow
+    stays on workflow@5, so its render never changes; Go and Rust jobs come with workflow@6 (ADR-20261208-4d3b)."""
+    if not version:  # the newest the store has, up to what this shape needs
+        fits = [v for v in store.versions(*WORKFLOW.split("/")) if v <= workflow_version(inputs)]
+        version = fits[-1] if fits else workflow_template(store).version
+    template = store.get(f"{WORKFLOW}@{version}")
     if inputs.protected and template.version < 3:
         raise TemplateError(f"{template.id} protects the default branch alone: protected branches come with @3")
     if template.version >= 5:
@@ -1211,6 +1300,10 @@ def typecheck_steps(install: str, checker: str, pin: str, *, add: bool, args: st
 def _render_project_jobs(store: TemplateStore, version: int, inputs: Inputs, project: Project, name: str) -> list[str]:
     """One project's jobs (the root's when `project.folder` is "."): lint, test, test-macos at the root or without
     one, and the type checker when chosen. `name` is the job suffix: "" at the root, `-<job>` for a listed one."""
+    if project.stack == "go":
+        return _go_jobs(store, version, inputs, project, name)
+    if project.stack == "rust":
+        return _rust_jobs(store, version, inputs, project, name)
     install, folder = project.install, project.folder
     main = project.python[-1] if folder != "." else inputs.python_main
     settings = job_settings(folder, install)
@@ -1233,13 +1326,153 @@ def _render_project_jobs(store: TemplateStore, version: int, inputs: Inputs, pro
     if folder == "." or not inputs.root:
         jobs.append(_fragment(store, "job-test-macos", version, {**values, "name": f"test-macos{name}",
                                                                  "pytest": pytest}))  # fmt: skip
-    if inputs.typecheck:
+    if inputs.typecheck:  # Python projects only
         checks = typecheck_steps(install, inputs.typecheck, inputs.typecheck_pin, add=project.typecheck_add,
                                  args=project.typecheck_args, advisory=inputs.typecheck_advisory)  # fmt: skip
         note = ", advisory until `swerepo init --typecheck-enforce`" if inputs.typecheck_advisory else ""
         jobs.append(_fragment(store, "job-typecheck", version, {**values, "name": f"typecheck{name}",
                                                                 "checker": inputs.typecheck, "advisory_note": note,
                                                                 "check_steps": checks}))  # fmt: skip
+    return jobs
+
+
+# --- Go and Rust jobs, from workflow@6 (ADR-20261208-4d3b, change B) ---------------------------------------------
+
+FETCH_ALL = "          fetch-depth: 0  # to compare with the base branch or the commit before the push\n"
+MACOS_COMMENT = "  # macOS minutes cost about ten times more on private repositories: pushes only (spec §6.2).\n"
+ON_PUSH = "    if: github.event_name == 'push'\n"
+
+
+def _defaults(workdir: str) -> str:
+    if workdir == ".":
+        return ""
+    return f"    defaults:\n      run:\n        working-directory: {workdir}\n"
+
+
+def _job(store: TemplateStore, version: int, name: str, steps: str, *, comment: str = "", head: str = "",
+         runner: str = "ubuntu-latest", timeout: int = 15, settings: str = "") -> str:  # fmt: skip
+    values = {"comment": comment, "name": name, "head": head, "runner": runner, "timeout": str(timeout),
+              "job_settings": settings, "steps": steps}  # fmt: skip
+    return _fragment(store, "job", version, values)
+
+
+def _advisory(step_id: str, title: str, run: str) -> list[str]:
+    """A check whose failure only warns, on its step: the job still passes (Rust's gradual lint, P12-D04)."""
+    # no ": " and no " #" in the warning: it is a plain YAML value
+    warning = (f"{title} found problems; advisory until this project records lint = strict in .swerepo.toml, then "
+               "swerepo update --only ci")  # fmt: skip
+    return [
+        f"      - name: {title} (advisory)",
+        f"        id: {step_id}",
+        "        continue-on-error: true",
+        f"        run: {run}",
+        f"      - if: steps.{step_id}.outcome == 'failure'",
+        f'        run: echo "::warning title={title}::{warning}"',
+    ]
+
+
+def _comment(project: Project, kind: str) -> str:
+    return "" if project.folder == "." else f"  # The {kind} project in {project.folder} (spec §11).\n"
+
+
+def _go_jobs(store: TemplateStore, version: int, inputs: Inputs, project: Project, name: str) -> list[str]:
+    """A Go project's lint (gofmt and golangci-lint, gradual or strict), test and macOS test jobs (change B)."""
+    folder = project.folder
+    prefix = "" if folder == "." else f"{folder}/"
+    cache = f"          cache-dependency-path: {prefix}go.sum" if project.locked else "          cache: false"
+    gradual = project.lint == "gradual"
+
+    def setup(fetch: bool) -> str:
+        return _fragment(store, "steps-go", version, {"fetch": FETCH_ALL if fetch else "",
+                                                       "go_mod": f"{prefix}go.mod", "go_cache": cache})  # fmt: skip
+
+    lint = _fragment(store, "steps-go-lint-gradual" if gradual else "steps-go-lint", version, {"folder": folder})
+    settings = _defaults(folder)
+    comment = _comment(project, "Go")
+    test_steps = setup(False) + "\n      - run: go test ./..."
+    jobs = [
+        _job(store, version, f"lint{name}", setup(gradual) + "\n" + lint, comment=comment, timeout=10,
+             settings=settings),
+        _job(store, version, f"test{name}", test_steps, settings=settings),
+    ]  # fmt: skip
+    if folder == "." or not inputs.root:
+        jobs.append(_job(store, version, f"test-macos{name}", test_steps, comment=MACOS_COMMENT, head=ON_PUSH,
+                         runner="macos-latest", settings=settings))  # fmt: skip
+    return jobs
+
+
+def rust_toolchains(project: Project) -> list[str]:
+    """The toolchains a Rust project's test job runs: its MSRV when it declares one, then the pinned stable or the
+    one its rust-toolchain.toml names (P12-D02, P12-D15)."""
+    main = TOOLCHAIN_FILE if project.toolchain_file else RUST_PIN
+    return [*([project.msrv] if project.msrv and project.msrv != main else []), main]
+
+
+def _toolchain_step(rust: str, *, lint: bool) -> list[str]:
+    """Installing the toolchain with rustup. A pinned one is set for the job's later steps through RUSTUP_TOOLCHAIN;
+    the project's own rust-toolchain.toml is left to rustup, which RUSTUP_TOOLCHAIN would override (P12-D15)."""
+    parts = " --component clippy,rustfmt" if lint else ""
+    own = ["rustup toolchain install", *(["rustup component add clippy rustfmt"] if lint else [])]
+    pinned = [
+        f'rustup toolchain install "$RUST" --profile minimal{parts}',
+        'echo "RUSTUP_TOOLCHAIN=$RUST" >> "$GITHUB_ENV"',
+    ]
+    value = rust if rust.startswith("${{") else json.dumps(rust)  # "1.75" stays text, not a YAML number
+    head = ["      - name: Rust toolchain", "        env:", f"          RUST: {value}", "        run: |"]
+    if rust == TOOLCHAIN_FILE:
+        return [head[0], head[3], *(f"          {line}" for line in own)]
+    if not rust.startswith("${{"):
+        return [*head, *(f"          {line}" for line in pinned)]
+    return [*head, f'          if [ "$RUST" = {TOOLCHAIN_FILE} ]; then', *(f"            {line}" for line in own),
+            "          else", *(f"            {line}" for line in pinned), "          fi"]  # fmt: skip
+
+
+def cargo_runs(project: Project) -> dict[str, list[str]]:
+    """A Rust project's commands: fmt and clippy (lint), test. A listed workspace member runs with `-p` from its
+    workspace; a workspace leaves its listed members out, and names its other packages to `cargo fmt`, which has no
+    `--exclude` (P12-D23). The same commands go into AGENTS.md."""
+    locked = " --locked" if project.locked else ""
+    if project.crate:
+        pick, fmt = f" -p {project.crate}", f"cargo fmt --check -p {project.crate}"
+    else:
+        pick = " --workspace" + "".join(f" --exclude {crate}" for crate in project.exclude)
+        named = " ".join(f"-p {crate}" for crate in project.fmt_packages)
+        fmt = f"cargo fmt --check {named}" if named else "cargo fmt --all --check"
+    return {"lint": [fmt, f"cargo clippy{pick} --all-targets{locked} -- -D warnings"],
+            "test": [f"cargo test{pick}{locked}"]}  # fmt: skip
+
+
+def _rust_jobs(store: TemplateStore, version: int, inputs: Inputs, project: Project, name: str) -> list[str]:
+    """A Rust project's lint (rustfmt and clippy, required or advisory), test (its MSRV and the pinned stable, or its
+    own toolchain) and macOS test jobs (change B)."""
+    checkout = _fragment(store, "steps-rust", version, {})
+    runs = cargo_runs(project)
+    lint_lines = _toolchain_step(TOOLCHAIN_FILE if project.toolchain_file else RUST_PIN, lint=True)
+    if project.lint == "gradual":
+        lint_lines += [*_advisory("fmt", "rustfmt", runs["lint"][0]), *_advisory("clippy", "clippy", runs["lint"][1])]
+    else:
+        lint_lines += [f"      - run: {run}" for run in runs["lint"]]
+    toolchains = rust_toolchains(project)
+    head = ""
+    if len(toolchains) > 1:
+        head = ("    strategy:\n      fail-fast: false\n      matrix:\n"
+                f"        rust: {json.dumps(toolchains)}\n")  # fmt: skip
+    test_lines = _toolchain_step("${{ matrix.rust }}" if head else toolchains[0], lint=False)
+    test_lines += [f"      - run: {run}" for run in runs["test"]]
+    macos_lines = _toolchain_step(toolchains[-1], lint=False) + [f"      - run: {run}" for run in runs["test"]]
+    settings = _defaults(project.workdir)
+    comment = _comment(project, "Rust")
+
+    def steps(lines: list[str]) -> str:
+        return checkout + "\n" + "\n".join(lines)
+
+    jobs = [
+        _job(store, version, f"lint{name}", steps(lint_lines), comment=comment, timeout=15, settings=settings),
+        _job(store, version, f"test{name}", steps(test_lines), head=head, timeout=30, settings=settings),
+    ]
+    if project.folder == "." or not inputs.root:
+        jobs.append(_job(store, version, f"test-macos{name}", steps(macos_lines), comment=MACOS_COMMENT,
+                         head=ON_PUSH, runner="macos-latest", timeout=30, settings=settings))  # fmt: skip
     return jobs
 
 
@@ -1265,7 +1498,7 @@ def seamspec_install(inputs: Inputs, *, guard: bool = True) -> str:
     P11-D02 point 4, P11-D13); `VIRTUAL_ENV` is never left set, or SeamSpec 0.1.2 skips `.venv`. One function for
     both workflows, so `seamspec.yml` (`guard=False`) runs the same setup as this job (spec §6.8, P11-D13 point 2)."""
     step = functools.partial(_seamspec_step, guard=guard)
-    if inputs.root:
+    if inputs.python_root:
         env = poetry_env(".") if manager_of(inputs.install) == "poetry" else None
         return "\n".join(step(command, env) for command in inputs.install.split(" && "))
     steps = [step("uv venv")]
@@ -1298,6 +1531,8 @@ def _render_v5(store: TemplateStore, template: Template, inputs: Inputs) -> str:
         raise TemplateError("a type checker needs one of ty, pyright or mypy, and a version")
     if not inputs.root and not inputs.projects:
         raise TemplateError("a workflow without a root project needs listed projects (review P11-D02)")
+    if version < 6 and inputs.stacks - {"python"}:
+        raise TemplateError(f"{template.id} has no Go or Rust jobs: they come with ci/workflow@6")
     names = inputs.job_names()
     if len(set(names)) != len(names):
         raise TemplateError("two jobs would have the same name")

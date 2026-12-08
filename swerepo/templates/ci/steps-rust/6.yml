@@ -1,0 +1,4 @@
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      # rustup is on every GitHub-hosted runner: no third-party action for the toolchain (ADR-20261208-4d3b).
