@@ -20,7 +20,7 @@ What is being built now and next. The log of what each change did is in [progres
 
 ## Next
 
-- **After 0.4.0:** bring this repository up to 0.4's templates with `swerepo update` (its editor commands, `agents/block@6`, `ci/workflow@5`), as after 0.2.0 ([PR #36](https://github.com/swerepo/swerepo/pull/36)); widen `inv_a512fc6f`'s scope to `swerepo/ci.py` and `swerepo/templates/ci/` (a replacement for the owner to approve).
+- **After 0.4.0:** widen `inv_a512fc6f`'s scope to `swerepo/ci.py` and `swerepo/templates/ci/` (a replacement for the owner to approve).
 - **A trial on an organisation's repository** (CodeQL's setup and an organisation's enforced settings), left until after the 0.3.0 release (the owner, 2026-12-07).
 - **Dependabot:** [#12](https://github.com/swerepo/swerepo/pull/12) was brought up to date with a merge commit that isn't Dependabot's, so its `governance` and `copilot-review` jobs no longer treat it as Dependabot's: it needs Dependabot to recreate it.
 - **v0.5: Phase 12,** Go and Rust stacks; **v0.6: Phase 13,** production-ready services and DDD; **v0.7: Phase 14,** TypeScript and polyglot monorepos (the owner's order, spec §20). SeamSpec's place in Phases 12 and 13 follows SeamSpec's own support for monorepos with services, which the owner is building. SeamSpec's OpenSpec importer is under Later, with no phase (ADR-20261206-d2d7).

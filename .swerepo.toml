@@ -1,6 +1,6 @@
 # Written by SWERepo (SWEREPO-SPEC §9). Commit this file. Settings may be edited; fingerprints may not.
 standard = 1
-swerepo = "0.2.0.dev0"
+swerepo = "0.5.0.dev0"
 components = ["docs", "agents", "ci", "security", "github", "seamspec"]
 mode = "solo"
 
@@ -27,10 +27,10 @@ hosts = ["claude", "antigravity"]
 enforce = true  # this repository has followed the PR rules from its first PR (ADR-20261121-d0f5)
 
 [blocks."AGENTS.md"]
-template = "agents/block@4"
-rendered = "cc27f3f32c73ad4cf2f43b403a6c3bf02c7f45b3e2d4cdb3fd992ee98d80f79a"
-written = "cc27f3f32c73ad4cf2f43b403a6c3bf02c7f45b3e2d4cdb3fd992ee98d80f79a"
-inputs = {adr_dir = "docs/adr", branch_rule = "Never push to the default branch: one branch and one pull request per piece of work.", commands = "- Install: `uv sync`\n- Test: `uv run pytest`\n- Lint: `uv run ruff check .` and `uv run ruff format --check .`\n- Check the standard: `swerepo check`", progress_dir = "docs/progress", project = "swerepo", spec = "SWEREPO-SPEC.md"}
+template = "agents/block@6"
+rendered = "de8c76bd685fab89002e781162a1397b1bfcea95caa4e849c051e0c29d1524b8"
+written = "de8c76bd685fab89002e781162a1397b1bfcea95caa4e849c051e0c29d1524b8"
+inputs = {adr_dir = "docs/adr", adr_where = "", branch_rule = "Never push to the default branch: one branch and one pull request per piece of work.", changelog_where = "", commands = "- Install: `uv sync`\n- Test: `uv run pytest`\n- Lint: `uv run ruff check .` and `uv run ruff format --check .`\n- Check the standard: `swerepo check`", progress_dir = "docs/progress", progress_where = "", project = "swerepo", read_where = "", spec = "SWEREPO-SPEC.md", spec_where = ""}
 
 [blocks."GEMINI.md"]
 template = "agents/gemini@1"
@@ -50,10 +50,10 @@ rendered = "c8d443fcda8addfb41b3d38099772f1c681a323736151b91c6bf471fefa4cfaa"
 written = "c8d443fcda8addfb41b3d38099772f1c681a323736151b91c6bf471fefa4cfaa"
 inputs = {adr_dir = "docs/adr", progress_dir = "docs/progress", spec = "SWEREPO-SPEC.md"}
 [files."docs/agents/prepare-pr.md"]
-template = "agents/prepare-pr@4"
-rendered = "f51d73a650d4daa771a62dfd2f8e15a3cfe237c7a4a194972517b3032776673f"
-written = "f51d73a650d4daa771a62dfd2f8e15a3cfe237c7a4a194972517b3032776673f"
-inputs = {pr_base = "<default branch>", pr_branch = "never on the default branch", progress_dir = "docs/progress", spec = "SWEREPO-SPEC.md", test_inline = "`uv run pytest`, `uv run ruff check .` and `uv run ruff format --check .`"}
+template = "agents/prepare-pr@6"
+rendered = "7043076a62947cb9b636c7fd5b096d460f4b189843a0d80bce118294203a2e63"
+written = "7043076a62947cb9b636c7fd5b096d460f4b189843a0d80bce118294203a2e63"
+inputs = {changelog_where = "", pr_base = "<default branch>", pr_branch = "never on the default branch", progress_dir = "docs/progress", progress_where = "", spec = "SWEREPO-SPEC.md", test_inline = "`uv run pytest`, `uv run ruff check .` and `uv run ruff format --check .`"}
 
 [files."docs/agents/address-review.md"]
 template = "agents/address-review@3"
@@ -62,15 +62,15 @@ written = "07402575a2743ac8d57f532803d38c1e601143c5bf56c7c093bd76bccac9dbf3"
 inputs = {}
 
 [files."docs/agents/record-adr.md"]
-template = "agents/record-adr@1"
+template = "agents/record-adr@2"
 rendered = "ad040e9fa0090b65580cb4ef8eb115bc0b4ccd1b6e340bb5b319c5ab5ec537ed"
 written = "ad040e9fa0090b65580cb4ef8eb115bc0b4ccd1b6e340bb5b319c5ab5ec537ed"
-inputs = {adr_dir = "docs/adr"}
+inputs = {adr_dir = "docs/adr", adr_where = ""}
 
 [files.".github/workflows/swerepo-ci.yml"]
-template = "ci/workflow@3"
-rendered = "a97163ebb9772dd381822f1593b1eeee67865617d31ae32157b265cb1764a1fd"
-written = "a97163ebb9772dd381822f1593b1eeee67865617d31ae32157b265cb1764a1fd"
+template = "ci/workflow@5"
+rendered = "103eb95a6555efce2d00db09954835328c5a603bb31d35b6b7ec9b6e3f087372"
+written = "3cd559ac48d8c232f458f77275c4218b2f7e343baa7617a87a0e2b2b7d61d54c"
 inputs = {copilot_review = "true", default_branch = "main", install = "uv sync --locked", lint = "ruff", linters = "", projects = "[]", python = "3.11,3.12,3.13,3.14", seamspec = "0.1.2", swerepo = "uv run --locked swerepo"}
 
 [files.".github/workflows/swerepo-privacy.yml"]
@@ -98,16 +98,17 @@ written = "0d1e025453651aa45bad3b81a5b36db97ba0d8e8ec2ccde1bcfee9f8946bdeef"
 inputs = {adr_dir = "docs/adr", progress_dir = "docs/progress", spec = "SWEREPO-SPEC.md", test_command = "uv run pytest"}
 
 [files."docs/agents/update-spec.md"]
-template = "agents/update-spec@1"
+template = "agents/update-spec@2"
 rendered = "a2f039987de87d7a50d016da5796e0976d365474daedaff57da757ac4a9f5d3a"
 written = "a2f039987de87d7a50d016da5796e0976d365474daedaff57da757ac4a9f5d3a"
-inputs = {adr_dir = "docs/adr", progress_dir = "docs/progress", project = "swerepo", spec = "SWEREPO-SPEC.md"}
+inputs = {adr_dir = "docs/adr", progress_dir = "docs/progress", project = "swerepo", spec = "SWEREPO-SPEC.md", spec_where = ""}
 [tools]
 seamspec = "0.1.2"
 
 [github]
 copilot_review = true
 applied = true
+copilot_review_on_push = false
 
 [seamspec]
 initialised = "0.1.2"
