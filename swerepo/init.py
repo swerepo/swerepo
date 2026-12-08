@@ -1295,8 +1295,8 @@ def _project_inputs(ctx: _Context, folders: list[str], typecheck: str = "") -> t
 _LANGUAGE_WHEN = {
     "typescript": "TypeScript comes in v0.7",
     "javascript": "TypeScript comes in v0.7",
-    "go": "Go and Rust come in v0.5",
-    "rust": "Go and Rust come in v0.5",
+    "go": "Go and Rust aren't supported yet",
+    "rust": "Go and Rust aren't supported yet",
 }
 
 
