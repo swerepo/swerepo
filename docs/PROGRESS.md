@@ -18,6 +18,8 @@ What is being built now and next. The log of what each change did is in [progres
 
 **v0.4 is released:** `swerepo 0.4.0` is on PyPI and GitHub (2026-12-08; [release v0.4.0](https://github.com/swerepo/swerepo/releases/tag/v0.4.0), from [PR #47](https://github.com/swerepo/swerepo/pull/47)), published after the owner's approval. Phase 11 is merged ([PR #46](https://github.com/swerepo/swerepo/pull/46), 2026-12-08; ADR-20261207-7a95): CI for monorepos without a root project, Poetry and `requirements.txt` projects with uv as the only installer, an opt-in type check (`--typecheck`), `swerepo progress new`, changelog fragments (`--changelog-fragments`) and editor commands for the runbooks. The design (P11-D, two rounds), Gemini's code review (P11-F, two rounds; [review](reviews/phase-11.md)) and Copilot's review (seven findings, fixed) are closed. The owner locked `inv_a512fc6f` and `inv_b55c3d80` in place of `inv_9f582759` and `inv_09cc1c20`, and `inv_d60c0b08` and `inv_1819b583`, after SeamSpec's reviewer had two weaker first proposals strengthened. Dependabot's [#31](https://github.com/swerepo/swerepo/pull/31) (`uv_build` 0.13) is in, after the rule's supersede (ADR-20261207-a962). Copilot's review of the release pull request added the locked rules' project installed by uv and by pip to the released snapshot. The version is `0.5.0.dev0`.
 
+**v0.5 (Phase 12) is designed and being built:** Go and Rust projects (CI, Dependabot, commands, the dependency rule, services), and starting a project from an empty folder: one project or a monorepo's services, by answering questions or with `--start`, and `swerepo add service` later, inside a workspace too. Designed in `CODE_REVIEW.md` and accepted after Gemini's design review P12-D (five rounds, 25 findings; ADR-20261208-4d3b). The owner chose: `--yes` alone starts nothing; services in folders; a menu instead of remembered flags; workspace members listed like any service; and starting inside a workspace that already exists, with `inv_5201541f` superseded in the build.
+
 ## Next
 
 - **A trial on an organisation's repository** (CodeQL's setup and an organisation's enforced settings), left until after the 0.3.0 release (the owner, 2026-12-07).
@@ -48,7 +50,7 @@ What is being built now and next. The log of what each change did is in [progres
 | | **v0.4** (ADR-20261204-a8d1, ADR-20261207-7a95) | |
 | 11 | Broader Python and ergonomics for agents: rootless monorepo CI, Poetry, `requirements.txt`, `--typecheck`, `progress new`, changelog fragments, editor commands (no `--pr`) | done ([PR #46](https://github.com/swerepo/swerepo/pull/46), [review](reviews/phase-11.md)); released as 0.4.0 |
 | | **v0.5** (spec §20) | |
-| 12 | Go and Rust stacks | |
+| 12 | Go and Rust stacks, and starting a new project | design accepted (P12-D); building |
 | | **v0.6** (spec §20) | |
 | 13 | Production-ready services, observability and modular design (DDD) | |
 | | **v0.7** (spec §20) | |
