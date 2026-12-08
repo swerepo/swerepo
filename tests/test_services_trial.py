@@ -12,7 +12,7 @@ from repo_helpers import commit, git_init, make
 from typer.testing import CliRunner
 
 from swerepo import github, rebuild
-from swerepo.check import MISSING, OK, run_check
+from swerepo.check import MISSING, OK, run_check, workflow_jobs
 from swerepo.cli import app
 
 ORCHESTRATOR, CRON, HARNESS = "services/orchestrator-service", "services/cron-service", "services/harness-service"
@@ -104,10 +104,32 @@ def test_without_a_root_project_only_the_services_commands_are_listed(rootless: 
     assert f"`uv run --directory {ORCHESTRATOR} pytest`" in contributing and "`uv run pytest`" not in contributing
 
 
+def _init_unlisted(root: Path, *more: str):
+    """init with no project listed: without a root project, no swerepo-ci.yml."""
+    args = ["init", "--path", str(root), "--no-seamspec", "--mode", "solo", "--code-owner", "none", "--editors",
+            "none", "--yes", *more]  # fmt: skip
+    done = CliRunner().invoke(app, args)
+    assert done.exit_code == 0, done.output
+    return done
+
+
+def test_without_a_root_project_the_listed_services_get_ci_and_ci_ok(rootless: Path):
+    """0.4 (ADR-20261207-7a95, change A): the listed services' jobs, no root jobs, and ci-ok required again."""
+    _init(rootless)
+    jobs = workflow_jobs((rootless / ".github/workflows/swerepo-ci.yml").read_text())
+    for folder in LISTED:
+        job = folder.split("/")[1]
+        assert {f"lint-services-{job}", f"test-services-{job}", f"test-macos-services-{job}"} <= set(jobs)
+    assert not {"lint", "test", "test-macos"} & set(jobs)
+    assert set(jobs["ci-ok"]) == set(jobs) - {"ci-ok"}
+    assert github.requires_ci_ok({"rules": _rules(rootless)})
+    assert "Nothing to do." in _init(rootless).output
+
+
 def test_without_swerepo_ci_yml_the_ruleset_requires_no_ci_ok(rootless: Path):
-    """Blocker 2: with no root project there's no swerepo-ci.yml, so a ruleset requiring ci-ok would wait for it
-    forever and the branch would never be protected. It requires no check; the rest of the rules stay."""
-    done = _init(rootless)
+    """Blocker 2: with no root project and no project listed there's no swerepo-ci.yml, so a ruleset requiring ci-ok
+    would wait for it forever and the branch would never be protected. It requires no check; the rest stay."""
+    done = _init_unlisted(rootless)
     assert not (rootless / ".github/workflows/swerepo-ci.yml").exists()
     rules = _rules(rootless)
     assert [rule["type"] for rule in rules] == ["deletion", "non_fast_forward", "pull_request", "copilot_code_review"]
@@ -116,7 +138,7 @@ def test_without_swerepo_ci_yml_the_ruleset_requires_no_ci_ok(rootless: Path):
     recorded = tomllib.loads((rootless / ".swerepo.toml").read_text())["files"][".github/swerepo/ruleset.json"]
     assert recorded["inputs"]["ci_ok"] == "false"
     assert rebuild.github_inputs(rebuild._github_from(recorded["inputs"])) == recorded["inputs"]  # rebuilds the same
-    assert "Nothing to do." in _init(rootless).output
+    assert "Nothing to do." in _init_unlisted(rootless).output
 
 
 def test_with_a_root_project_the_ruleset_still_requires_ci_ok(with_root: Path):
@@ -127,12 +149,12 @@ def test_with_a_root_project_the_ruleset_still_requires_ci_ok(with_root: Path):
 
 
 def test_plain_init_without_a_root_project_names_the_services(rootless: Path):
-    """Finding 4: with no flags, the plan never mentioned the services, --projects or v0.4."""
+    """Finding 4: with no flags, the plan never mentioned the services or --projects."""
     done = CliRunner().invoke(app, ["init", "--path", str(rootless), "--dry-run"])
     assert done.exit_code == 0, done.output
-    note = next(line for line in done.output.splitlines() if "swerepo-ci.yml not written" in line)
-    assert f"CI for the Python projects in {CRON}, {ORCHESTRATOR} comes in v0.4" in note
-    assert f"--projects {CRON},{ORCHESTRATOR}" in note
+    output = " ".join(done.output.split())
+    assert f"--projects {CRON},{ORCHESTRATOR} gives them jobs and Dependabot" in output
+    assert "v0.4" not in output
 
 
 def test_a_rust_service_is_named_for_what_it_is(with_root: Path):
@@ -255,7 +277,7 @@ def test_ci_ok_comes_back_once_the_workflow_can_be_written(rootless: Path):
 
 def test_the_mode_note_names_the_checks_still_required(rootless: Path):
     """P10-T04, second case: with a check of the person's own required, the note said "no required check"."""
-    _init(rootless)
+    _init_unlisted(rootless)
     state = rootless / ".swerepo.toml"
     state.write_text(state.read_text().replace("[github]\n", '[github]\nextra_required_checks = ["cargo-test"]\n', 1))
     (rootless / ".github/swerepo/ruleset.json").unlink()
@@ -266,13 +288,17 @@ def test_the_mode_note_names_the_checks_still_required(rootless: Path):
 
 def test_a_deleted_workflow_with_no_root_project_drops_ci_ok(with_root: Path):
     """P10-T04, third case: swerepo-ci.yml's record in .swerepo.toml kept ci-ok required after the workflow and the
-    root project were gone."""
-    _init(with_root)
+    root project were gone, with no project listed to give CI jobs. With listed services, 0.4 gives them jobs, so
+    ci-ok stays required (change A)."""
+    _init_unlisted(with_root)
     for name in ("pyproject.toml", "uv.lock", "tests/test_layout.py", ".github/workflows/swerepo-ci.yml"):
         (with_root / name).unlink()
     done = _run(with_root, "--only", "github", "--yes")
     assert not github.requires_ci_ok({"rules": _rules(with_root)})
     assert "no required check, since there's no swerepo-ci.yml" in " ".join(done.output.split())
+    _init(with_root)  # the services listed: their jobs, and ci-ok again
+    assert (with_root / ".github/workflows/swerepo-ci.yml").is_file()
+    assert github.requires_ci_ok({"rules": _rules(with_root)})
 
 
 def test_the_roots_tests_are_its_own_not_the_services(tmp_path: Path):
@@ -304,4 +330,4 @@ def test_a_services_stale_index_and_another_languages_release_are_named(with_roo
     assert index.message.startswith(f"{CRON}'s ADR index out of date")
     make(with_root, {"apps/web/package.json": "{}\n", "apps/web/tsconfig.json": "{}\n"})
     refused = CliRunner().invoke(app, ["init", "--path", str(with_root), "--dry-run", "--projects", "apps/web"])
-    assert refused.exit_code == 2 and "(TypeScript comes in v0.4)" in " ".join(refused.output.split())
+    assert refused.exit_code == 2 and "(TypeScript comes in v0.7)" in " ".join(refused.output.split())

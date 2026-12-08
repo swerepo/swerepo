@@ -1,16 +1,23 @@
 """`swerepo progress`: Now, Next and the latest progress entries, for people and agents (spec §6.5).
 
-Read-only. `docs/PROGRESS.md` holds Now and Next; `docs/progress/` (or `[adopted] progress_dir`) holds one
-entry per pull request, named `YYYYMMDD-<slug>.md`, so the newest sort last by name.
+`swerepo progress` is read-only. `docs/PROGRESS.md` holds Now and Next; `docs/progress/` (or `[adopted]
+progress_dir`) holds one entry per pull request, named `YYYYMMDD-<slug>.md`, so the newest sort last by name.
+`swerepo progress new` writes a new entry with that name (ADR-20261207-7a95, change D).
 """
 
 from __future__ import annotations
 
+import datetime
 import re
 from pathlib import Path
 
 from swerepo import standard
+from swerepo.adr import slug
 from swerepo.blocks import inside
+from swerepo.render import TemplateStore
+
+NEW_ENTRY_TEMPLATE = "docs/progress-new"
+NO_BRANCH = "(branch name)"
 
 
 class ProgressError(ValueError):
@@ -96,3 +103,57 @@ def report(root: Path, *, progress_dir: str | None = None, count: int = 3, progr
     else:
         out += [f"(no entries in {folder}/ yet)", ""]
     return "\n".join(out).rstrip() + "\n"
+
+
+def entry_name(folder: Path, title: str, day: datetime.date) -> str:
+    """`YYYYMMDD-<slug>.md`, with `-2`, `-3` … before `.md` when the name is taken in `folder`."""
+    stem = f"{day:%Y%m%d}-{slug(title, fallback='change')}"
+    name, number = f"{stem}.md", 2
+    while (folder / name).exists() or (folder / name).is_symlink():  # a link to nothing takes the name too (PR #46)
+        name, number = f"{stem}-{number}.md", number + 1
+    return name
+
+
+def new_entry(
+    root: Path,
+    folder: str,
+    title: str,
+    *,
+    branch: str | None,
+    today: datetime.date | None = None,
+    store: TemplateStore | None = None,
+) -> Path:
+    """Write a new progress entry in `folder` (repository-relative) from `docs/progress-new`, never replacing a file.
+    `branch`: the branch it belongs to, or None to leave the line for the person to fill in. Raises ProgressError
+    when the title is empty, the folder is missing, or it leads out of the repository."""
+    root = root.resolve()
+    title = " ".join(title.split())
+    if not title:
+        raise ProgressError("the title is empty")
+    target_folder = root / folder
+    if not inside(root, target_folder):
+        raise ProgressError(f"{folder} leads out of the repository")
+    if not target_folder.is_dir():
+        if not target_folder.parent.is_dir():  # the entries folder alone is made: a service's first entry
+            raise ProgressError(f"{folder}/ doesn't exist (swerepo init --only docs creates it)")
+        try:
+            target_folder.mkdir()
+        except OSError as error:
+            raise ProgressError(f"{folder}/: can't create it ({error.strerror or type(error).__name__})") from error
+    day = today or datetime.date.today()
+    template = (store or TemplateStore()).latest(*NEW_ENTRY_TEMPLATE.split("/"))
+    text = template.render(
+        {"date": f"{day:%Y-%m-%d}", "title": title, "branch": f"`{branch}`" if branch else NO_BRANCH}
+    )
+    for _ in range(100):  # a name taken between the check and the write: the next one
+        target = target_folder / entry_name(target_folder, title, day)
+        try:
+            with target.open("x", encoding="utf-8", newline="") as handle:
+                handle.write(text)
+        except FileExistsError:
+            continue
+        except OSError as error:
+            why = error.strerror or type(error).__name__  # never the absolute path
+            raise ProgressError(f"{folder}/{target.name}: can't write it ({why})") from error
+        return target
+    raise ProgressError("couldn't find a free name")  # pragma: no cover

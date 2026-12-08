@@ -43,6 +43,35 @@ RUNBOOKS = (
     "docs/agents/record-adr.md",
     "docs/agents/update-spec.md",
 )
+# Each editor's name, as init's plan and check's findings say it
+HOST_NAMES = {
+    "claude": "Claude Code", "cursor": "Cursor", "vscode": "VS Code Copilot", "antigravity": "Antigravity",
+    "gemini": "Gemini CLI",
+}  # fmt: skip
+# Each editor's command for each runbook (spec §6.6, v0.4; ADR-20261207-7a95): starter files that only point to the
+# runbook, so the steps stay in one place. The formats were checked against each editor's documentation (the ADR names
+# the sources); `{name}` is the runbook's name.
+EDITOR_COMMANDS = {
+    "claude": ".claude/commands/swerepo/{name}.md",
+    "gemini": ".gemini/commands/swerepo/{name}.toml",
+    "cursor": ".cursor/commands/swerepo-{name}.md",
+    "vscode": ".github/prompts/swerepo-{name}.prompt.md",
+    "antigravity": ".agents/skills/swerepo-{name}/SKILL.md",
+}
+COMMAND_DESCRIPTIONS = {
+    "prepare-pr": "Prepare this change for a pull request, as the prepare-pr runbook says",
+    "address-review": "Answer every review thread on the pull request, as the address-review runbook says",
+    "record-adr": "Record a decision as an ADR, as the record-adr runbook says",
+    "update-spec": "Update the spec for a change to behaviour, as the update-spec runbook says",
+}
+
+
+def editor_commands(hosts: list[str]) -> list[tuple[str, str, str]]:
+    """(host, runbook path, command path) for each chosen editor's command for each runbook, in the editors' order."""
+    return [(host, runbook, EDITOR_COMMANDS[host].format(name=Path(runbook).stem))
+            for host in EDITOR_COMMANDS if host in hosts for runbook in RUNBOOKS]  # fmt: skip
+
+
 CI_WORKFLOW = ".github/workflows/swerepo-ci.yml"
 PRIVACY_WORKFLOW = ".github/workflows/swerepo-privacy.yml"
 EARNED_SPEC = "docs/EARNED_SPEC.md"

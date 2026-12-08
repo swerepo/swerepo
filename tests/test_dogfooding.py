@@ -94,9 +94,9 @@ class TestNoTests:
 
     def test_the_runbook_tells_agents_to_write_one_never_to_mask_the_job(self):
         runbook = TemplateStore().latest("agents", "prepare-pr")
-        assert runbook.id == "agents/prepare-pr@5"  # @5: a service's own progress entry (ADR-20261207-b1dd)
+        assert runbook.id == "agents/prepare-pr@6"  # @6: swerepo progress new (ADR-20261207-7a95, change D)
         values = {"test_inline": "`uv run pytest`", "progress_dir": "docs/progress", "spec": "SPEC.md",
-                  "progress_where": ""}  # fmt: skip
+                  "progress_where": "", "changelog_where": ""}  # fmt: skip
         text = runbook.render({**values, **branches.wording("main")})
         assert "no tests collected" in text and "write a real test" in text
         assert "Never make the test job pass by masking it, skipping it or removing it" in text
@@ -173,12 +173,18 @@ class TestGeminiReviewP8G:
         assert State.load(project).values["commands"] != gradual
         assert "--force-exclude" not in (project / "AGENTS.md").read_text()
 
-    def test_g03_a_listed_project_never_linted_is_said_to_get_full_ruff(self, project: Path):
+    def test_g03_a_listed_project_never_linted_gets_the_gradual_move(self, project: Path):
+        # 0.3 said its lint job failed until the code passed ruff; 0.4 moves it gradually, as the root (P11-D09)
         make(project, {"services/api/pyproject.toml": PYPROJECT.replace('"app"', '"api"')})
         make(project, {"services/api/tests/test_api.py": "def test_api(): pass\n"})
         commit(project, "history")
-        said = [n for n in notes(ci_plan(project, projects=["services/api"])) if n.startswith("services/api/: ruff")]
-        assert said and "lint-services-api job fails until its code passes ruff" in said[0]
+        plan = ci_plan(project, projects=["services/api"])
+        said = [n for n in notes(plan) if n.startswith("services/api/: never linted")]
+        assert said and "ruff checks only the files each change touches there" in said[0]
+        assert 'lint = "ruff"' in said[0] and "swerepo update --only ci,agents" in said[0]
+        workflow = next(a.content for a in plan.actions if a.path == ".github/workflows/swerepo-ci.yml")
+        job = workflow.split("  lint-services-api:")[1].split("\n\n")[0]
+        assert "--relative" in job and "ruff check --force-exclude" in job and "ruff check ." not in job
 
     def test_g04_no_way_out_with_a_key_among_the_findings(self):
         email, key = (type("Hit", (), {"kind": kind})() for kind in ("email address", "private key"))
@@ -556,7 +562,7 @@ class TestGeminiReviewCode:
         assert "add a progress entry" in step and "record an ADR (swerepo adr new)" in step
         assert step.count("record an ADR") == 1  # each step once
 
-    @pytest.mark.parametrize("files", [{}, {"pyproject.toml": PYPROJECT, "poetry.lock": ""}])
+    @pytest.mark.parametrize("files", [{}, {"pyproject.toml": "[tool.mypy]\nstrict = true\n"}])
     def test_a09_ci_init_cant_write_isnt_suggested(self, tmp_path: Path, files: dict):
         root = git_init(tmp_path / "app")
         make(root, files)

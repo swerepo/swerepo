@@ -94,10 +94,19 @@ class TestChange1TheRunner:
                 {"pyproject.toml": '[project]\nname = "app"\n', "uv.lock": "version = 1\n"},
                 ["uv add --dev pytest", "uv sync"],
             ),
-            ({"setup.py": "\n"}, ["install the project's dev dependencies (with pytest)"]),
-            (  # a monorepo of services with nothing at the root (review P10-F06)
+            # a pip project: CI's own install, then pytest (ADR-20261207-7a95, change B)
+            ({"setup.py": "\n"}, ["uv venv", "uv pip install -e .", "uv pip install pytest"]),
+            (  # a monorepo of services with nothing at the root (review P10-F06): a .venv as CI's seamspec job makes
                 {"services/a/pyproject.toml": PYPROJECT},
-                ["install pytest at the repository root, where SeamSpec runs it (a .venv there, or on PATH)"],
+                ["uv venv", "uv pip install pytest==9.2.0 pytest-xdist==3.8.0"],
+            ),
+            (  # Poetry: its environment kept in the project, where SeamSpec looks
+                {"pyproject.toml": "[tool.poetry]\nname = 'app'\n", "poetry.lock": ""},
+                [
+                    "poetry add --group dev pytest",
+                    "poetry config virtualenvs.in-project true --local",
+                    "poetry install",
+                ],
             ),
             (  # uv sync leaves the dev group out (Copilot on PR #29)
                 {"pyproject.toml": PYPROJECT + "[tool.uv]\ndefault-groups = []\n", "uv.lock": "version = 1\n"},

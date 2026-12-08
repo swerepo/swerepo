@@ -11,6 +11,14 @@ def _no_real_seamspec(monkeypatch):
     no_seamspec(monkeypatch)
 
 
+@pytest.fixture(autouse=True)
+def _not_in_github_actions(monkeypatch):
+    """The suite runs the same on a person's machine and in SWERepo's own CI: no `GITHUB_*` variable of the runner's
+    (its pull request's labels among them) reaches `check --ci` (review P11-D14). Tests of that case set their own."""
+    for name in ("GITHUB_ACTIONS", "GITHUB_EVENT_PATH", "GITHUB_EVENT_NAME"):
+        monkeypatch.delenv(name, raising=False)
+
+
 @pytest.fixture
 def unreleased(monkeypatch):
     """SWERepo as an unreleased build, whatever version the package is now: no `governance` job, no privacy workflow

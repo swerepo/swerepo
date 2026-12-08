@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
+from packaging.version import InvalidVersion, Version
 
 from swerepo import standard
 from swerepo.check import MISSING, NOT_CHOSEN, OK, UNKNOWN, Finding, UsageError
@@ -32,6 +33,10 @@ _TRAILER = re.compile(r"^\s*progress:\s*none\s*$", re.IGNORECASE | re.MULTILINE)
 
 # What fixes a pull-request rule: the person's step, never `init` (ADR-20261125-5f22 point 5, review P8-A09)
 PROGRESS = "add a progress entry, or the commit trailer Progress: none"
+_CHANGELOG_TRAILER = re.compile(r"^\s*changelog:\s*none\s*$", re.IGNORECASE | re.MULTILINE)
+_RELEASE_HEADING = re.compile(r"^## \[(?!unreleased\])([^\]]+)\]", re.IGNORECASE | re.MULTILINE)
+CHANGELOG_FIX = ('add a changelog fragment (swerepo changelog new "Line" --type <type>), or the commit trailer '
+                 "Changelog: none")  # fmt: skip
 ADR = "record an ADR (swerepo adr new)"
 
 
@@ -73,16 +78,80 @@ def _changes(ctx: Context, merge_base: str) -> list[tuple[str, str]] | None:
     return [(status, path) for path, status in changes.items()]
 
 
+_NAME = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$")
+
+
+def _poetry_runtime(data: dict) -> tuple[set[str], list[str]] | None:
+    """A Poetry project's runtime dependencies (review P11-D12): the keys of `[tool.poetry.dependencies]` but
+    `python` and the optional ones; groups and `dev-dependencies` never ship. None when there's no such table."""
+    tool = data.get("tool")
+    poetry = tool.get("poetry") if isinstance(tool, dict) else None
+    deps = poetry.get("dependencies") if isinstance(poetry, dict) else None
+    if not isinstance(deps, dict):
+        return None
+    names, bad = set(), []
+    for number, (name, value) in enumerate(deps.items(), start=1):
+        if not _NAME.fullmatch(name):  # by position, never the text
+            bad.append(f"key {number} of [tool.poetry.dependencies] isn't a valid name")
+        elif name.lower() != "python" and not (isinstance(value, dict) and value.get("optional") is True):
+            names.add(canonicalize_name(name))
+    return names, bad
+
+
+_BARE_REFERENCE = re.compile(r"^(?:[a-z][a-z0-9+.-]*://|(?:git|hg|svn|bzr)\+|file:)", re.IGNORECASE)
+
+
+def _requirement_lines(text: str) -> list[tuple[int, str]]:
+    """A requirements file's logical lines, each with the number of the physical line it starts on: a line ending in
+    `\\` goes on with the next (`pip-compile --generate-hashes`), as pip reads it (review P11-F02)."""
+    lines: list[tuple[int, str]] = []
+    start, parts = 0, []
+    for number, raw in enumerate(text.splitlines(), start=1):
+        if not parts:
+            start = number
+        if raw.endswith("\\"):
+            parts.append(raw[:-1])
+            continue
+        lines.append((start, " ".join([*parts, raw])))
+        parts = []
+    if parts:
+        lines.append((start, " ".join(parts)))
+    return lines
+
+
+def _requirements(text: str | None, name: str = "requirements.txt") -> tuple[set[str], list[str]]:
+    """PEP 503-normalised names in a pip project's runtime requirements file (review P11-D12, P11-F02): options
+    (`-r`, `-e`, `--hash`), local paths and bare URLs left out, a named direct reference (`pkg @ https://…`) read by
+    its name; a line that can't be read is named by its number only."""
+    if text is None:
+        return set(), []
+    names, bad = set(), []
+    for number, raw in _requirement_lines(text):
+        line = re.split(r"(?:^|\s)#", raw, maxsplit=1)[0].strip()
+        line = re.split(r"\s+--?[A-Za-z]", f" {line}", maxsplit=1)[0].strip() if not line.startswith("-") else ""
+        if not line or line.startswith((".", "/", "~")) or _BARE_REFERENCE.match(line):
+            continue  # an option, a local path, or a URL with no name before it
+        try:
+            names.add(canonicalize_name(Requirement(line).name))
+        except InvalidRequirement:
+            bad.append(f"line {number} of {name} isn't a valid requirement")
+    return names, bad
+
+
 def _dependencies(text: str | None) -> tuple[set[str], list[str]]:
-    """PEP 503-normalised names in [project].dependencies, and what can't be read (never the values)."""
+    """PEP 503-normalised names in [project].dependencies (or a Poetry project's runtime ones), and what can't be read
+    (never the values)."""
     if text is None:
         return set(), []
     try:
-        project = tomllib.loads(text).get("project", {})
+        data = tomllib.loads(text)
     except tomllib.TOMLDecodeError:
         return set(), ["pyproject.toml isn't valid TOML"]
+    project = data.get("project", {})
     if not isinstance(project, dict):
         return set(), ["[project] isn't a table"]
+    if "dependencies" not in project and (poetry := _poetry_runtime(data)) is not None:
+        return poetry
     deps = project.get("dependencies", [])
     if not isinstance(deps, list):
         return set(), ["[project].dependencies isn't a list"]
@@ -106,6 +175,13 @@ def _new_dependencies(
     new, bad = _dependencies(ctx.read(path))
     found = [Finding(c, item, UNKNOWN, f"can't read dependencies: {e}", path) for e in bad]
     added = sorted(new - old)
+    requirements = f"{project}/requirements.txt" if project else "requirements.txt"  # pip's runtime file (P11-D12)
+    old_pip, _ = _requirements(ctx.git("show", f"{merge_base}:{requirements}"))
+    new_pip, bad_pip = _requirements(ctx.read(requirements))
+    found += [Finding(c, item, UNKNOWN, f"can't read dependencies: {e}", requirements) for e in bad_pip]
+    if not added and new_pip - old_pip:
+        path = requirements
+    added = sorted({*added, *(new_pip - old_pip)})
     if added:
         names = ", ".join(added)
         where = f" in {project}" if project else ""
@@ -114,6 +190,35 @@ def _new_dependencies(
         else:
             fix = f"record an ADR (swerepo adr new, or swerepo adr new --scope {project})" if scoped else ADR
             found.append(missing(item, f"new dependency {names}{where} needs an ADR", path, fix))
+    return found
+
+
+def _changelog(ctx: Context, merge_base: str, changes, messages: str, skip_progress: bool, ok, missing) -> Finding:
+    """With fragments on, a pull request adds one to `changelog.d/`. None is needed where progress is skipped, with
+    the trailer `Changelog: none`, or in the release pull request (it adds a `## [<version>]` section)."""
+    from swerepo.changelog import CHANGELOG, FOLDER, fragment_type
+
+    added = [p for s, p in changes if s == "A" and p.startswith(f"{FOLDER}/") and fragment_type(p[len(FOLDER) + 1 :])]
+    if added:
+        return ok("pr.changelog", f"changelog fragment added ({added[0]})", added[0])
+    if skip_progress or _TRAILER.search(messages) or _CHANGELOG_TRAILER.search(messages):
+        return ok("pr.changelog", "no changelog fragment needed (progress skipped, or Changelog: none)")
+    before = _release_versions(ctx.git("show", f"{merge_base}:{CHANGELOG}") or "")
+    if _release_versions(ctx.read(CHANGELOG) or "") - before:
+        return ok("pr.changelog", "a release: CHANGELOG.md gains a version's section", CHANGELOG)
+    return missing("pr.changelog", f"no changelog fragment added in {FOLDER}/", FOLDER, CHANGELOG_FIX)
+
+
+def _release_versions(text: str) -> set[str]:
+    """The versions CHANGELOG.md has sections for: a bracketed heading counts only when `packaging` reads it as a
+    version, so `## [Notes]` never passes for a release (Copilot on PR #46)."""
+    found = set()
+    for name in _RELEASE_HEADING.findall(text):
+        try:
+            Version(name)
+        except InvalidVersion:
+            continue
+        found.add(name)
     return found
 
 
@@ -133,7 +238,12 @@ def _only_commits_by(ctx: Context, merge_base: str, base: str, author: str) -> b
     return names is not None and all(name == author for name in names.splitlines() if name)
 
 
-def pr_findings(ctx: Context, *, base: str, author: str | None, skip_progress: bool) -> list[Finding]:
+def pr_findings(
+    ctx: Context, *, base: str, author: str | None, skip_progress: bool, skip_label: str | None = None
+) -> list[Finding]:
+    """The pull-request rules. `skip_label`: the pull request carries `[pr] skip_progress_label`, so progress is
+    skipped as with `--skip progress`, and said so (review P11-D04)."""
+    skip_progress = skip_progress or skip_label is not None
     c = "pr"
     if not ctx.detection.git.is_work_tree:
         raise UsageError("--base needs a git repository")
@@ -179,12 +289,16 @@ def pr_findings(ctx: Context, *, base: str, author: str | None, skip_progress: b
     if added_progress:
         found.append(ok("pr.progress", f"progress entry added ({added_progress[0]})", added_progress[0]))
     elif skip_progress or _TRAILER.search(messages):
-        found.append(
-            ok("pr.progress", f"no progress entry needed ({'--skip progress' if skip_progress else 'Progress: none'})")
-        )
+        why = "--skip progress" if skip_progress else "Progress: none"
+        if skip_label is not None:
+            why = f"progress skipped by the label {skip_label}"
+        found.append(ok("pr.progress", f"no progress entry needed ({why})"))
     else:
         where = " or ".join(f"{folder}/" for folder in folders)
         found.append(missing("pr.progress", f"no progress entry added in {where}", progress_dir, PROGRESS))
+
+    if state is not None and state.changelog_fragments:  # ADR-20261207-7a95, change E; review P11-D06
+        found.append(_changelog(ctx, merge_base, changes, messages, skip_progress, ok, missing))
 
     def adr_in(folder: str) -> bool:
         folder = folder.rstrip("/")

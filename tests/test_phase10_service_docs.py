@@ -113,9 +113,9 @@ def test_a_staged_setup_lists_the_projects_without_ci(monorepo: Path):
     assert "own spec" in (monorepo / "docs/agents/update-spec.md").read_text()
 
 
-def test_a_full_init_lists_the_projects_when_no_workflow_is_written(tmp_path: Path):
-    # review P10-F01: with no root pyproject.toml, ci writes no swerepo-ci.yml; docs, agents and github still record
-    # the projects, so adr new --scope, check, Dependabot and a second run all see them
+def test_a_full_init_without_a_root_project_lists_the_projects(tmp_path: Path):
+    # review P10-F01: with no root pyproject.toml, docs, agents and github record the projects, so adr new --scope,
+    # check, Dependabot and a second run all see them; from 0.4, ci writes their jobs too (ADR-20261207-7a95, change A)
     root = git_init(tmp_path / "rootless")
     make(root, {f"{ORDERS}/pyproject.toml": PYPROJECT.format(name="orders"), f"{ORDERS}/uv.lock": "version = 1\n",
                 f"{PAYMENTS}/pyproject.toml": PYPROJECT.format(name="payments")})  # fmt: skip
@@ -123,8 +123,11 @@ def test_a_full_init_lists_the_projects_when_no_workflow_is_written(tmp_path: Pa
             "--mode", "solo", "--code-owner", "none", "--editors", "none", "--yes"]  # fmt: skip
     done = _cli(*args)
     assert done.exit_code == 0, done.output
-    assert not (root / ".github/workflows/swerepo-ci.yml").exists()
-    assert "(monorepo CI without a root pyproject.toml comes in v0.4)" in done.output  # review P10-F06
+    workflow = (root / ".github/workflows/swerepo-ci.yml").read_text()
+    for job in ("orders", "payments"):
+        assert all(f"  {kind}-services-{job}:\n" in workflow for kind in ("lint", "test", "test-macos"))
+    assert "\n  lint:\n" not in workflow and "\n  test:\n" not in workflow  # no root jobs
+    assert "comes in v0.4" not in done.output
     projects = _toml(root)["projects"]
     assert projects["listed"] == SERVICES and projects["service_docs"] is True
     dependabot = (root / ".github/dependabot.yml").read_text()
@@ -141,13 +144,17 @@ def test_a_full_init_lists_the_projects_when_no_workflow_is_written(tmp_path: Pa
 def test_without_service_docs_the_agents_files_read_as_before(monorepo: Path):
     apply(make_plan(monorepo, only=["agents"], hosts=[]), monorepo)
     record = State.load(monorepo).blocks()["AGENTS.md"]
-    assert record.template == "agents/block@5" and "--scope" not in (monorepo / "AGENTS.md").read_text()
+    assert record.template == "agents/block@6" and "--scope" not in (monorepo / "AGENTS.md").read_text()
     store = TemplateStore()
     inputs = dict(record.inputs or {})
     # as @4, plus one rule for every repository: run check after a project moves (ADR-20261207-b1dd)
     now, before = store.get("agents/block@5").render(inputs), store.get("agents/block@4").render(inputs)
     rule = next(line for line in now.splitlines() if line.startswith("11. "))
     assert "swerepo check" in rule and now.replace(f"{rule}\n", "") == before
+    # @6 (ADR-20261207-7a95, change D): rule 3 names swerepo progress new; the rest reads as @5
+    latest = store.get("agents/block@6").render(inputs)
+    changed = [(a, b) for a, b in zip(now.splitlines(), latest.splitlines(), strict=True) if a != b]
+    assert len(changed) == 1 and changed[0][1].startswith("3. ") and 'swerepo progress new "Title"' in changed[0][1]
 
 
 def test_a_services_own_spec_and_adr_folder_are_followed(monorepo: Path):

@@ -29,6 +29,7 @@ FILE_NAME = ".swerepo.toml"
 SUPPORTED_STANDARD = 1
 # Standard 1's six components (ADR-20261124-152d): no `openspec`, no `release`.
 COMPONENTS = ("docs", "agents", "ci", "security", "github", "seamspec")
+TYPECHECK_CHOICES = ("ty", "pyright", "mypy", "none")  # `[ci] typecheck` (ADR-20261207-7a95, change C)
 # `[github]`'s true-or-false settings; `copilot_advisory` from Phase 10 (review P10-D01 point 4)
 GITHUB_FLAGS = ("applied", "copilot_review", "copilot_review_on_push", "copilot_advisory")
 # The hygiene rules SWERepo proposes as SeamSpec rules (spec §6.8, ADR-20261124-cd64).
@@ -300,6 +301,56 @@ class State:
         array = tomlkit.array()
         array.extend(hosts)
         self._table("seamspec")["hosts"] = array
+
+    @property
+    def seamspec_project(self) -> str | None:
+        """`[seamspec] project`: the listed project the seamspec job installs when the root has no project, so locked
+        rules can import its code (ADR-20261207-7a95, review P11-D13); None when not set."""
+        seamspec = self.doc.get("seamspec")
+        value = seamspec.get("project") if seamspec is not None else None
+        return None if value is None else str(value)
+
+    @property
+    def typecheck(self) -> str | None:
+        """`[ci] typecheck`: the type checker CI runs (ty, pyright or mypy), "none" when declined, or None when never
+        chosen (ADR-20261207-7a95, change C)."""
+        table = self.doc.get("ci")
+        value = table.get("typecheck") if table is not None else None
+        return None if value is None else str(value)
+
+    @property
+    def typecheck_advisory(self) -> bool:
+        """`[ci] typecheck_advisory`: the type check warns but doesn't fail yet (review P11-D01)."""
+        table = self.doc.get("ci")
+        return table is not None and table.get("typecheck_advisory") is True
+
+    def set_typecheck(self, checker: str, advisory: bool) -> None:
+        if checker not in TYPECHECK_CHOICES:
+            raise StateError(f"ci.typecheck: one of {', '.join(TYPECHECK_CHOICES)}")
+        table = self._table("ci")
+        table["typecheck"] = checker
+        if advisory:
+            table["typecheck_advisory"] = True
+        elif "typecheck_advisory" in table:
+            del table["typecheck_advisory"]
+
+    @property
+    def changelog_fragments(self) -> bool:
+        """`[docs] changelog = "fragments"`: entries go in `changelog.d/` and are compiled at release (change E)."""
+        table = self.doc.get("docs")
+        return table is not None and table.get("changelog") == "fragments"
+
+    def set_changelog_fragments(self, on: bool) -> None:
+        table = self._table("docs")
+        table["changelog"] = "fragments" if on else "file"
+
+    @property
+    def skip_progress_label(self) -> str | None:
+        """`[pr] skip_progress_label`: a pull request with this label needs no progress entry; blank means unset
+        (review P11-D04)."""
+        pr = self.doc.get("pr")
+        value = pr.get("skip_progress_label") if pr is not None else None
+        return str(value).strip() or None if isinstance(value, str) else None
 
     @property
     def tools(self) -> dict[str, str]:
@@ -690,6 +741,23 @@ def _validate(doc: TOMLDocument, running: str = __version__) -> None:
         _text_list(seamspec["hosts"], key="seamspec.hosts")
     if "declined" in seamspec and not isinstance(seamspec["declined"], bool):
         raise StateError("seamspec.declined: must be true or false")
+    if "project" in seamspec:
+        check_path(seamspec["project"], key="seamspec.project")
+    ci_table = data.get("ci", {})
+    if not isinstance(ci_table, dict):
+        raise StateError("ci: must be a table")
+    # a newer SWERepo may know more checkers and changelog modes: still loads, so `check` says to upgrade (P11-F08)
+    if "typecheck" in ci_table and not (isinstance(ci_table["typecheck"], str) if newer
+                                        else ci_table["typecheck"] in TYPECHECK_CHOICES):  # fmt: skip
+        raise StateError(f"ci.typecheck: one of {', '.join(TYPECHECK_CHOICES)}")
+    if "typecheck_advisory" in ci_table and not isinstance(ci_table["typecheck_advisory"], bool):
+        raise StateError("ci.typecheck_advisory: must be true or false")
+    docs_table = data.get("docs", {})
+    if not isinstance(docs_table, dict):
+        raise StateError("docs: must be a table")
+    if "changelog" in docs_table and not (isinstance(docs_table["changelog"], str) if newer
+                                          else docs_table["changelog"] in ("file", "fragments")):  # fmt: skip
+        raise StateError('docs.changelog: "file" or "fragments"')
     tools = data.get("tools", {})
     if not isinstance(tools, dict):
         raise StateError("tools: must be a table of versions")

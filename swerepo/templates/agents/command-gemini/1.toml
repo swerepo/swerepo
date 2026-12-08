@@ -1,0 +1,4 @@
+description = "@@description@@"
+prompt = """
+Follow the steps in `@@runbook@@`, in order. That runbook is the one source of these steps; this command only points to it.
+"""

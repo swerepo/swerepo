@@ -19,15 +19,13 @@ What is being built now and next. The log of what each change did is in [progres
 ## Next
 
 - **A trial on an organisation's repository** (CodeQL's setup and an organisation's enforced settings), left until after the 0.3.0 release (the owner, 2026-12-07).
-- **Dependabot,** left open until after the 0.3.0 release, now next (the owner, 2026-12-06):
-  - [#31](https://github.com/swerepo/swerepo/pull/31): `uv_build` 0.13 adds `pyproject.toml.orig` to the sdist, which `inv_3f05e701` refuses. The owner superseded the rule (ADR-20261207-a962): `inv_a3c73b26` allows the file only as the repository's own `pyproject.toml`; once this merges, #31 is rebased;
-  - [#12](https://github.com/swerepo/swerepo/pull/12): its CI ran with the old `copilot-review` job and needs a fresh run (`@dependabot rebase`).
-- **v0.4: Phases 11 and 12** (moved from v0.3 by ADR-20261204-a8d1), with monorepo CI without a root `pyproject.toml` in Phase 11. SeamSpec's OpenSpec importer is no longer in Phase 12: it is under Later, with no phase (ADR-20261206-d2d7).
-- **v0.5: Phase 13,** Go and Rust stacks (spec §20).
+- **Dependabot:** [#31](https://github.com/swerepo/swerepo/pull/31) (`uv_build` 0.13) is merged, after the rule's supersede (ADR-20261207-a962). [#12](https://github.com/swerepo/swerepo/pull/12) was brought up to date with a merge commit that isn't Dependabot's, so its `governance` and `copilot-review` jobs no longer treat it as Dependabot's: it needs Dependabot to recreate it.
+- **v0.4, Phase 11** (moved from v0.3 by ADR-20261204-a8d1): designed in `CODE_REVIEW.md` and accepted after Gemini's design review P11-D (two rounds, ADR-20261207-7a95). The owner chose: no `--pr` (§19.8 answered no), and 0.4.0 is Phase 11 alone. **Built** on `phase-11/design`; next: Gemini's code review P11-F, then the owner's review of the SeamSpec proposals.
+- **v0.5: Phase 12,** Go and Rust stacks; **v0.6: Phase 13,** production-ready services and DDD; **v0.7: Phase 14,** TypeScript and polyglot monorepos (the owner's order, spec §20). SeamSpec's OpenSpec importer is under Later, with no phase (ADR-20261206-d2d7).
 - **Owner:**
   - pin the repository on your profile;
   - delete the merged `phase-0/skeleton` branch on GitHub.
-- **Notes for later phases:** strict mode running the locked rules twice with `ci` (v0.2, ADR-20261124-cd64 point 3); Poetry projects in the CI template (Phase 11); the `[pr] skip_progress_label` input; `adr new` cutting slugs at a word boundary.
+- **Notes for later phases:** strict mode running the locked rules twice with `ci` (v0.2, ADR-20261124-cd64 point 3).
 
 ## Phases
 
@@ -46,10 +44,13 @@ What is being built now and next. The log of what each change did is in [progres
 | 9 | Enterprise multi-branch governance: `develop` and `release` protected, `--protected-branches`, squash and merge commits; with the changes first planned as 0.1.1 | done ([PR #33](https://github.com/swerepo/swerepo/pull/33), [review](reviews/phase-9.md)); released as 0.2.0 |
 | | **v0.3** (ADR-20261204-a8d1) | |
 | 10 | Multi-service monorepos and federated ADRs: `adr new --scope`, two-tier ADRs and specs; with the trial findings (v0.3) | done ([PR #40](https://github.com/swerepo/swerepo/pull/40), [review](reviews/phase-10.md)); trial fixes in [PR #41](https://github.com/swerepo/swerepo/pull/41) and [PR #42](https://github.com/swerepo/swerepo/pull/42); released as 0.3.0 |
-| | **v0.4** (ADR-20261204-a8d1) | |
-| 11 | Broader Python and ergonomics for agents: Poetry, `requirements.txt`, `--typecheck`, `progress new`, changelog fragments, `--pr`, editor wrappers | |
-| 12 | TypeScript and polyglot monorepos | |
+| | **v0.4** (ADR-20261204-a8d1, ADR-20261207-7a95) | |
+| 11 | Broader Python and ergonomics for agents: rootless monorepo CI, Poetry, `requirements.txt`, `--typecheck`, `progress new`, changelog fragments, editor commands (no `--pr`) | built; in code review P11-F |
 | | **v0.5** (spec §20) | |
-| 13 | Go and Rust stacks | |
+| 12 | Go and Rust stacks | |
+| | **v0.6** (spec §20) | |
+| 13 | Production-ready services, observability and modular design (DDD) | |
+| | **v0.7** (spec §20) | |
+| 14 | TypeScript and polyglot monorepos | |
 | | **Later** (spec §20) | |
 | – | SeamSpec's OpenSpec importer, with no phase yet (ADR-20261206-d2d7) | |

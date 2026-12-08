@@ -299,8 +299,45 @@ def _supported(specifier: SpecifierSet) -> tuple[str, ...]:
     return tuple(v for v in KNOWN_PYTHONS if any(specifier.contains(f"{v}.{patch}") for patch in _PATCHES))
 
 
+_POETRY_PART = re.compile(r"^(?P<op>\^|~(?!=)|)(?P<version>\d+(?:\.\d+){0,2})$")
+
+
+def _poetry_one(constraint: str) -> str:
+    """One Poetry constraint as a PEP 440 specifier: `^3.10` is `>=3.10,<4.0`, `~3.10` is `>=3.10,<3.11`, `3.10.*`
+    and the operators stay, a bare version is exact, `*` allows any."""
+    if constraint == "*":
+        return ""
+    if re.fullmatch(r"\d+(\.\d+)*\.\*", constraint):
+        return f"=={constraint}"
+    match = _POETRY_PART.fullmatch(constraint)
+    if match is None:
+        return constraint  # >=3.10, <4, !=3.11.*, ==3.12.*, ~=3.10: PEP 440 already
+    parts = [int(n) for n in match["version"].split(".")]
+    if match["op"] == "":
+        return f"=={match['version']}"
+    # ^: the first number that isn't 0 stays; ~3.10 and ~3.10.2 keep the minor, ~3 the major
+    caret = next((i for i, n in enumerate(parts) if n), len(parts) - 1)
+    bump = caret if match["op"] == "^" else min(1, len(parts) - 1)
+    upper = [*parts[:bump], parts[bump] + 1]
+    return f">={match['version']},<{'.'.join(map(str, upper))}"
+
+
+def poetry_python(declared: str) -> tuple[str, ...]:
+    """The minor versions a Poetry `python` constraint allows (`^3.10`, `>=3.10,<3.13`, `3.11.*`, `~3.11 || ~3.13`),
+    in KNOWN_PYTHONS order (change B). Raises InvalidSpecifier when a part can't be read."""
+    found: set[str] = set()
+    for alternative in declared.split("||"):
+        # `>= 3.12, < 3.14`: an operator keeps its version, whatever the spaces between (Copilot on PR #46)
+        joined = re.sub(r"(\^|~=?|[<>]=?|==|!=)\s+", r"\1", alternative.strip())
+        pieces = [piece.strip() for piece in re.split(r",|\s+(?=[\^~<>=!*\d])", joined) if piece.strip()]
+        found.update(_supported(SpecifierSet(",".join(filter(None, map(_poetry_one, pieces))))))
+    return tuple(v for v in KNOWN_PYTHONS if v in found)
+
+
 def _python(pyproject: dict[str, Any], setup_cfg: configparser.ConfigParser | None, errors: list[str]) -> PythonInfo:
     project = pyproject.get("project", {}) if isinstance(pyproject.get("project"), dict) else {}
+    tool = pyproject.get("tool", {}) if isinstance(pyproject.get("tool"), dict) else {}
+    poetry = tool.get("poetry", {}) if isinstance(tool.get("poetry"), dict) else {}
     declarations: list[tuple[str, str]] = []
     if isinstance(project.get("requires-python"), str):
         declarations.append(("pyproject.toml [project] requires-python", project["requires-python"]))
@@ -311,7 +348,14 @@ def _python(pyproject: dict[str, Any], setup_cfg: configparser.ConfigParser | No
             return PythonInfo(versions=_supported(SpecifierSet(declared.strip())), source=source, declared=declared)
         except InvalidSpecifier:
             errors.append(f"{source}: {declared!r} is not a version specifier")
-    classifiers = project.get("classifiers", [])
+    dependencies = poetry.get("dependencies", {}) if isinstance(poetry.get("dependencies"), dict) else {}
+    if isinstance(dependencies.get("python"), str):  # a Poetry project without [project] (change B)
+        source, declared = "pyproject.toml [tool.poetry.dependencies] python", dependencies["python"]
+        try:
+            return PythonInfo(versions=poetry_python(declared), source=source, declared=declared)
+        except InvalidSpecifier:
+            errors.append(f"{source}: {declared!r} is not a version constraint")
+    classifiers = project.get("classifiers", poetry.get("classifiers", []))
     if isinstance(classifiers, list):
         versions = {m[1] for c in classifiers if isinstance(c, str) and (m := _CLASSIFIER.fullmatch(c.strip()))}
         if versions:
@@ -445,6 +489,8 @@ def _hosts(root: Path, files: list[str]) -> tuple[str, ...]:
         hosts.append("vscode")
     if has("GEMINI.md") or (root / ".agents").is_dir() or (root / ".agent").is_dir():
         hosts.append("antigravity")
+    if (root / ".gemini").is_dir() or any(name.startswith(".gemini/") for name in files):  # review P11-D07
+        hosts.append("gemini")
     return tuple(hosts)
 
 

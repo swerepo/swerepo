@@ -1,0 +1,35 @@
+{
+  "schema_version": "1",
+  "id": "inv_00947cf4",
+  "title": "progress new writes a dated entry with the branch, and never replaces one",
+  "assertion": "`swerepo progress new \"Title\"` on a feature branch writes `docs/progress/YYYYMMDD-<slug>.md` with today's date, the title on its first line and the branch on its Branch line; the same title again the same day writes `-2` and leaves the first file byte for byte; a long title's slug is at most 60 characters and made of whole words of the title; an empty title exits 1 and writes nothing.",
+  "scope": {
+    "paths": [
+      "swerepo/progress.py",
+      "swerepo/cli.py",
+      "swerepo/adr.py",
+      "swerepo/templates/docs/"
+    ],
+    "tags": []
+  },
+  "status": "REJECTED",
+  "origin": {
+    "type": "manual",
+    "text": "Phase 11, ADR-20261207-7a95 change D (accepted in design review P11-D).",
+    "ref": null
+  },
+  "verification": {
+    "runner": "pytest",
+    "harness_path": ".seamspec/retired/inv_00947cf4/test_inv_00947cf4.py",
+    "harness_sha256": null,
+    "assertion_sha256": null
+  },
+  "adr_id": null,
+  "created_at": "2026-12-08T05:33:36.215898Z",
+  "approved_at": null,
+  "approved_by": null,
+  "superseded_by": null,
+  "status_reason": "weak first versions",
+  "decided_via": "terminal",
+  "critical": false
+}

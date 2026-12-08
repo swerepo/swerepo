@@ -36,6 +36,10 @@ STANDARD_FILES = {
     "docs/agents/address-review.md": "x\n",
     "docs/agents/record-adr.md": "x\n",
     "docs/agents/update-spec.md": "x\n",
+    **{
+        f".claude/commands/swerepo/{name}.md": "x\n"  # Claude Code's commands for the runbooks (v0.4)
+        for name in ("prepare-pr", "address-review", "record-adr", "update-spec")
+    },  # fmt: skip
     ".github/workflows/swerepo-ci.yml": (
         'jobs:\n  test:\n    strategy:\n      matrix:\n        python: ["3.11", "3.12", "3.13", "3.14"]\n'
         "    steps:\n      - run: pytest\n      - run: seamspec verify --all\n"
