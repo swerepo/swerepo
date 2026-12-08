@@ -1612,7 +1612,12 @@ def _ci(
     governance, governance_note = _command(ctx, shared, "governance_command")
     seamspec_project = (ctx.state.seamspec_project if ctx.state else None) or ""
     if seamspec_project and (python_root or seamspec_project not in python_listed):
-        if not python_root:  # the root's own install serves SeamSpec when there is a root project
+        if not python_root and seamspec_project in listed:  # only a Python project installs (review P12-D01)
+            stack = _STACK_NAMES.get(ci.stack_of(ctx.root, seamspec_project) or "", "not a Python")
+            note = (f"[seamspec] project is {seamspec_project}, a {stack} project: the seamspec job installs only a "
+                    "Python project, so it installs none")  # fmt: skip
+            actions.append(Action(c, NOTE, None, note))
+        elif not python_root:  # the root's own install serves SeamSpec when there is a root project
             actions.append(Action(c, NOTE, None, f"[seamspec] project is {seamspec_project}, which --projects doesn't "
                                                  "list: the seamspec job installs no project"))  # fmt: skip
         seamspec_project = ""
@@ -1850,7 +1855,9 @@ def _security(
     actions.append(_rewrite_block_if_asked(ctx, ignored, ignore_render, ctx.projects_changed))  # review P12-D18.3
     recorded = ctx.state.privacy_allow_paths if ctx.state else []
     allowed = [path for path in ctx.allow_privacy if path not in recorded]  # what this run adds (change 2)
-    hits = privacy.scan(ctx.root, [*recorded, *allowed])
+    # the .gitignore written here ignores Cargo's target/ from @3, so its untracked files won't be committed (P12-D09)
+    building = frozenset({"target"}) if "target/" in ignore_render[1].splitlines() else frozenset()
+    hits = privacy.scan(ctx.root, [*recorded, *allowed], skip_untracked=building)
     plan.privacy_allowed = allowed
     if hits:
         hint = privacy.how_to_clear(hits)
@@ -2993,7 +3000,7 @@ def _seamspec(
         status, rule_id = ledger.hygiene(rule.name, adopted)
         label = f"hygiene/{rule.name}"
         older = ledger.older(rule) if status == "locked" else None
-        why = _outgrown(ctx, plan, rule.name) if older else None
+        why = _outgrown(ctx, plan, rule.name, older[2]) if older else None
         if older and why and older[1] is not None and older[1].status == "PROPOSED":
             note = f"{label}: @{rule.version} ({older[1].id}) waiting for your review, to replace {older[0]} ({why})"
             actions.append(Action(c, KEEP, None, note))
@@ -3113,10 +3120,10 @@ def _indexed_services(ctx: _Context, plan: Plan) -> list[str]:
     return ssc.indexed_services(ctx.root, services, own)
 
 
-def _outgrown(ctx: _Context, plan: Plan, name: str) -> str | None:
-    """Why an earlier version of a locked hygiene rule no longer covers this repository, or None while it still does
-    (PR #40 review; review P11-D05)."""
-    why = ssc.outgrown(ctx.root, name, list(ctx.listed), _indexed_services(ctx, plan))
+def _outgrown(ctx: _Context, plan: Plan, name: str, locked: int) -> str | None:
+    """Why an earlier version of a locked hygiene rule (`locked`, its version) no longer covers this repository, or
+    None while it still does (PR #40 review; review P11-D05, P12-D14)."""
+    why = ssc.outgrown(ctx.root, name, list(ctx.listed), _indexed_services(ctx, plan), locked)
     return f"the locked one {why}" if why else None
 
 
@@ -3150,7 +3157,9 @@ def _seamspec_workflow(ctx: _Context, plan: Plan, shared: _Workflows | None) -> 
     """SWERepo's own `seamspec.yml`, with actions pinned to commits (ADR-20261124-cd64 point 3)."""
     c = "seamspec"
     install, note = ci.install_command(ctx.root, poetry=_poetry_pin(ctx))
-    rootless = install is None and any(p.path != "." and p.kind == "python" for p in ctx.detection.projects)
+    # without a Python project CI installs at the root, a root .venv with pytest: under Go and Rust too (P12-D01)
+    below = any(p.path != "." and p.kind in ("python", "go", "rust") for p in ctx.detection.projects)
+    rootless = install is None and (below or any((ctx.root / name).is_file() for name in ("go.mod", "Cargo.toml")))
     if install is None and not rootless:
         return [Action(c, NOTE, None, f"{ssc.WORKFLOW} not written: {note}")]
     python, python_note = ci.python_versions(ctx.detection) if shared is None else (shared.python, shared.python_note)
@@ -3160,7 +3169,8 @@ def _seamspec_workflow(ctx: _Context, plan: Plan, shared: _Workflows | None) -> 
     pin = ctx.seamspec_pin or ci.seamspec_pin(ctx.state.tools.get("seamspec") if ctx.state else None)
     if rootless:  # a root .venv with pytest, and the `[seamspec] project` (ADR-20261207-7a95; review P11-D13)
         chosen = (ctx.state.seamspec_project if ctx.state else None) or ""
-        project = _seamspec_project(ctx, chosen) if chosen in ctx.listed else None
+        python = chosen in ctx.listed and ci.stack_of(ctx.root, chosen) == "python"
+        project = _seamspec_project(ctx, chosen) if python else None
         inputs = ci.Inputs(branch, "", [], "ruff", projects=[project] if project else [], root=False,
                            seamspec_project=project.folder if project else "")  # fmt: skip
     else:

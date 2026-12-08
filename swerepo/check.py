@@ -1086,6 +1086,8 @@ def _seamspec_excluded(ctx: Context, linters: set[str]) -> Finding:
     """Locked SeamSpec tests must never be reformatted (SeamSpec ADR-20261013-c3f7, spec §6.3)."""
     c, item = "ci", "ci.seamspec-excluded"
     if "ruff" not in linters:
+        if not linters and not _covers_python(ctx):  # gofmt, golangci-lint, rustfmt and clippy never read .py files
+            return _ok(c, item, "no project here is Python: no linter here reads .seamspec's Python tests")
         if not linters:
             return Finding(c, item, UNKNOWN, "no linter found to check for .seamspec")
         touching = [name for name in sorted(linters) if not _settings_mention_seamspec(ctx, name)]
@@ -1102,6 +1104,14 @@ def _seamspec_excluded(ctx: Context, linters: set[str]) -> Finding:
         message = f'ruff would lint and reformat locked SeamSpec tests: add ".seamspec" to extend-exclude in {source}'
         return _missing(c, item, message, source, fix='add ".seamspec" to ruff\'s extend-exclude')
     return Finding(c, item, UNKNOWN, "can't find ruff's configuration to see whether it skips .seamspec")
+
+
+def _covers_python(ctx: Context) -> bool:
+    """Whether the root or a listed project is Python, or nothing here is Go or Rust (review P12-D01.3)."""
+    listed = ctx.state.projects_listed if ctx.state else []
+    return any(ci.stack_of(ctx.root, folder) == "python" for folder in (".", *listed)) or not any(
+        p.kind in ("go", "rust") for p in ctx.detection.projects
+    )
 
 
 def _settings_mention_seamspec(ctx: Context, linter: str) -> bool:
@@ -1751,9 +1761,9 @@ def _seamspec_rules(ctx: Context) -> list[Finding]:
             continue  # no subject here yet: init wouldn't propose it either (review P7-F06)
         item, label = f"seamspec.hygiene.{rule.name}", f"hygiene/{rule.name}"
         listed = ctx.state.projects_listed if ctx.state else []
-        why = ssc.outgrown(ctx.root, rule.name, listed, services) if status == "locked" else None
-        older = ledger.older(rule) if why else None
-        if older and (older[1] is None or older[1].status == "PROPOSED"):  # PR #40 review; review P11-D05
+        older = ledger.older(rule) if status == "locked" else None
+        why = ssc.outgrown(ctx.root, rule.name, listed, services, older[2]) if older else None
+        if older and why and (older[1] is None or older[1].status == "PROPOSED"):  # PR #40; P11-D05; P12-D14
             then = (f"@{rule.version} ({older[1].id}) waiting for seamspec review to replace it" if older[1] else
                     f"swerepo init --only seamspec proposes @{rule.version} to replace it")  # fmt: skip
             message = f"{label}: the locked rule ({older[0]}) {why}: {then}"
