@@ -120,6 +120,7 @@ class Plan:
     copilot_ask_note: str = ""
     # Phase 10, change A: each listed project's own ADRs and spec (review P10-D03)
     service_docs: bool | None = None  # to record as `[projects] service_docs`: given, or answered in a terminal
+    services_folder: str | None = None  # to record as `[projects] services_folder` (change F, point 21)
     changelog_fragments: bool | None = None  # to record as `[docs] changelog` (change E): given with the flag
     service_docs_question: bool = False  # asked in a terminal: --projects lists two or more, nothing given or recorded
     service_adopt: dict[str, str] = field(default_factory=dict)  # a project's own spec to record, relative to it
@@ -3229,6 +3230,7 @@ def make_plan(
     copilot_review_on_push: bool | None = None,
     copilot_advisory: bool | None = None,
     service_docs: bool | None = None,
+    services_folder: str | None = None,
     typecheck: str | None = None,
     typecheck_enforce: bool = False,
     changelog_fragments: bool | None = None,
@@ -3369,6 +3371,7 @@ def make_plan(
     plan.command = "update" if update else "init"
     plan.state_before = _state_text(root)
     plan.service_docs = service_docs
+    plan.services_folder = services_folder
     plan.changelog_fragments = changelog_fragments
     plan.projects_listed = listed if projects is not None else None
     recorded_docs = state.service_docs_recorded if state else None
@@ -3603,6 +3606,8 @@ def _new_state(
     )  # recorded whatever --only says (P9-D11)
     recorded_docs = ctx.state.service_docs_recorded if ctx.state else None
     answered = answered or (plan.service_docs is not None and plan.service_docs != recorded_docs)  # change A
+    recorded_folder = ctx.state.services_folder if ctx.state else None
+    answered = answered or (plan.services_folder is not None and plan.services_folder != recorded_folder)  # change F
     ci_written = bool(ci_result and ci_result.written)  # swerepo-ci.yml written: its jobs record the projects
     answered = answered or (not ci_written and plan.projects_listed is not None
                             and plan.projects_listed != (ctx.state.projects_listed if ctx.state else []))  # fmt: skip
@@ -3639,6 +3644,8 @@ def _new_state(
     taking = set(applied) & {"docs", "agents", "github"} and not ci_written
     if plan.projects_listed is not None and taking and plan.projects_listed != state.projects_listed:
         state.set_projects_listed(plan.projects_listed)
+    if plan.services_folder is not None and state.services_folder != plan.services_folder:
+        state.set_services_folder(plan.services_folder)
     if "docs" in applied:
         if plan.service_docs is not None and state.service_docs_recorded != plan.service_docs:
             state.set_service_docs(plan.service_docs)

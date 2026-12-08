@@ -220,5 +220,6 @@ def test_a_plan_without_a_project_says_how_to_start_one(tmp_path):
     root = make(git_init(tmp_path / "repo"), {"README.md": "x\n"})
     notes = [a.note for a in make_plan(root, hosts=[]).actions if a.verb == NOTE]
     assert any("no project here yet: --start python, go or rust" in note for note in notes)
-    commit(make(root, {"pyproject.toml": UV.format(name="app")}), "a project")
+    make(root, {"pyproject.toml": UV.format(name="app")})
+    commit(root, "a project")
     assert not any("no project here yet" in a.note for a in make_plan(root, hosts=[]).actions if a.verb == NOTE)

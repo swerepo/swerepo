@@ -202,6 +202,13 @@ class State:
         return projects is not None and projects.get("service_docs") is True
 
     @property
+    def services_folder(self) -> str | None:
+        """`[projects] services_folder`: where `swerepo add service` puts one, `.` for the top level (change I)."""
+        projects = self.doc.get("projects")
+        value = projects.get("services_folder") if projects is not None else None
+        return str(value) if isinstance(value, str) else None
+
+    @property
     def service_docs_recorded(self) -> bool | None:
         """`[projects] service_docs` as recorded, or None when it never was (the terminal asks once)."""
         projects = self.doc.get("projects")
@@ -450,6 +457,11 @@ class State:
         array = tomlkit.array()
         array.extend(check_path(folder, key="projects.listed") for folder in folders)
         self._table("projects")["listed"] = array
+
+    def set_services_folder(self, folder: str) -> None:
+        """Record where services go (`[projects] services_folder`): `.`, or a folder inside the repository."""
+        kept = folder if folder == "." else check_path(folder, key="projects.services_folder")
+        self._table("projects")["services_folder"] = kept
 
     def set_service_docs(self, on: bool) -> None:
         """Record whether each listed project keeps its own ADRs and spec (`[projects] service_docs`)."""
@@ -705,6 +717,12 @@ def _validate(doc: TOMLDocument, running: str = __version__) -> None:
             check_path(folder, key=f"projects.{key}")
     if "service_docs" in projects and not isinstance(projects["service_docs"], bool):
         raise StateError("projects.service_docs: must be true or false")
+    if "services_folder" in projects:  # `.` too: services at the top level (review P12-D18.1)
+        folder = projects["services_folder"]
+        if not isinstance(folder, str):
+            raise StateError("projects.services_folder: must be a folder")
+        if folder != ".":
+            check_path(folder, key="projects.services_folder")
     adopted = projects.get("adopted", {})
     if not isinstance(adopted, dict):
         raise StateError("projects.adopted: must be a table of projects")
