@@ -1513,7 +1513,7 @@ def _ci(
             actions.append(Action(c, NOTE, None, note))
     if checker and workflow.verb in WRITTEN:
         actions += _typecheck_notes(ctx, inputs)
-    macos = [name for name in inputs.job_names() if name.startswith("test-macos-")]
+    macos = [] if inputs.root else inputs.macos_jobs()  # each listed project's (Copilot on PR #46)
     if workflow.verb == CREATE and len(macos) > 2:  # review P11-D02 point 3
         actions.append(Action(c, NOTE, None, f"each push to {shared.default_branch} runs {len(macos)} macOS jobs, "
                                              "one per listed project"))  # fmt: skip

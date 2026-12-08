@@ -1014,6 +1014,13 @@ class Inputs:
             names += [f"typecheck-{project.job}"] if self.typecheck else []
         return names
 
+    def macos_jobs(self) -> list[str]:
+        """The macOS jobs, by name: the root's, or each listed project's without one. Never told by the `test-macos-`
+        prefix, which a listed `macos/<name>` project's Linux test job also has (Copilot on PR #46)."""
+        if self.root:
+            return ["test-macos"]
+        return [f"test-macos-{project.job}" for project in self.projects]
+
 
 def root_pytest(projects: list[Project]) -> str:
     """The root's test command: `uv run pytest`, leaving out each listed project's folder, whose own job tests it
@@ -1316,6 +1323,7 @@ def _render_v5(store: TemplateStore, template: Template, inputs: Inputs) -> str:
             "seamspec": inputs.seamspec,
             "optional_jobs": ("\n" + "\n\n".join(jobs) + "\n") if jobs else "",
             "ci_ok_needs": "[" + ", ".join(names) + "]",
+            "macos_jobs": json.dumps(inputs.macos_jobs(), separators=(",", ":")),
         }
     )
 

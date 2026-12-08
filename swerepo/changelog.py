@@ -7,13 +7,13 @@ from __future__ import annotations
 
 import datetime
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from packaging.version import InvalidVersion, Version
 
 from swerepo.adr import slug
-from swerepo.blocks import inside, read_exact
+from swerepo.blocks import inside
 
 FOLDER = "changelog.d"
 README = "README.md"  # what the folder is for; kept, so git keeps the folder (P11-D06 point 2)
@@ -68,6 +68,8 @@ class Release:
     section: str  # the new `## [<version>] - <date>` section
     changelog: str  # CHANGELOG.md as it will read
     fragments: list[Path]  # the files the release removes
+    # each file's bytes as `release` read them: `write_release` refuses when one changed since (Copilot on PR #46)
+    read: dict[Path, bytes] = field(default_factory=dict)
 
 
 def _bullet(line: str) -> str:
@@ -88,9 +90,11 @@ def release(root: Path, version: str, *, today: datetime.date | None = None) -> 
     if not inside(root, path):
         raise ChangelogError(f"{CHANGELOG} leads out of the repository")
     try:
-        exact = read_exact(path)
+        original = path.read_bytes()
     except FileNotFoundError as error:
         raise ChangelogError(f"no {CHANGELOG}: swerepo init --only docs writes one") from error
+    read = {path: original}
+    exact = original.decode("utf-8")  # its line endings as they are, as read_exact gives them
     crlf = "\r\n" in exact  # kept as it is: the new section gets the file's own line endings (P11-F07)
     text = exact.replace("\r\n", "\n")
     if re.search(rf"^## \[{re.escape(version)}\]", text, re.MULTILINE):
@@ -111,7 +115,7 @@ def release(root: Path, version: str, *, today: datetime.date | None = None) -> 
             current = name if name in sections else None
             if current is None:
                 loose.append(line)
-        elif line.strip():
+        else:  # blank lines too: a paragraph break or a code example's stays (Copilot on PR #46)
             (sections[current] if current else loose).append(line.rstrip())
     folder = root / FOLDER
     fragments = sorted(p for p in folder.glob("*.md") if fragment_type(p.name)) if folder.is_dir() else []
@@ -119,7 +123,12 @@ def release(root: Path, version: str, *, today: datetime.date | None = None) -> 
         if not inside(root, fragment):
             raise ChangelogError(f"{FOLDER}/{fragment.name} leads out of the repository")
         kind = fragment_type(fragment.name) or "changed"
-        sections[kind] += [_bullet(line) for line in fragment.read_text(encoding="utf-8").splitlines() if line.strip()]
+        content = fragment.read_bytes()
+        read[fragment] = content
+        lines = content.decode("utf-8").splitlines()
+        sections[kind] = [*_trimmed(sections[kind]), *(_bullet(line) for line in lines if line.strip())]
+    loose = _trimmed(loose)
+    sections = {kind: _trimmed(lines) for kind, lines in sections.items()}
     if not loose and not any(sections.values()):
         raise ChangelogError(f"nothing to release: no fragments in {FOLDER}/ and nothing under ## [Unreleased]")
     date = (today or datetime.date.today()).isoformat()
@@ -131,11 +140,32 @@ def release(root: Path, version: str, *, today: datetime.date | None = None) -> 
     changelog = text[:start] + "\n\n" + section + ("\n" + text[end:] if after else "")
     if crlf:
         changelog = changelog.replace("\n", "\r\n")
-    return Release(version, section, changelog, fragments)
+    return Release(version, section, changelog, fragments, read)
+
+
+def _trimmed(lines: list[str]) -> list[str]:
+    """Without the blank lines at either end: the section's own spacing is SWERepo's, the lines between are kept."""
+    start, end = 0, len(lines)
+    while start < end and not lines[start].strip():
+        start += 1
+    while end > start and not lines[end - 1].strip():
+        end -= 1
+    return lines[start:end]
 
 
 def write_release(root: Path, found: Release) -> None:
-    """Write the release into CHANGELOG.md and remove its fragments; the folder's README stays."""
-    (root.resolve() / CHANGELOG).write_text(found.changelog, encoding="utf-8", newline="")
+    """Write the release into CHANGELOG.md and remove its fragments; the folder's README stays. Refused, with
+    nothing written, when CHANGELOG.md or a fragment changed or went since `release` read it: an edit made meanwhile
+    is never overwritten or deleted (Copilot on PR #46)."""
+    path = root.resolve() / CHANGELOG
+    for file, content in found.read.items():
+        try:
+            now = file.read_bytes()
+        except OSError:
+            now = None
+        if now != content:
+            name = CHANGELOG if file == path else f"{FOLDER}/{file.name}"
+            raise ChangelogError(f"{name} changed since the release was prepared: run changelog release again")
+    path.write_text(found.changelog, encoding="utf-8", newline="")
     for fragment in found.fragments:
         fragment.unlink()

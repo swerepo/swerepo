@@ -91,9 +91,8 @@ jobs:
       - uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294  # v5.0.0
 @@optional_jobs@@
   # The one check a ruleset requires. Every job must succeed, except one skipped by design, which must be
-  # skipped: test-macos and each test-macos-<project> off pushes, governance and copilot-review off pull requests,
-  # dependency-review off
-  # pull requests to public repositories. A failed, cancelled or unexpectedly skipped job fails it.
+  # skipped: the macOS jobs (listed by name in the step, never by prefix) off pushes, governance and copilot-review
+  # off pull requests, dependency-review off pull requests to public repositories. A failed, cancelled or unexpectedly skipped job fails it.
   ci-ok:
     if: always()
     needs: @@ci_ok_needs@@
@@ -107,9 +106,11 @@ jobs:
           PRIVATE: ${{ github.event.repository.private }}
         run: |
           set -eu
-          wrong=$(printf '%s' "$NEEDS" | jq -r --arg event "$EVENT" --arg private "$PRIVATE" '
+          wrong=$(printf '%s' "$NEEDS" | jq -r --arg event "$EVENT" --arg private "$PRIVATE" \
+            --argjson macos '@@macos_jobs@@' '
             to_entries[]
-            | (if .key == "test-macos" or (.key | startswith("test-macos-")) then
+            | .key as $job
+            | (if any($macos[]; . == $job) then
                  (if $event == "push" then "success" else "skipped" end)
                elif .key == "governance" or .key == "copilot-review" then
                  (if $event == "pull_request" then "success" else "skipped" end)

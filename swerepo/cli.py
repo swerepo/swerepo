@@ -1236,7 +1236,11 @@ def progress(
     scope: Annotated[str | None, typer.Option("--scope", help=PROGRESS_SCOPE_HELP)] = None,
 ) -> None:
     """Now, Next and the latest progress entries, for people and agents. Changes nothing."""
-    if context.invoked_subcommand is not None:
+    if context.invoked_subcommand is not None:  # `progress --path B new`: the subcommand takes them (PR #46)
+        if count != 3:
+            raise _fail(UsageError(f"-n shows entries: it does nothing with {context.invoked_subcommand}"), 2,
+                        "progress")  # fmt: skip
+        context.obj = {"path": path, "scope": scope}
         return
     root, file, entries = _progress_place(path, "progress", scope)
     typer.echo(_progress_report(root, progress_dir=entries, count=count, progress_file=file), nl=False)
@@ -1260,13 +1264,31 @@ def _progress_place(path: Path, command: str, scope: str | None) -> tuple[Path, 
 _NOT_A_FEATURE_BRANCH = ("main", "master", "develop", "release")
 
 
+def _with_parent_options(
+    context: typer.Context, path: Path, scope: str | None, command: str
+) -> tuple[Path, str | None]:
+    """`--path` and `--scope` given before the subcommand (`progress --path B new "Title"`) count as given after it;
+    never silently dropped, and refused when both places name different ones (Copilot on PR #46)."""
+    parent = context.obj or {}
+    given_path, given_scope = parent.get("path", Path(".")), parent.get("scope")
+    if path != Path(".") and given_path != Path(".") and path != given_path:
+        raise _fail(UsageError("--path given twice, before and after the subcommand, with different folders"), 2,
+                    command)  # fmt: skip
+    if scope is not None and given_scope is not None and scope != given_scope:
+        raise _fail(UsageError("--scope given twice, before and after the subcommand, with different projects"), 2,
+                    command)  # fmt: skip
+    return (path if path != Path(".") else given_path), (scope if scope is not None else given_scope)
+
+
 @progress_app.command("new")
 def progress_new(
+    context: typer.Context,
     title: Annotated[str, typer.Argument(help="What the pull request does, in one line.")],
     scope: Annotated[str | None, typer.Option("--scope", help=PROGRESS_SCOPE_HELP)] = None,
     path: Annotated[Path, typer.Option("--path", help="The repository.")] = Path("."),
 ) -> None:
     """Create this pull request's progress entry, YYYYMMDD-<title>.md, from the template, with the branch filled in."""
+    path, scope = _with_parent_options(context, path, scope, "progress new")
     root, _, entries = _progress_place(path, "progress new", scope)
     folder = entries or standard.PROGRESS_DIR
     branch = branches.current_branch(root) if (root / ".git").exists() else None

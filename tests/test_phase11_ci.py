@@ -144,6 +144,9 @@ def test_a_recorded_install_line_that_isnt_standard_1s_is_refused(line: str):
         (">=3.11 <3.13", ("3.11", "3.12")),
         ("3.13.*", ("3.13",)),
         ("~3.11 || ~3.13", ("3.11", "3.13")),
+        (">= 3.12, < 3.14", ("3.12", "3.13")),  # spaces after the operators (Copilot on PR #46)
+        ("^ 3.13", ("3.13", "3.14")),
+        ("~ 3.11 || >= 3.14", ("3.11", "3.14")),
     ],
 )
 def test_poetrys_python_constraint_gives_the_versions_ci_tests(declared: str, versions: tuple[str, ...]):

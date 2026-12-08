@@ -109,7 +109,7 @@ def entry_name(folder: Path, title: str, day: datetime.date) -> str:
     """`YYYYMMDD-<slug>.md`, with `-2`, `-3` … before `.md` when the name is taken in `folder`."""
     stem = f"{day:%Y%m%d}-{slug(title, fallback='change')}"
     name, number = f"{stem}.md", 2
-    while (folder / name).exists():
+    while (folder / name).exists() or (folder / name).is_symlink():  # a link to nothing takes the name too (PR #46)
         name, number = f"{stem}-{number}.md", number + 1
     return name
 

@@ -327,7 +327,9 @@ def poetry_python(declared: str) -> tuple[str, ...]:
     in KNOWN_PYTHONS order (change B). Raises InvalidSpecifier when a part can't be read."""
     found: set[str] = set()
     for alternative in declared.split("||"):
-        pieces = [piece.strip() for piece in re.split(r",|\s+(?=[\^~<>=!*\d])", alternative.strip()) if piece.strip()]
+        # `>= 3.12, < 3.14`: an operator keeps its version, whatever the spaces between (Copilot on PR #46)
+        joined = re.sub(r"(\^|~=?|[<>]=?|==|!=)\s+", r"\1", alternative.strip())
+        pieces = [piece.strip() for piece in re.split(r",|\s+(?=[\^~<>=!*\d])", joined) if piece.strip()]
         found.update(_supported(SpecifierSet(",".join(filter(None, map(_poetry_one, pieces))))))
     return tuple(v for v in KNOWN_PYTHONS if v in found)
 

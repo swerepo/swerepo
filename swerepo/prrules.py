@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
+from packaging.version import InvalidVersion, Version
 
 from swerepo import standard
 from swerepo.check import MISSING, NOT_CHOSEN, OK, UNKNOWN, Finding, UsageError
@@ -33,7 +34,7 @@ _TRAILER = re.compile(r"^\s*progress:\s*none\s*$", re.IGNORECASE | re.MULTILINE)
 # What fixes a pull-request rule: the person's step, never `init` (ADR-20261125-5f22 point 5, review P8-A09)
 PROGRESS = "add a progress entry, or the commit trailer Progress: none"
 _CHANGELOG_TRAILER = re.compile(r"^\s*changelog:\s*none\s*$", re.IGNORECASE | re.MULTILINE)
-_RELEASE_HEADING = re.compile(r"^## \[(?!unreleased\])[^\]]+\]", re.IGNORECASE | re.MULTILINE)
+_RELEASE_HEADING = re.compile(r"^## \[(?!unreleased\])([^\]]+)\]", re.IGNORECASE | re.MULTILINE)
 CHANGELOG_FIX = ('add a changelog fragment (swerepo changelog new "Line" --type <type>), or the commit trailer '
                  "Changelog: none")  # fmt: skip
 ADR = "record an ADR (swerepo adr new)"
@@ -202,10 +203,23 @@ def _changelog(ctx: Context, merge_base: str, changes, messages: str, skip_progr
         return ok("pr.changelog", f"changelog fragment added ({added[0]})", added[0])
     if skip_progress or _TRAILER.search(messages) or _CHANGELOG_TRAILER.search(messages):
         return ok("pr.changelog", "no changelog fragment needed (progress skipped, or Changelog: none)")
-    before = set(_RELEASE_HEADING.findall(ctx.git("show", f"{merge_base}:{CHANGELOG}") or ""))
-    if set(_RELEASE_HEADING.findall(ctx.read(CHANGELOG) or "")) - before:
+    before = _release_versions(ctx.git("show", f"{merge_base}:{CHANGELOG}") or "")
+    if _release_versions(ctx.read(CHANGELOG) or "") - before:
         return ok("pr.changelog", "a release: CHANGELOG.md gains a version's section", CHANGELOG)
     return missing("pr.changelog", f"no changelog fragment added in {FOLDER}/", FOLDER, CHANGELOG_FIX)
+
+
+def _release_versions(text: str) -> set[str]:
+    """The versions CHANGELOG.md has sections for: a bracketed heading counts only when `packaging` reads it as a
+    version, so `## [Notes]` never passes for a release (Copilot on PR #46)."""
+    found = set()
+    for name in _RELEASE_HEADING.findall(text):
+        try:
+            Version(name)
+        except InvalidVersion:
+            continue
+        found.add(name)
+    return found
 
 
 def _pull_request_head(ctx: Context, base: str) -> str:
