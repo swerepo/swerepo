@@ -94,7 +94,7 @@ def test_init_turns_fragments_on_and_needs_the_docs_component(tmp_path: Path):
         make_plan(root, only=["ci"], hosts=[], changelog_fragments=True)
     runbook = TemplateStore().latest("agents", "prepare-pr")
     apply(make_plan(root, only=["agents"], hosts=[]), root)
-    assert runbook.id == "agents/prepare-pr@6"
+    assert runbook.version >= 6  # @6 brought the fragments' wording
     assert "swerepo changelog new" in (root / "docs/agents/prepare-pr.md").read_text()
 
 

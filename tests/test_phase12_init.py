@@ -219,3 +219,50 @@ def test_another_languages_project_is_still_refused_with_its_reason(tmp_path):
     make(git_init(tmp_path), {"web/package.json": "{}\n", "web/tsconfig.json": "{}\n"})
     with pytest.raises(UsageError, match="TypeScript comes in v0.7"):
         make_plan(tmp_path, only=["ci"], hosts=[], projects=["web"])
+
+
+# --- the commands AGENTS.md lists (change E) ---------------------------------------------------------------------
+
+
+def _commands(root: Path) -> list[str]:
+    text = (root / "AGENTS.md").read_text(encoding="utf-8")
+    return [line for line in text.split("## Commands\n", 1)[1].split("\n## ", 1)[0].splitlines() if line]
+
+
+def test_a_go_root_lists_go_commands_and_a_gradual_lint_isnt_run_as_written(tmp_path):
+    root = make(git_init(tmp_path), {"go.mod": GO_MOD.format(name="example"), "x.go": "package x\n"})
+    commit(root)
+    apply(make_plan(root, only=["ci", "agents", "docs"], hosts=[]), root)
+    assert _commands(root)[:3] == [
+        "- Install: `go mod download`", "- Test: `go test ./...`",
+        "- Lint: `gofmt -l .` and `golangci-lint run --new-from-rev=<base branch>`",
+    ]  # fmt: skip
+    assert "uv " not in (root / "CONTRIBUTING.md").read_text(encoding="utf-8")
+    assert "# example" in (root / "README.md").read_text(encoding="utf-8")  # the module path's last element
+
+
+def test_listed_go_and_rust_projects_run_where_their_jobs_run(tmp_path):
+    root = make(git_init(tmp_path), {
+        "services/api/go.mod": GO_MOD.format(name="api"),
+        "cli/Cargo.toml": '[workspace]\nmembers = ["crates/*"]\n',
+        "cli/crates/core/Cargo.toml": CRATE.format(name="core"), "cli/crates/io/Cargo.toml": CRATE.format(name="io"),
+    })  # fmt: skip
+    apply(make_plan(root, only=["ci", "agents"], hosts=[], projects=["services/api", "cli/crates/core"]), root)
+    lines = _commands(root)
+    api = next(line for line in lines if line.startswith("- In `services/api`"))
+    core = next(line for line in lines if line.startswith("- In `cli/crates/core`"))
+    assert "`(cd services/api && go test ./...)`" in api
+    assert "`(cd cli && cargo test -p core)`" in core and "`(cd cli && cargo fmt --check -p core)`" in core
+    workflow = (root / WORKFLOW).read_text(encoding="utf-8")
+    assert "cargo test -p core" in workflow  # the same command CI runs
+
+
+def test_a_crates_name_names_the_project_and_the_spec_leaves_members_out(tmp_path):
+    root = make(git_init(tmp_path), {
+        "Cargo.toml": CRATE.format(name="toolbox") + '\n[workspace]\nmembers = ["crates/*"]\n',
+        "crates/a/Cargo.toml": CRATE.format(name="a"), "tools/gen/Cargo.toml": CRATE.format(name="gen"),
+    })  # fmt: skip
+    apply(make_plan(root, only=["docs"], hosts=[], projects=["tools/gen"], service_docs=True), root)
+    assert "# toolbox" in (root / "README.md").read_text(encoding="utf-8")
+    spec = next(p for p in ("SPEC.md", "docs/SPEC.md") if (root / p).is_file())
+    assert "crates/a" not in (root / spec).read_text(encoding="utf-8")

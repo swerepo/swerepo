@@ -227,12 +227,19 @@ def test_a_project_uv_doesnt_install_gets_its_own_commands(tmp_path: Path, files
 
 
 def test_a_rust_root_isnt_a_python_project(rootless: Path):
-    """P10-T02, first case: a root Cargo.toml made the root a project, so AGENTS.md listed `uv sync` there."""
+    """P10-T02, first case: a root Cargo.toml made the root a project, so AGENTS.md listed `uv sync` there. From 0.5
+    (ADR-20261208-4d3b) the root's Cargo workspace has Rust commands of its own, never Python's."""
     make(rootless, {"Cargo.toml": '[workspace]\nmembers = ["services/harness-service"]\n'})
     _init(rootless)
     commands = _commands(rootless)
-    assert not [line for line in commands if line.startswith(("- Install", "- Test", "- Lint"))], commands
-    assert f"- In `{ORCHESTRATOR}`" in commands[0]
+    root = [line for line in commands if line.startswith(("- Install", "- Test", "- Lint"))]
+    assert root == [
+        "- Install: `cargo build --workspace`",
+        "- Test: `cargo test --workspace`",
+        "- Lint: `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings`",
+    ]
+    assert not any("uv sync`" in line and "--directory" not in line for line in commands)
+    assert any(line.startswith(f"- In `{ORCHESTRATOR}`") for line in commands)
 
 
 def test_plain_init_without_a_root_project_names_the_same_commands_everywhere(rootless: Path):

@@ -228,13 +228,30 @@ class Plan:
 
 
 def _project_name(root: Path) -> str:
+    """The project's name for the starter files: `[project] name`, a crate's `[package] name`, or the last element of
+    a Go module's path; the folder's name otherwise (review P12-D12)."""
     try:
         data = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         data = {}
     project = data.get("project")
     name = project.get("name") if isinstance(project, dict) else None
+    if not (isinstance(name, str) and name.strip()):
+        name = ci.crate_name(root, ".") or _go_module_name(root)
     return name if isinstance(name, str) and name.strip() else root.name
+
+
+def _go_module_name(root: Path) -> str:
+    try:
+        text = (root / "go.mod").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return ""
+    for line in text.splitlines():
+        words = line.split("//", 1)[0].split()
+        if len(words) == 2 and words[0] == "module":
+            name = words[1].strip('"`').rstrip("/").rsplit("/", 1)[-1]
+            return name if re.fullmatch(r"[A-Za-z0-9._-]+", name) else ""
+    return ""
 
 
 def _code(items: list[str]) -> str:
@@ -253,18 +270,26 @@ def compute_values(
     lint_mode: str | None = None,
     spec: str = specs.DEFAULT,
     projects: list[str] | None = None,
+    stack_projects: dict[str, ci.Project] | None = None,
 ) -> dict[str, str]:
     """The values the agents' and contributors' files name. With listed projects (spec §11): the root's tests leave
     their folders out, each gets a line of its own commands, run from the root, and a repository with no project at
     its root lists only theirs (the services trial, 2026-12-06): the listed ones, else each Python project found, so
-    every file names the same commands (review P10-T02)."""
+    every file names the same commands (review P10-T02). `stack_projects`: the Go and Rust projects, the root's (".")
+    and the listed ones, as their jobs run them (ADR-20261208-4d3b, change E)."""
+    stack_projects = stack_projects or {}
     found = commands(root, detection, adopted_linters, lint_mode)
+    if "." in stack_projects:  # a Go or Rust root: its own commands, a Makefile's targets still first
+        runs = ci.stack_runs(stack_projects["."])
+        targets = make_targets(root)
+        own_runs = {kind: [f"make {kind}"] if kind in targets else runs[kind] for kind in _KINDS}
+        found = {**own_runs, "check": found["check"]}
     projects = list(projects or [])
-    at_root = root_project(root, detection)
+    at_root = root_project(root, detection) or "." in stack_projects
     if projects and found["test"][0].endswith(" pytest"):  # their own jobs test them: from here they can't import
         found["test"] = [" ".join([found["test"][0], *(f"--ignore={folder}" for folder in projects)])]
     found_here = [p.path for p in detection.projects if p.path != "." and p.kind == "python"]
-    own = _project_commands(root, projects or ([] if at_root else found_here))
+    own = _project_commands(root, projects or ([] if at_root else found_here), stack_projects)
     root_lines = at_root or not own  # with nothing better, the root's commands, as before (review P10-T01)
     listed = [
         *([f"- Install: {_code(found['install'])}"] if found["install"] and root_lines else []),
@@ -342,7 +367,9 @@ def project_lint(root: Path, folder: str) -> tuple[str, list[str]]:
 _KINDS = ("install", "test", "lint")
 
 
-def _project_commands(root: Path, projects: list[str]) -> dict[str, dict[str, list[str]]]:
+def _project_commands(
+    root: Path, projects: list[str], stack_projects: dict[str, ci.Project] | None = None
+) -> dict[str, dict[str, list[str]]]:
     """Each listed project's install, test and lint commands, run from the repository's root with `--directory`: what
     its jobs run in its folder. A project uv doesn't install (Poetry's, or one with no `[project]`) gets what it uses,
     in a subshell that enters its folder, so the next command still starts at the root (review P10-T01; Copilot on PR
@@ -351,6 +378,13 @@ def _project_commands(root: Path, projects: list[str]) -> dict[str, dict[str, li
     own: dict[str, dict[str, list[str]]] = {}
     for folder in projects:
         if not ci.valid_folder(folder):
+            continue
+        if folder in (stack_projects or {}):  # Go and Rust: where their jobs run, a Cargo member from its workspace
+            project = (stack_projects or {})[folder]
+            where = project.workdir
+            runs = ci.stack_runs(project)
+            own[folder] = {kind: [run if where == "." else f"(cd {where} && {run})" for run in runs[kind]]
+                           for kind in _KINDS}  # fmt: skip
             continue
         install, _ = ci.install_command(root, folder)
         if install is None or not install.startswith("uv sync"):
@@ -861,7 +895,8 @@ def _services(ctx: _Context, services: list[str]) -> str:
         found = _project_spec(ctx, project)
         lines.append(f"- [`{project}`]({project}/{found.path or specs.DEFAULT}): (what it does, in one line)")
     for project in ctx.detection.projects:
-        if project.path != "." and project.path not in services and project.kind != "python":
+        member = project.kind == "rust" and ci.cargo_workspace(ctx.root, project.path)  # its workspace's (P12-D10)
+        if project.path != "." and project.path not in services and project.kind != "python" and not member:
             lines.append(f"- `{project.path}` ({project.kind}): (what it does, in one line)")
     return "\n".join(lines)
 
@@ -1465,6 +1500,22 @@ def _check_job_names(inputs: ci.Inputs) -> None:
             if name in taken:
                 raise UsageError(f"--projects: {project.folder} and {taken[name]} would both have a job named {name}")
             taken[name] = project.folder
+
+
+def _stack_projects(ctx: _Context) -> dict[str, ci.Project]:
+    """The Go and Rust projects, the root's (".") and each listed one, as `_ci` gives them jobs: the commands
+    AGENTS.md lists are the ones CI runs (ADR-20261208-4d3b, change E)."""
+    found: dict[str, ci.Project] = {}
+    root, _ = _root_other(ctx, ci.install_command(ctx.root)[0], ctx.listed)
+    if root is not None:
+        found["."] = root
+    recorded = ctx.state.project_inputs if ctx.state else {}
+    for folder in ctx.listed:
+        stack = ci.stack_of(ctx.root, folder)
+        if stack in ("go", "rust"):
+            old = ci.Project.from_inputs(folder, recorded[folder]) if folder in recorded else None
+            found[folder] = _stack_project(ctx, folder, str(stack), old, ctx.listed)[1]
+    return found
 
 
 def _root_other(ctx: _Context, install: str | None, listed: list[str]) -> tuple[ci.Project | None, list[Action]]:
@@ -3271,7 +3322,8 @@ def make_plan(
     ctx.projects_changed = projects is not None and set(listed) != set(state.projects_listed if state else [])
     # the commands once the listed projects are known: each one's own, and the root's tests without them (the
     # services trial, 2026-12-06)
-    computed = compute_values(root, detection, adr_dir, progress_dir, kept, lint_mode, found_spec.name, ctx.listed)
+    computed = compute_values(root, detection, adr_dir, progress_dir, kept, lint_mode, found_spec.name, ctx.listed,
+                              _stack_projects(ctx))  # fmt: skip
     computed.update(branches.wording(ctx.default_branch, ctx.protected))  # every render has them (P9-D05 point 1)
     computed.update(_service_wording(docs_on, found_spec.name))  # review P10-D, change A.5
     checker = typecheck if typecheck is not None else (state.typecheck if state else None)

@@ -1561,6 +1561,18 @@ def cargo_runs(project: Project) -> dict[str, list[str]]:
             "test": [f"cargo test{pick}{locked}"]}  # fmt: skip
 
 
+def stack_runs(project: Project) -> dict[str, list[str]]:
+    """A Go or Rust project's install, test and lint commands for AGENTS.md and CONTRIBUTING.md, as its jobs run them,
+    from where they run (`project.workdir`; ADR-20261208-4d3b, change E). Go's gradual lint names the base branch as a
+    placeholder, so "What's left" never runs it as written."""
+    if project.stack == "go":
+        lint = "golangci-lint run" + (" --new-from-rev=<base branch>" if project.lint == "gradual" else "")
+        return {"install": ["go mod download"], "test": ["go test ./..."], "lint": ["gofmt -l .", lint]}
+    runs = cargo_runs(project)
+    build = runs["test"][0].replace("cargo test", "cargo build", 1)
+    return {"install": [build], "test": runs["test"], "lint": runs["lint"]}
+
+
 def _rust_jobs(store: TemplateStore, version: int, inputs: Inputs, project: Project, name: str) -> list[str]:
     """A Rust project's lint (rustfmt and clippy, required or advisory), test (its MSRV and the pinned stable, or its
     own toolchain) and macOS test jobs (change B)."""
