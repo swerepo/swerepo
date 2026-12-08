@@ -1107,6 +1107,15 @@ RUST_LINT_CONFIGS = ("rustfmt.toml", ".rustfmt.toml", "clippy.toml", ".clippy.to
 TOOLCHAIN_FILES = ("rust-toolchain.toml", "rust-toolchain")
 
 
+PYTHON_GITIGNORE = 2  # the newest .gitignore block a repository without Go or Rust is given (review P12-D11)
+
+
+def gitignore_version(detection: Detection) -> int:
+    """`security/gitignore`'s version for this repository: @3, with Rust's and Go's build output, only when it has a
+    Go or Rust project, so a Python repository's block never churns (review P12-D11)."""
+    return 3 if {p.kind for p in detection.projects} & {"go", "rust"} else PYTHON_GITIGNORE
+
+
 def stack_of(root: Path, folder: str) -> str | None:
     """The stack of the project in `folder`: Python first (a `pyproject.toml`, or one CI can install), then Go, then
     Rust, as detection orders them; None when it has none of them."""

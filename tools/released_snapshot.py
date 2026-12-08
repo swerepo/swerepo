@@ -32,6 +32,14 @@ PIP_EDITABLE = ci.Project("tools/etl", "uv venv && uv pip install -r requirement
                           "uv pip install ruff==0.17.6 pytest==9.2.0", ["3.12"], "ruff")  # fmt: skip
 TYPED_PROJECT = ci.Project("services/api", "uv sync --locked", ["3.12", "3.13", "3.14"], "ruff", typecheck_add=True,
                            typecheck_args=".")  # fmt: skip
+# Phase 12 (ADR-20261208-4d3b): Go and Rust, strict and gradual, at the root and listed, a Cargo workspace's member
+GO_ROOT = ci.Project(".", "", [], "strict", stack="go", locked=True)
+GO_SERVICE = ci.Project("services/go-api", "", [], "gradual", stack="go")
+RUST_ROOT = ci.Project(".", "", [], "strict", stack="rust", msrv="1.80", locked=True, exclude=["billing"],
+                       fmt_packages=["api", "core"])  # fmt: skip
+RUST_MEMBER = ci.Project("services/billing", "", [], "strict", stack="rust", locked=True, crate="billing",
+                         cargo_root=".")  # fmt: skip
+RUST_CLI = ci.Project("cli", "", [], "gradual", stack="rust", msrv="1.75", toolchain_file=True)
 
 
 def _workflows() -> list[ci.Inputs]:
@@ -74,6 +82,12 @@ def _workflows() -> list[ci.Inputs]:
         ci.Inputs("main", POETRY_INSTALL, base.python, "ruff", typecheck="pyright",
                   typecheck_pin=ci.TOOL_PINS["pyright"], typecheck_advisory=True, typecheck_add=True,
                   projects=[PIP_PROJECT], protected=["develop"]),
+        # Phase 12: a Go root, a Rust workspace root with a listed member, and no root with Rust, Go and Python
+        ci.Inputs("main", "", [], "strict", root_other=GO_ROOT),
+        ci.Inputs("main", "", [], "strict", projects=[RUST_MEMBER], root_other=RUST_ROOT, copilot_review=True),
+        ci.Inputs("main", "", [], "ruff", swerepo="uvx swerepo==0.5.0", projects=[RUST_CLI, GO_SERVICE, PROJECT],
+                  root=False, typecheck="ty", typecheck_pin=ci.TOOL_PINS["ty"], protected=["develop"]),
+        ci.Inputs("main", "uv sync --locked", base.python, "ruff", projects=[GO_SERVICE]),
     ]  # fmt: skip
 
 
@@ -119,6 +133,8 @@ def _inputs(template_id: str) -> list[dict[str, str]]:
         ]
     if template_id == github.DEPENDABOT_V3:  # one ecosystem or both, one folder or several (review P10-D13)
         return [rebuild.dependabot_inputs(folders) for folders in _dependabot()]
+    if template_id == github.DEPENDABOT_V4:  # Go and Rust, alone and beside Python (ADR-20261208-4d3b)
+        return [rebuild.dependabot_inputs(folders, every=True) for folders in _dependabot_v4()]
     return [rebuild.github_inputs(settings) for settings in _settings()]
 
 
@@ -132,10 +148,20 @@ def _dependabot() -> list[dict[str, list[str]]]:
     ]
 
 
+def _dependabot_v4() -> list[dict[str, list[str]]]:
+    return [
+        {"gomod": ["/"]},
+        {"cargo": ["/"]},
+        {"uv": ["/"], "cargo": ["/"]},
+        {"gomod": ["/services/api"], "cargo": ["/cli"]},
+        {"uv": ["/", "/services/orders"], "pip": ["/services/legacy"], "gomod": ["/services/api", "/services/web"]},
+    ]
+
+
 def assembled_ids(store: TemplateStore) -> list[str]:
     """Template ids whose render is put together in code: the `github` builders, every `ci/workflow` and
     `ci/pyproject` version."""
-    ids = set(github.BUILDERS) | {github.DEPENDABOT_V3}
+    ids = set(github.BUILDERS) | {github.DEPENDABOT_V3, github.DEPENDABOT_V4}
     for family in (ci.WORKFLOW, ci.PYPROJECT):
         component, name = family.split("/")
         ids |= {f"{family}@{v}" for v in store.versions(component, name)}

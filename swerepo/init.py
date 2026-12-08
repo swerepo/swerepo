@@ -1791,7 +1791,12 @@ def _security(
         written = (command, main) if workflow.verb in WRITTEN else None
     else:
         actions.append(Action(c, NOTE, None, f"{standard.PRIVACY_WORKFLOW} not written: {note}"))
-    actions.append(_managed_block(ctx, c, ".gitignore", "security/gitignore"))
+    fits = [v for v in ctx.store.versions("security", "gitignore") if v <= ci.gitignore_version(ctx.detection)]
+    ignore = ctx.store.get(f"security/gitignore@{fits[-1]}") if fits else ctx.store.latest("security", "gitignore")
+    ignore_render = (ignore.id, ignore.render(ctx.values))
+    ignored = _managed_block(ctx, c, ".gitignore", "security/gitignore", render=ignore_render,
+                             inputs=rebuild.used(ignore, ctx.values))  # fmt: skip
+    actions.append(_rewrite_block_if_asked(ctx, ignored, ignore_render, ctx.projects_changed))  # review P12-D18.3
     recorded = ctx.state.privacy_allow_paths if ctx.state else []
     allowed = [path for path in ctx.allow_privacy if path not in recorded]  # what this run adds (change 2)
     hits = privacy.scan(ctx.root, [*recorded, *allowed])
@@ -2585,35 +2590,54 @@ def _pip_files(folder: Path) -> bool:
 
 
 def _dependabot_folders(ctx: _Context) -> dict[str, list[str]]:
-    """Each Python ecosystem's folders for Dependabot (review P10-D03 point 2, P10-D13 point 2). With no listed
-    project, what 0.2.0 wrote: `uv` with a root `uv.lock`, else `pip`, on `/`. With listed projects, a folder with a
-    `uv.lock` is `uv`; one with Python's other files (`pyproject.toml`, `setup.py`, `setup.cfg`, `Pipfile`,
-    `requirements*.txt`) and no `uv.lock` is `pip`, unless the root's uv workspace covers it; `/` only when the root
-    has that ecosystem's files."""
+    """Each ecosystem's folders for Dependabot (review P10-D03 point 2, P10-D13 point 2; ADR-20261208-4d3b, change C).
+    Python: with no listed project, what 0.2.0 wrote, `uv` with a root `uv.lock`, else `pip`, on `/` (a root with Go
+    or Rust and no Python file gets none); with listed projects, a folder with a `uv.lock` is `uv`, a member of a uv
+    workspace is its workspace's folder, and one with Python's other files (`pyproject.toml`, `setup.py`,
+    `setup.cfg`, `Pipfile`, `requirements*.txt`) is `pip`; `/` only when the root has that ecosystem's files. Go:
+    each module, the root's and each listed one. Rust: the root with a `Cargo.toml`, and each listed crate, a Cargo
+    workspace's member as its workspace's folder (one `Cargo.lock`), each folder once (review P12-D24 point 3)."""
     root = ctx.root
-    if not ctx.listed:
-        return {"uv" if (root / "uv.lock").is_file() else "pip": ["/"]}
-    folders: dict[str, list[str]] = {"uv": [], "pip": []}
+    folders: dict[str, list[str]] = {name: [] for name in github.ECOSYSTEMS}
+
+    def add(ecosystem: str, folder: str) -> None:
+        where = "/" if folder == "." else f"/{folder}"
+        if where not in folders[ecosystem]:
+            folders[ecosystem].append(where)
+
     root_uv = (root / "uv.lock").is_file()
+    other = [name for name in ("go.mod", "Cargo.toml") if (root / name).is_file()]
     if root_uv:
-        folders["uv"].append("/")
-    elif _pip_files(root):
-        folders["pip"].append("/")
+        add("uv", ".")
+    elif _pip_files(root) or not (other or ctx.listed):  # no manifest at all: pip on `/`, as 0.2.0 wrote
+        add("pip", ".")
+    if "go.mod" in other:
+        add("gomod", ".")
+    if "Cargo.toml" in other:
+        add("cargo", ".")
     for project in ctx.listed:
         folder = root / project
-        if (folder / "uv.lock").is_file():
-            folders["uv"].append(f"/{project}")
-        elif root_uv and ci.workspace_root(root, folder) == root:
-            continue  # the root's uv.lock covers it: a member of its workspace, as uv reads it (review P10-F04)
+        stack = ci.stack_of(root, project)
+        if stack == "go":
+            add("gomod", project)
+        elif stack == "rust":
+            add("cargo", ci.cargo_workspace(root, project) or project)
+        elif (folder / "uv.lock").is_file():
+            add("uv", project)
+        elif (workspace := ci.workspace_root(root, folder)) is not None and (workspace / "uv.lock").is_file():
+            add("uv", workspace.relative_to(root).as_posix() or ".")  # its workspace's lock (P10-F04)
         elif _pip_files(folder):
-            folders["pip"].append(f"/{project}")
+            add("pip", project)
     return folders
 
 
 def _dependabot_file(ctx: _Context) -> tuple[tuple[str, str], dict[str, str]]:
     """`.github/dependabot.yml`'s render and inputs: `github/dependabot@2` while one Python entry on `/` says it all,
-    as 0.2.0 wrote it (so a single project's file never churns), else `github/dependabot@3` built in code."""
+    as 0.2.0 wrote it (so a single project's file never churns), `github/dependabot@3` built in code for Python's
+    other shapes, and `@4` only with a Go or Rust folder (ADR-20261208-4d3b, change C)."""
     folders = _dependabot_folders(ctx)
+    if folders["gomod"] or folders["cargo"]:
+        return (github.DEPENDABOT_V4, github.dependabot_v4(folders)), rebuild.dependabot_inputs(folders, every=True)
     python = [(name, listed) for name, listed in folders.items() if listed]
     if len(python) == 1 and python[0][1] == ["/"]:
         template = ctx.store.get(f"{github.DEPENDABOT_TEMPLATE}@2")

@@ -170,14 +170,19 @@ def _refs(text: str | None, default: list[str]) -> list[str]:
     return found
 
 
-def dependabot_inputs(folders: dict[str, list[str]]) -> dict[str, str]:
-    """`github/dependabot@3`'s inputs: each Python ecosystem's folders, as JSON lists (review P10-D13)."""
-    return {name: json.dumps(folders.get(name) or [], separators=(",", ":")) for name in github.PYTHON_ECOSYSTEMS}
+def dependabot_inputs(folders: dict[str, list[str]], *, every: bool = False) -> dict[str, str]:
+    """`github/dependabot@3`'s inputs: each Python ecosystem's folders, as JSON lists (review P10-D13); `every`, @4's:
+    Go's and Rust's too (ADR-20261208-4d3b)."""
+    names = github.ECOSYSTEMS if every else github.PYTHON_ECOSYSTEMS
+    return {name: json.dumps(folders.get(name) or [], separators=(",", ":")) for name in names}
 
 
 def dependabot_from(inputs: Mapping[str, str]) -> dict[str, list[str]]:
+    """The folders from @3's or @4's inputs: Go's and Rust's are none when absent, so @3's records read as before."""
     folders = {}
-    for name in github.PYTHON_ECOSYSTEMS:
+    for name in github.ECOSYSTEMS:
+        if name not in github.PYTHON_ECOSYSTEMS and name not in inputs:
+            continue
         found = json.loads(inputs[name])
         if not isinstance(found, list) or not all(isinstance(f, str) and f.startswith("/") for f in found):
             raise ValueError(f"{name}: not a list of folders")
@@ -203,6 +208,8 @@ def rebuild(store: TemplateStore, template_id: str, inputs: Mapping[str, str]) -
             return github.render(name, _github_from(inputs), template_id)[1]
         if template_id == github.DEPENDABOT_V3:
             return github.dependabot_v3(dependabot_from(inputs))
+        if template_id == github.DEPENDABOT_V4:
+            return github.dependabot_v4(dependabot_from(inputs))
         return store.get(template_id).render(inputs)
     except (TemplateError, KeyError, ValueError, TypeError):
         return None

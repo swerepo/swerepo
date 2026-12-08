@@ -1890,7 +1890,7 @@ def _record(ctx: Context, kind: str, path: str, record: Record, component: str, 
         if github.is_builder(record.template):  # JSON built in Python, versioned like a template (ADR-4e40)
             latest = [int(github.latest(name).rsplit("@", 1)[1])]
         else:
-            latest = _applicable(store, component, name, record)
+            latest = _applicable(store, component, name, record, ctx)
     except TemplateError:
         latest = []
     if not latest:
@@ -1901,10 +1901,13 @@ def _record(ctx: Context, kind: str, path: str, record: Record, component: str, 
     return _ok(component, item, f"{label} (current{pins})", path)
 
 
-def _applicable(store: TemplateStore, component: str, name: str, record: Record) -> list[int]:
+def _applicable(store: TemplateStore, component: str, name: str, record: Record, ctx: Context) -> list[int]:
     """The template's versions up to the newest that fits what the record was rendered for: a Python-only workflow's
-    newest is workflow@5, whatever newer one Go and Rust brought (ADR-20261208-4d3b)."""
+    newest is workflow@5, and a Python repository's .gitignore block @2, whatever newer one Go and Rust brought
+    (ADR-20261208-4d3b, review P12-D11)."""
     versions = store.versions(component, name)
+    if f"{component}/{name}" == "security/gitignore":
+        return [v for v in versions if v <= ci.gitignore_version(ctx.detection)]
     if f"{component}/{name}" == ci.WORKFLOW and record.inputs is not None:
         try:
             newest = ci.workflow_version(rebuild.workflow_from(record.inputs))
