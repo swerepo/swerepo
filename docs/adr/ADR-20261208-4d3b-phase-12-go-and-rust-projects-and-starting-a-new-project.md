@@ -55,9 +55,16 @@ Accepted after Gemini's design review (P12-D, five rounds), revised after round 
 - **`--yes` alone starting a Python project, as it runs `git init`.** `git init` has one answer; a project needs a stack, and a script or agent that wanted Go, Rust or no code would have files to delete.
 - **`uv init --bare` for a new project.** It writes no package, so the starter test has nothing to import and pytest exits 5 ("no tests ran").
 
+## As built
+
+Built on `phase-12/design` after the design commit 76a557d, one commit per change; `CODE_REVIEW.md` (code review P12-F) has the details. Where the build differs from the design:
+- **The questions with `--start` in a terminal:** the components' own questions (editors, code owner, SeamSpec) are asked on the plan made before the starters run, and one `Apply?` covers the starters and the components; the plan is made again afterwards against the projects now there.
+- **`[projects] services_folder` has no flag:** the command the menu's answers equal leaves it out; `swerepo add service --folder` gives a whole path instead.
+- **The workspace's manifest** is read as bytes, so a CRLF manifest keeps its line endings, and one edited while a starter runs stops the start before anything moves in (found by the replacement rule's test).
+
 ## Enforced Invariants
 
-`inv_5201541f` (init never edits a file it didn't write) is superseded in the build by a rule with one more exception: an explicit start inside a workspace that existed before the run may insert one `members` item (or one `members` line where the table had none, or one `go.work` `use` line) and add the new member's entries to the lockfile, changing nothing already locked. Otherwise none yet. The build proposes rules for: each stack's CI commands (beside `inv_d60c0b08`), Dependabot's new ecosystems keeping the cooldown, and the new-project step (offered only with no project, nothing under `--dry-run`, a second `init` with nothing to do).
+`inv_5201541f` (init never edits a file it didn't write) is superseded in the build by a rule with one more exception: an explicit start inside a workspace that existed before the run may insert one `members` item (or one `members` line where the table had none, or one `go.work` `use` line) and add the new member's entries to the lockfile, changing nothing already locked. The build proposed `inv_c653e050` as that replacement (supersede requested), and for: each stack's CI commands (beside `inv_d60c0b08`), Dependabot's new ecosystems keeping the cooldown, and the new-project step (offered only with no project, nothing under `--dry-run`, a second `init` with nothing to do): `inv_1817f049`, `inv_dd0b2cab` and `inv_53a5d5ae`. The owner decides each in `seamspec review`.
 
 ## Consequences
 

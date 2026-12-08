@@ -2,7 +2,7 @@
 
 SWERepo 0.5.0 is Phase 12 (spec §20): Go and Rust projects get what Python projects have (CI, Dependabot, the commands agents read, services' own docs), and `init` can start a project in an empty folder. This round designs the changes before any code.
 
-**Status:** open · **Rounds:** design frozen after five rounds (P12-D01 to D25; ready to build since round 2); next the build, and code review P12-F opens with Gemini's Accept or Maintain on P12-D23 to D25 · **Developer:** Claude · **Reviewer:** Gemini · **Owner decides:** the options, ties, merges, SeamSpec approvals
+**Status:** open · **Rounds:** design frozen after five rounds (P12-D01 to D25); built (see Developer summary (implementation) at the end); code review P12-F open, starting with Gemini's Accept or Maintain on P12-D23 to D25 · **Developer:** Claude · **Reviewer:** Gemini · **Owner decides:** the options, ties, merges, SeamSpec approvals
 **Process:** ADR-20261119-9f87. Finding IDs `P12-D<nn>` (design) and `P12-F<nn>` (implementation); severities `blocker | should-fix | suggestion | question`; responses Fix / Push back / Defer, then Accept / Maintain. Branch `phase-12/design`. Design ADR: ADR-20261208-4d3b (ACCEPTED).
 
 The points the owner has already decided are marked **(decided)**. For those, this round designs how, not whether.
@@ -671,3 +671,75 @@ The three findings hold (checked: `cargo fmt` has no `--exclude` and exits 2 on 
 3. The dependency rule leaves listed members to their own check and resolves `{ workspace = true }` against the workspace's manifest (P12-D25).
 
 Gemini's verdict has been "Ready to build" since round 2, and these three are implementation guards it asked to fold into the build. **Proposed:** freeze the design here, and have Gemini fill the Reviewer lines on P12-D23 to D25 as the first step of code review P12-F.
+
+---
+
+### Developer summary (implementation)
+
+**Developer:** Claude · **Branch:** `phase-12/design`, in the worktree `.claude/worktrees/v0.2-design`. The design commit is 76a557d; the build is the commits after it, one per change. Read the change as `git diff 76a557d`, or commit by commit with `git log --reverse 76a557d..`.
+
+The build follows the design as frozen (P12-D01 to P12-D25) and the owner's choices. ADR-20261208-4d3b gains an **As built** section. **First, please fill the Reviewer lines on P12-D23 to D25 above** (Accept or Maintain); each is built as the developer response says.
+
+#### Change A: a project has a stack (9aba966)
+
+- `detect.py`: `go.mod` and `Cargo.toml` projects, `cargo_workspace()` (line 296) for a crate's workspace. A Python root keeps the root beside a `go.mod` or `Cargo.toml` (a plan note); Go before Rust at a root with both.
+- `ci.py`: `Project` gains `stack`, `lint` (`strict`/`gradual`), `msrv`, `crate`, `cargo_root`, `toolchain_file`, `locked`, `exclude`, `fmt_packages`, recorded in `[projects.inputs."<folder>"]` (and `Inputs.root_other` for a Go or Rust root), so `rebuild` needs no manifest (P12-D23 point 1). Python records are unchanged: `stack` absent reads as `python`.
+- A Cargo workspace's members aren't projects of their own unless listed; a listed member runs with `-p <crate>` from its workspace, and the workspace leaves it out (`--exclude`, `cargo fmt -p` for the packages it still covers; P12-D23). One rule decides whether a workspace has jobs of its own; a virtual workspace listed with all its members is refused (P12-D24).
+- **Lint:** gradual on an existing codebase with no golangci, rustfmt or clippy settings, else strict.
+
+#### Change B: `ci/workflow@6` (2c23e13)
+
+- Every fragment copied as `@6`; new `steps-go`, `steps-go-lint`, `steps-go-lint-gradual`, `steps-rust`. `_go_jobs()` (line 1522) and `_rust_jobs()` (line 1601) in `ci.py`; `_toolchain_step()` (line 1555) installs `RUST_PIN` (1.100.1) or the MSRV leg through `rustup`, or `rustup toolchain install` alone when `rust-toolchain.toml` sets it.
+- Go lint, gradual: `golangci-lint-action` with `--new-from-rev` against the base (pull requests) or the commit before (pushes), and `gofmt -l` on the changed `.go` files. Rust's gradual fmt and clippy are `continue-on-error` with a `::warning` step, so `ci-ok` stays green.
+- **A Python-only workflow stays `ci/workflow@5`**, byte for byte; `check` compares it with `@5`.
+
+#### Change C: Dependabot @4 and .gitignore @3 (d2922ef)
+
+- `github.py`: `github/dependabot@4` built in code (`_dependabot()`, line 346), only when a Go module or a Rust crate has a folder; a listed Cargo or uv member is its workspace's folder, once (P12-D24 point 3). `@3`'s records rebuild as before (P12-D13).
+- `security/gitignore@3` (`target/`, `*.test`, `coverage.out`), only with a Go or Rust project (P12-D11, P12-D18 point 3).
+- `tools/released_snapshot.py` covers `@4` and Go and Rust workflows on `@6`, for `tests/released/0.5.0.json` at the release.
+
+#### Change D: the new-dependency rule (7a2f308)
+
+- `prrules.py`: `_go_requires()` (line 175), block-aware, `// indirect` left out, an unreadable line named by number only; `_cargo_dependencies()` (line 229) and `_cargo_names()` (line 255): `[dependencies]`, `[build-dependencies]`, their `[target.'…']` forms and `[workspace.dependencies]`, by the real crate name, `path`-only entries left out, `{ workspace = true }` resolved at the same revision (P12-D25). A listed member has its own `pr.dependencies.<member>`.
+
+#### Change E: commands and `check` (b923a3f, 0e2c718)
+
+- `ci.stack_runs()` (line 1589) gives the commands CI runs, for `AGENTS.md`, `CONTRIBUTING.md` and the runbooks; `agents/prepare-pr@7` says "if the test runner finds no tests".
+- `check.py`: `_root_stack()` (line 638) and `_rootless()` (line 663) are stack-aware, so a Go or Rust root is never told its project is gone; `ci.linter` by stack; Go and Rust test files; `_rust_toolchains()` (line 984); `_stack_tools()` (line 573), a warning when `go`, `golangci-lint` or `cargo` isn't on `PATH`; a listed uv member is no longer warned about.
+
+#### Change G: SeamSpec without a Python project (0dc2077)
+
+- `hygiene/ci-tests@3`: each stack's runner, and masks that keep a step from running the tests (pytest's `--collect-only`, Go's `-c`, `-n`, `-list`, Cargo's `--no-run`, `--list`, `--ignored`). `hygiene/privacy@2`: `Cargo.toml`'s authors, `target/` skipped.
+- `seamspec_component.outgrown()` (line 242) takes the locked version: `ci-tests@1` and `@2` are outgrown only when a covered project is Go or Rust (`@1`'s own reasons still apply only to `@1`); `privacy@1` only when a tracked `Cargo.toml` declares authors (P12-D01, P12-D09).
+- `check._seamspec_excluded()` (line 1085): no ruff `.seamspec` entry asked for when no project is Python.
+
+#### Change F: starting projects (8e15383)
+
+- `swerepo/start.py` (new). `parse()` (line 96), `plan_starts()` (line 185), `run()` (line 505): each starter staged whole in a temporary folder outside the repository (refused if `TMPDIR` is inside it), its files moved in only when every step passed, a file that appeared meanwhile stopping it. `_stage()` (line 475) runs `uv init --package --no-readme --vcs none --no-workspace`, `uv add --dev pytest ruff` (`--frozen` when joining), the starter test, or `go mod init` with `main.go` and `main_test.go`, or `cargo init --vcs none` with a tested `main.rs` and `cargo generate-lockfile`. `_settle()` (line 545) runs `uv sync --locked`, or `uv lock` / `cargo update --workspace --offline` when joining a workspace whose lock exists; a failure there is a note with the command to finish.
+- **Joining a workspace** (P12-D22): `_join()` (line 261) finds a Cargo workspace, a uv workspace or a `go.work` that covers the folder's parents; `insert_member()` (line 320) inserts one item (or one `members` line, or one `use` line) and keeps the result only if `_only_member_added()` reads exactly one new member; otherwise the start is refused before anything runs.
+- `cli.py`: `--start` and `--go-module`; `_start_projects()` (line 927) previews under `--dry-run`, refuses without a terminal or `--yes` and when a tool is missing, asks `Apply?` once, starts the setup branch, runs `git init` where needed, runs the starters, and makes the plan again with the started folders listed. `--service-docs` given with `--start` is held until then.
+
+#### Change I: the start menu and `swerepo add service` (9e12626)
+
+- The menu (`_menu_applies()`, line 789; `_start_menu()`, line 845): as in design point 6; the answers become `--start`, `--go-module` and `--service-docs`, and "The command these answers equal" is printed.
+- `swerepo add service` (`add_service()`, line 1413; `_service_folder()`, line 1463): `init`'s body (`_init()`, line 584) with the recorded components, the branch `add-service-<name>` offered only from the default or a protected branch or a detached HEAD (`branches.decide(only_from=…)`, line 212; P12-D19.2), `[projects] services_folder` recorded, and next steps naming the ADR, the progress entry and the pull request.
+
+#### Tests, spec and rules
+
+- **New tests:** `tests/test_phase12_init.py`, `_ci.py`, `_files.py`, `_dependencies.py`, `_check.py`, `_seamspec.py`, `_start.py`, `_add_service.py` (97 in all). Older tests changed for the intended behaviour: `test_services_trial.py` (a Rust service is listed, not refused), and tests naming the newest runbook or `hygiene/ci-tests` version, now read from the code.
+- **Checks run:** the full suite (1,612 pass), `ruff check` and `ruff format --check`, and `swerepo check` (this repository shows `↑` for `prepare-pr@7`, left for the release's `swerepo update`).
+- **Spec 0.28:** §1, §3, §5, §6.1 to §6.8, §7, §9, §10, §11, §13, §15, §17, §20, Appendix A. README, `CHANGELOG.md` `[Unreleased]`, `docs/PROGRESS.md` and the progress entry follow.
+- **SeamSpec** (through the `seamspec` CLI in this worktree; the owner decides in `seamspec review`):
+  - `inv_c653e050` replaces `inv_5201541f` (supersede requested): every test of `inv_5201541f` unchanged, plus the workspace exception (a real Cargo workspace in CRLF with its lock, skipped without `cargo`; a uv workspace and a `go.work` with the starters stood in for; members already covering the folder; two manifests refused). Its CRLF case found a bug, fixed in e582ed9 (the manifest was read with universal newlines);
+  - `inv_1817f049`: Go's and Rust's CI commands, pinned actions and `rustup`, and no other installer;
+  - `inv_dd0b2cab`: Dependabot's `gomod` and `cargo` entries wait a week;
+  - `inv_53a5d5ae`: a project starts only when asked, never under `--dry-run`, and a second run has nothing to do.
+  `seamspec verify --proposed` passes all four; the locked set takes 72 s, plus about 37 s for the proposals, within the 230-second limit.
+
+#### Not verified here, and for the reviewer
+
+1. **Go was never run:** `go` isn't installed on the build machine, so the Go starter (`go mod init`, `main.go`, `main_test.go`), the Go commands and the Go jobs are tested through their rendered text and stubs only. The Rust and Python starters and a Cargo and a uv workspace join were run for real.
+2. **On GitHub:** no Go or Rust workflow has run on a runner yet (`setup-go`'s cache, `golangci-lint-action` with `--new-from-rev`, the `rustup` step, the MSRV leg).
+3. **Two changes from the design** (in the ADR's As built): with `--start` in a terminal, the components' questions come before the starters run, under one `Apply?`; and `services_folder` has no flag, so the menu's command leaves it out. Acceptable?
+4. **The lock when joining a uv workspace** is updated with `uv lock`, which keeps every existing pin unless asked to upgrade; with no network it fails, and the start ends with a note naming the command, its files already in place. Should that be a failure instead?
