@@ -82,3 +82,4 @@ To propose once the code works: `check` never writes to GitHub (only GET request
 - A repository's rules live in its history as reviewable JSON. A person may edit them, and the next `init` or `update` applies the committed file.
 - A repository on a plan where rulesets aren't enforced still gets the files. `check` can't tell the plan from the repository alone, so it says so (`?`) rather than guess.
 - `swerepo threads` makes the runbooks' "answer every thread" step one command.
+- *Amended by ADR-20261126-df4d:* the GitHub step also turns on Dependabot alerts and security updates (`PUT repos/<repo>/vulnerability-alerts`, `PUT repos/<repo>/automated-security-fixes`, no body), each shown and asked like the ruleset, and waits with it until `swerepo-ci.yml` with `ci-ok` is on the default branch.

@@ -30,6 +30,10 @@ LOCKFILES = frozenset({
 })  # fmt: skip
 _TRAILER = re.compile(r"^\s*progress:\s*none\s*$", re.IGNORECASE | re.MULTILINE)
 
+# What fixes a pull-request rule: the person's step, never `init` (ADR-20261125-5f22 point 5, review P8-A09)
+PROGRESS = "add a progress entry, or the commit trailer Progress: none"
+ADR = "record an ADR (swerepo adr new)"
+
 
 def _worktree_diff(ctx: Context, merge_base: str) -> str | None:
     """`git diff --name-status` of the working tree against the merge base, run on a copy of the index;
@@ -92,6 +96,43 @@ def _dependencies(text: str | None) -> tuple[set[str], list[str]]:
     return names, bad
 
 
+def _new_dependencies(
+    ctx: Context, merge_base: str, project: str, adr: bool, ok, missing, scoped: bool = False
+) -> list[Finding]:
+    """New runtime dependencies in `<project>/pyproject.toml` (the root's for ""), each needing an ADR (spec §6.5)."""
+    c, path = "pr", f"{project}/pyproject.toml" if project else "pyproject.toml"
+    item = f"pr.dependencies.{project}" if project else "pr.dependencies"
+    old, _ = _dependencies(ctx.git("show", f"{merge_base}:{path}"))
+    new, bad = _dependencies(ctx.read(path))
+    found = [Finding(c, item, UNKNOWN, f"can't read dependencies: {e}", path) for e in bad]
+    added = sorted(new - old)
+    if added:
+        names = ", ".join(added)
+        where = f" in {project}" if project else ""
+        if adr:
+            found.append(ok(item, f"new dependency {names}{where} with an ADR", path))
+        else:
+            fix = f"record an ADR (swerepo adr new, or swerepo adr new --scope {project})" if scoped else ADR
+            found.append(missing(item, f"new dependency {names}{where} needs an ADR", path, fix))
+    return found
+
+
+def _pull_request_head(ctx: Context, base: str) -> str:
+    """The pull request's own tip. In CI the checkout is GitHub's merge of the pull request into its base (first
+    parent the base, second the pull request): that merge is GitHub's, not a commit on the pull request."""
+    parents = (ctx.git("rev-list", "--parents", "-n", "1", "HEAD") or "").split()
+    base_commit = (ctx.git("rev-parse", "--verify", "--quiet", f"{base}^{{commit}}") or "").strip()
+    return parents[2] if len(parents) == 3 and base_commit and parents[1] == base_commit else "HEAD"
+
+
+def _only_commits_by(ctx: Context, merge_base: str, base: str, author: str) -> bool:
+    """Whether every commit on the pull request, merges included, was authored by `author`, as git records a bot's
+    name (`dependabot[bot]`): a person's merge on the bot's branch counts, and can carry changes of its own
+    (Copilot on PR #16). Read-only; a git error counts as no, so the rules apply (review DB-F02)."""
+    names = ctx.git("log", "--format=%an", f"{merge_base}..{_pull_request_head(ctx, base)}")
+    return names is not None and all(name == author for name in names.splitlines() if name)
+
+
 def pr_findings(ctx: Context, *, base: str, author: str | None, skip_progress: bool) -> list[Finding]:
     c = "pr"
     if not ctx.detection.git.is_work_tree:
@@ -104,7 +145,8 @@ def pr_findings(ctx: Context, *, base: str, author: str | None, skip_progress: b
     state = ctx.state
     enforce = state.pr_enforce if state else True
     exempt = state.exempt_authors if state else list(DEFAULT_EXEMPT_AUTHORS)
-    if author and author in exempt:
+    # an exempt bot, alone on its branch: someone else's commit on it means the rules apply (review DB-F02)
+    if author and author in exempt and _only_commits_by(ctx, merge_base, base, author):
         return [Finding(c, "pr.skipped", NOT_CHOSEN, f"pull-request rules skipped: {author} is an exempt author")]
     changes = _changes(ctx, merge_base)
     if changes is None:
@@ -117,12 +159,22 @@ def pr_findings(ctx: Context, *, base: str, author: str | None, skip_progress: b
     def ok(item: str, message: str, path: str | None = None) -> Finding:
         return Finding(c, item, OK, message, path)
 
-    def missing(item: str, message: str, path: str | None = None) -> Finding:
-        return Finding(c, item, MISSING, message, path, blocking=enforce)
+    def missing(item: str, message: str, path: str | None, fix: str) -> Finding:
+        return Finding(c, item, MISSING, message, path, blocking=enforce, fix=fix)  # never init's (review P8-A09)
 
     found: list[Finding] = []
     progress_dir = str(ctx.adopted.get("progress_dir") or standard.PROGRESS_DIR).rstrip("/")
-    added_progress = [p for s, p in changes if s == "A" and p.startswith(progress_dir + "/") and p.endswith(".md")]
+    # with service docs on, an entry in the own progress folder of a listed project the change touches counts too
+    # (ADR-20261207-b1dd); an entry is a Markdown file right in the folder, as `swerepo progress` reads them (P10-T10)
+    services = ctx.state.service_adr_dirs() if ctx.state else {}
+    own = {project: standard.service_progress(ctx.root, project, adr)[1] for project, adr in services.items()}
+    # touched: changed outside its progress folder, or every change is inside it (a backfilled entry: P10-T13)
+    touched = [project for project, entries in own.items()
+               if any(p.startswith(f"{project}/") and not p.startswith(f"{entries}/") for _, p in changes)
+               or all(p.startswith(f"{project}/") for _, p in changes)]  # fmt: skip
+    folders = [progress_dir, *(own[project] for project in touched)]
+    added_progress = [p for s, p in changes
+                      if s == "A" and p.endswith(".md") and PurePosixPath(p).parent.as_posix() in folders]  # fmt: skip
     messages = ctx.git("log", "--format=%B", f"{merge_base}..HEAD") or ""
     if added_progress:
         found.append(ok("pr.progress", f"progress entry added ({added_progress[0]})", added_progress[0]))
@@ -131,27 +183,28 @@ def pr_findings(ctx: Context, *, base: str, author: str | None, skip_progress: b
             ok("pr.progress", f"no progress entry needed ({'--skip progress' if skip_progress else 'Progress: none'})")
         )
     else:
-        found.append(missing("pr.progress", f"no progress entry added in {progress_dir}/", progress_dir))
+        where = " or ".join(f"{folder}/" for folder in folders)
+        found.append(missing("pr.progress", f"no progress entry added in {where}", progress_dir, PROGRESS))
 
-    adr_dir = str(ctx.adopted.get("adr_dir") or standard.ADR_DIR).rstrip("/")
-    adr_changed = any(
-        s in ("A", "M")
-        and PurePosixPath(p).parent.as_posix() == adr_dir
-        and p.endswith(".md")
-        and PurePosixPath(p).name.lower() not in standard.NOT_ADRS
-        for s, p in changes
-    )
+    def adr_in(folder: str) -> bool:
+        folder = folder.rstrip("/")
+        return any(
+            s in ("A", "M")
+            and PurePosixPath(p).parent.as_posix() == folder
+            and p.endswith(".md")
+            and PurePosixPath(p).name.lower() not in standard.NOT_ADRS
+            for s, p in changes
+        )
 
-    old, _ = _dependencies(ctx.git("show", f"{merge_base}:pyproject.toml"))
-    new, bad = _dependencies(ctx.read("pyproject.toml"))
-    found.extend(Finding(c, "pr.dependencies", UNKNOWN, f"can't read dependencies: {e}", "pyproject.toml") for e in bad)
-    added = sorted(new - old)
-    if added:
-        names = ", ".join(added)
-        if adr_changed:
-            found.append(ok("pr.dependencies", f"new dependency {names} with an ADR", "pyproject.toml"))
-        else:
-            found.append(missing("pr.dependencies", f"new dependency {names} needs an ADR", "pyproject.toml"))
+    adr_changed = adr_in(str(ctx.adopted.get("adr_dir") or standard.ADR_DIR))
+
+    found.extend(_new_dependencies(ctx, merge_base, "", adr_changed, ok, missing))
+    # each listed project's own pyproject.toml, on its own: the root's ADR folder satisfies any project; a project's
+    # own folder only that project, and only while service docs are on (review P10-D03 point 4)
+    services = state.service_adr_dirs() if state else {}
+    for project in state.projects_listed if state else []:
+        own = project in services and adr_in(services[project])
+        found.extend(_new_dependencies(ctx, merge_base, project, adr_changed or own, ok, missing, project in services))
 
     recorded = state.files() if state else {}
     workflows = []
@@ -167,5 +220,5 @@ def pr_findings(ctx: Context, *, base: str, author: str | None, skip_progress: b
         if adr_changed:
             found.append(ok("pr.workflows", f"workflow change ({names}) with an ADR"))
         else:
-            found.append(missing("pr.workflows", f"workflow change ({names}) needs an ADR", workflows[0]))
+            found.append(missing("pr.workflows", f"workflow change ({names}) needs an ADR", workflows[0], ADR))
     return found

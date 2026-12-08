@@ -11,7 +11,7 @@ import os
 import re
 import tempfile
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -27,7 +27,17 @@ from swerepo.render import TEMPLATE_ID
 
 FILE_NAME = ".swerepo.toml"
 SUPPORTED_STANDARD = 1
-COMPONENTS = ("docs", "agents", "ci", "security", "github", "seamspec", "openspec", "release")
+# Standard 1's six components (ADR-20261124-152d): no `openspec`, no `release`.
+COMPONENTS = ("docs", "agents", "ci", "security", "github", "seamspec")
+# `[github]`'s true-or-false settings; `copilot_advisory` from Phase 10 (review P10-D01 point 4)
+GITHUB_FLAGS = ("applied", "copilot_review", "copilot_review_on_push", "copilot_advisory")
+# The hygiene rules SWERepo proposes as SeamSpec rules (spec §6.8, ADR-20261124-cd64).
+HYGIENE_RULES = ("privacy", "adr-index", "changelog", "ci-tests")
+# `[adopted]` keys that name a repository-relative path: two folders and the spec file (ADR-20261124-4d76).
+ADOPTED_PATHS = ("adr_dir", "progress_dir", "spec")
+# a listed project's own conventions, relative to the project (`[projects.adopted."<project>"]`, review P10-D03)
+PROJECT_ADOPTED_PATHS = ("adr_dir", "spec")
+_RULE_ID = re.compile(r"^inv_[0-9a-f]{8}$")
 MODES = ("solo", "team")
 DEFAULT_EXEMPT_AUTHORS = ("dependabot[bot]",)
 HEADER = "# Written by SWERepo (SWEREPO-SPEC §9). Commit this file. Settings may be edited; fingerprints may not."
@@ -39,11 +49,14 @@ class StateError(ValueError):
 
 @dataclass(frozen=True)
 class Record:
-    """What SWERepo wrote at a path: the template, the template's own output, and what was written."""
+    """What SWERepo wrote at a path: the template, the template's own output, and what was written. `inputs`: the
+    values that output was rendered from, so `update` can rebuild it even after `[values]` moved on (ADR-20261124-7afa
+    point 10); None for records written before it existed."""
 
     template: str
     rendered: str
     written: str
+    inputs: dict[str, str] | None = field(default=None, compare=False, hash=False)
 
 
 def check_path(path: object, *, key: str) -> str:
@@ -182,6 +195,41 @@ class State:
         return {} if inputs is None else {str(k): dict(v) for k, v in inputs.unwrap().items()}
 
     @property
+    def service_docs(self) -> bool:
+        """Each listed project keeps its own ADRs and spec (`[projects] service_docs`, review P10-D, change A)."""
+        projects = self.doc.get("projects")
+        return projects is not None and projects.get("service_docs") is True
+
+    @property
+    def service_docs_recorded(self) -> bool | None:
+        """`[projects] service_docs` as recorded, or None when it never was (the terminal asks once)."""
+        projects = self.doc.get("projects")
+        value = projects.get("service_docs") if projects is not None else None
+        return value if isinstance(value, bool) else None
+
+    @property
+    def project_adopted(self) -> dict[str, dict[str, str]]:
+        """A listed project's own ADR folder or spec, relative to the project (`[projects.adopted."<project>"]`)."""
+        projects = self.doc.get("projects")
+        adopted = projects.get("adopted") if projects is not None else None
+        return {} if adopted is None else {str(k): {str(n): str(v) for n, v in dict(t).items()}
+                                           for k, t in adopted.unwrap().items()}  # fmt: skip
+
+    def service_adr_dirs(self) -> dict[str, str]:
+        """With service docs on, each listed project's ADR folder, repository-relative: its own when recorded under
+        `[projects.adopted."<project>"]`, else `<project>/docs/adr` (review P10-D, change A)."""
+        if not self.service_docs:
+            return {}
+        adopted = self.project_adopted
+        return {p: f"{p}/{adopted.get(p, {}).get('adr_dir') or 'docs/adr'}" for p in self.projects_listed}
+
+    def own_service_adr_dirs(self) -> set[str]:
+        """The listed projects' ADR folders that are their own (`[projects.adopted."<project>"] adr_dir`),
+        repository-relative: followed as they are, with no index of SWERepo's unless they have one (review P10-F02)."""
+        adopted = self.project_adopted
+        return {f"{p}/{adopted[p]['adr_dir']}" for p in self.service_adr_dirs() if adopted.get(p, {}).get("adr_dir")}
+
+    @property
     def projects_not_covered(self) -> list[str]:
         """Project roots knowingly outside every required check (`[projects] not_covered`, spec §11)."""
         projects = self.doc.get("projects")
@@ -195,9 +243,63 @@ class State:
 
     @property
     def github(self) -> dict[str, Any]:
-        """`[github]`: applied, copilot_review, extra_required_checks (spec §9, §12)."""
+        """`[github]`: applied, copilot_review, copilot_review_on_push, copilot_advisory, extra_required_checks,
+        protected_branches (spec §9, §12)."""
         table = self.doc.get("github")
         return {} if table is None else table.unwrap()
+
+    @property
+    def seamspec_adopted(self) -> dict[str, str]:
+        """`[seamspec.adopted]`: hygiene rules a locked rule of the repository's own covers, by name (spec §9)."""
+        seamspec = self.doc.get("seamspec")
+        adopted = seamspec.get("adopted") if seamspec is not None else None
+        return {} if adopted is None else {str(k): str(v) for k, v in adopted.unwrap().items()}
+
+    @property
+    def seamspec_initialised(self) -> str | None:
+        """`[seamspec] initialised`: the SeamSpec version `seamspec init` last ran with here, apart from the CI pin, so
+        an upgrade that `update --yes` pinned still reruns `seamspec init` in a terminal (review P7-F07)."""
+        seamspec = self.doc.get("seamspec")
+        value = seamspec.get("initialised") if seamspec is not None else None
+        return None if value is None else str(value)
+
+    def set_seamspec_initialised(self, version: str) -> None:
+        _check_tool("seamspec.initialised", version)
+        self._table("seamspec")["initialised"] = version
+
+    @property
+    def seamspec_hosts(self) -> list[str] | None:
+        """`[seamspec] hosts`: the editors `seamspec init` last set up here (its `--hosts`), recorded only once it
+        succeeds, so an editor added while it waits is still set up later; None when not recorded (PR #23 review)."""
+        seamspec = self.doc.get("seamspec")
+        value = seamspec.get("hosts") if seamspec is not None else None
+        return None if value is None else [str(h) for h in value]
+
+    @property
+    def seamspec_declined(self) -> bool:
+        """`[seamspec] declined`: the person said no to SeamSpec in a terminal, so `init` leaves it out until
+        `--only seamspec` (review P8-S02)."""
+        seamspec = self.doc.get("seamspec")
+        return seamspec is not None and seamspec.get("declined") is True
+
+    def set_seamspec_declined(self, declined: bool) -> None:
+        if declined:
+            self._table("seamspec")["declined"] = True
+        elif "seamspec" in self.doc and "declined" in self.doc["seamspec"]:
+            del self.doc["seamspec"]["declined"]
+
+    def set_privacy_allow_paths(self, paths: list[str]) -> None:
+        """`[privacy] allow_paths`, as a person would write them (review P8-S, change 2)."""
+        _text_list(paths, key="privacy.allow_paths")
+        array = tomlkit.array()
+        array.extend(paths)
+        self._table("privacy")["allow_paths"] = array
+
+    def set_seamspec_hosts(self, hosts: list[str]) -> None:
+        _text_list(hosts, key="seamspec.hosts")
+        array = tomlkit.array()
+        array.extend(hosts)
+        self._table("seamspec")["hosts"] = array
 
     @property
     def tools(self) -> dict[str, str]:
@@ -224,7 +326,7 @@ class State:
 
     @property
     def adopted(self) -> dict[str, Any]:
-        """Existing conventions SWERepo follows (`[adopted]`): adr_dir, progress_dir, linters."""
+        """Existing conventions SWERepo follows (`[adopted]`): adr_dir, progress_dir, spec, linters."""
         table = self.doc.get("adopted")
         return {} if table is None else table.unwrap()
 
@@ -233,6 +335,13 @@ class State:
         """Whether pull-request rules fail `check --ci` (`[pr] enforce`; enforced when absent)."""
         pr = self.doc.get("pr")
         return True if pr is None else bool(pr.get("enforce", True))
+
+    @property
+    def started_new(self) -> bool:
+        """Whether SWERepo's first run here found no commits: pull-request rules recorded as enforced from the start,
+        with no warn-only date (`[pr] warn_since` is set only for a repository that already had history, spec §10)."""
+        pr = self.doc.get("pr")
+        return pr is not None and bool(pr.get("enforce", True)) and "warn_since" not in pr
 
     @property
     def exempt_authors(self) -> list[str]:
@@ -272,9 +381,9 @@ class State:
         self._table("agents")["hosts"] = array
 
     def set_adopted(self, name: str, value: str) -> None:
-        """Record an existing convention SWERepo follows (`[adopted] adr_dir` or `progress_dir`)."""
-        if name not in ("adr_dir", "progress_dir"):
-            raise StateError(f"adopted.{name}: not a folder setting")
+        """Record an existing convention SWERepo follows (`[adopted] adr_dir`, `progress_dir` or `spec`)."""
+        if name not in ADOPTED_PATHS:
+            raise StateError(f"adopted.{name}: not a path setting")
         self._table("adopted")[name] = check_path(value, key=f"adopted.{name}")
 
     def set_adopted_linters(self, linters: list[str]) -> None:
@@ -290,6 +399,23 @@ class State:
         array = tomlkit.array()
         array.extend(check_path(folder, key="projects.listed") for folder in folders)
         self._table("projects")["listed"] = array
+
+    def set_service_docs(self, on: bool) -> None:
+        """Record whether each listed project keeps its own ADRs and spec (`[projects] service_docs`)."""
+        self._table("projects")["service_docs"] = bool(on)
+
+    def set_project_adopted(self, project: str, name: str, value: str) -> None:
+        """Record a listed project's own ADR folder or spec, relative to it (`[projects.adopted."<project>"]`)."""
+        if name not in PROJECT_ADOPTED_PATHS:
+            raise StateError(f"projects.adopted.{name}: not a path setting")
+        check_path(project, key="projects.adopted")
+        projects = self._table("projects")
+        if "adopted" not in projects:
+            projects["adopted"] = tomlkit.table(is_super_table=True)
+        adopted = projects["adopted"]
+        if project not in adopted:
+            adopted[project] = tomlkit.table()
+        adopted[project][name] = check_path(value, key=f"projects.adopted.{name}")
 
     def set_project_inputs(self, inputs: dict[str, dict[str, Any]]) -> None:
         """Record each listed project's rendering inputs, replacing those of projects no longer listed."""
@@ -309,16 +435,26 @@ class State:
         self._table("projects")["inputs"] = table
 
     def set_github(self, name: str, value: bool | list[str]) -> None:
-        """Set one `[github]` setting: `applied` or `copilot_review` (true or false), `extra_required_checks`."""
-        if name in ("applied", "copilot_review") and isinstance(value, bool):
+        """Set one `[github]` setting: `applied`, `copilot_review`, `copilot_review_on_push` or `copilot_advisory`
+        (true or false),
+        `extra_required_checks` or `protected_branches` (lists of names; Phase 9)."""
+        if name in GITHUB_FLAGS and isinstance(value, bool):
             self._table("github")[name] = value
-        elif name == "extra_required_checks":
-            _text_list(value, key="github.extra_required_checks")
+        elif name in ("extra_required_checks", "protected_branches"):
+            _text_list(value, key=f"github.{name}")
             array = tomlkit.array()
             array.extend(value)  # type: ignore[arg-type]
             self._table("github")[name] = array
         else:
             raise StateError(f"github.{name}: not a setting SWERepo writes")
+
+    def set_seamspec_adopted(self, name: str, rule_id: str) -> None:
+        """Record that the locked rule `rule_id` covers the hygiene rule `name` (`[seamspec.adopted]`)."""
+        _check_adopted(name, rule_id)
+        seamspec = self._table("seamspec")
+        if "adopted" not in seamspec:
+            seamspec.add("adopted", tomlkit.table())
+        seamspec["adopted"][name] = rule_id
 
     def set_tool(self, name: str, version: str) -> None:
         """Record the version of another tool a workflow pins (`[tools] seamspec`)."""
@@ -343,6 +479,11 @@ class State:
         if files is not None and path in files:
             del files[path]
 
+    def remove_block(self, path: str) -> None:
+        blocks = self.doc.get("blocks")
+        if blocks is not None and path in blocks:
+            del blocks[path]
+
     def _table(self, name: str) -> Table:
         if name not in self.doc:
             self.doc.add(name, tomlkit.table())
@@ -354,13 +495,19 @@ class State:
         _check_record(record.template, record.rendered, record.written, key=key)
         if kind not in self.doc:
             self.doc.add(kind, tomlkit.table(is_super_table=True))
-        values = {"template": record.template, "rendered": record.rendered, "written": record.written}
+        if record.inputs is not None:
+            _check_inputs(record.inputs, key=f"{key}.inputs")
+        values: dict[str, Any] = {"template": record.template, "rendered": record.rendered, "written": record.written}
+        if record.inputs is not None:
+            values["inputs"] = _inline(record.inputs)
         existing = self.doc[kind].get(path)
         if existing is not None:
             # Update the known keys in place: a person's comments and extra keys in the record stay
-            # (review: Copilot on PR #2).
+            # (review: Copilot on PR #2). Inputs that no longer apply go: they describe this record's render.
             for name, value in values.items():
                 existing[name] = value
+            if record.inputs is None and "inputs" in existing:
+                del existing["inputs"]
             return
         entry = tomlkit.table()
         for name, value in values.items():
@@ -407,10 +554,25 @@ def _reason(error: Exception) -> str:
 def _records(table: Any) -> dict[str, Record]:
     if table is None:
         return {}
-    return {
-        str(path): Record(str(entry["template"]), str(entry["rendered"]), str(entry["written"]))
-        for path, entry in table.items()
-    }
+    found = {}
+    for path, entry in table.items():
+        inputs = entry.get("inputs")
+        recorded = {str(k): str(v) for k, v in inputs.items()} if isinstance(inputs, dict) else None
+        found[str(path)] = Record(str(entry["template"]), str(entry["rendered"]), str(entry["written"]), recorded)
+    return found
+
+
+def _inline(inputs: dict[str, str]) -> Any:
+    """The inputs as one inline table, keys sorted, so a record stays a few lines."""
+    table = tomlkit.inline_table()
+    for name in sorted(inputs):
+        table.append(name, inputs[name])
+    return table
+
+
+def _check_inputs(inputs: Any, *, key: str) -> None:
+    if not isinstance(inputs, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in inputs.items()):
+        raise StateError(f"{key}: must be a table of text values")
 
 
 def _check_components(components: Any, *, key: str) -> None:
@@ -472,6 +634,8 @@ def _validate(doc: TOMLDocument, running: str = __version__) -> None:
             if not isinstance(entry, dict):
                 raise StateError(f"{key}: must be a table with template, rendered and written")
             _check_record(entry.get("template"), entry.get("rendered"), entry.get("written"), key=key)
+            if "inputs" in entry:
+                _check_inputs(entry["inputs"], key=f"{key}.inputs")
     _validate_settings(data)
     projects = data.get("projects", {})
     if not isinstance(projects, dict):
@@ -488,19 +652,44 @@ def _validate(doc: TOMLDocument, running: str = __version__) -> None:
             raise StateError(f"projects.{key}: must be a list of folders")
         for folder in folders:
             check_path(folder, key=f"projects.{key}")
+    if "service_docs" in projects and not isinstance(projects["service_docs"], bool):
+        raise StateError("projects.service_docs: must be true or false")
+    adopted = projects.get("adopted", {})
+    if not isinstance(adopted, dict):
+        raise StateError("projects.adopted: must be a table of projects")
+    for folder, paths in adopted.items():
+        check_path(folder, key="projects.adopted")
+        if not isinstance(paths, dict):
+            raise StateError("projects.adopted: each project's entry must be a table")
+        for name, value in paths.items():
+            if name not in PROJECT_ADOPTED_PATHS:
+                raise StateError(f"projects.adopted.{name}: not a path setting ({', '.join(PROJECT_ADOPTED_PATHS)})")
+            check_path(value, key=f"projects.adopted.{name}")  # relative to the project: never out of it
     github = data.get("github", {})
     if not isinstance(github, dict):
         raise StateError("github: must be a table")
-    for key in ("applied", "copilot_review"):
+    for key in GITHUB_FLAGS:
         if key in github and not isinstance(github[key], bool):
             raise StateError(f"github.{key}: must be true or false")
-    if "extra_required_checks" in github:
-        _text_list(github["extra_required_checks"], key="github.extra_required_checks")
+    for key in ("extra_required_checks", "protected_branches"):
+        if key in github:
+            _text_list(github[key], key=f"github.{key}")
     privacy = data.get("privacy", {})
     if not isinstance(privacy, dict):
         raise StateError("privacy: must be a table")
     if "allow_paths" in privacy:
         _text_list(privacy["allow_paths"], key="privacy.allow_paths")
+    seamspec = data.get("seamspec", {})
+    if not isinstance(seamspec, dict) or not isinstance(seamspec.get("adopted", {}), dict):
+        raise StateError("seamspec.adopted: must be a table of rule ids")
+    for name, rule_id in seamspec.get("adopted", {}).items():
+        _check_adopted(name, rule_id)
+    if "initialised" in seamspec:
+        _check_tool("seamspec.initialised", seamspec["initialised"])
+    if "hosts" in seamspec:
+        _text_list(seamspec["hosts"], key="seamspec.hosts")
+    if "declined" in seamspec and not isinstance(seamspec["declined"], bool):
+        raise StateError("seamspec.declined: must be true or false")
     tools = data.get("tools", {})
     if not isinstance(tools, dict):
         raise StateError("tools: must be a table of versions")
@@ -510,6 +699,13 @@ def _validate(doc: TOMLDocument, running: str = __version__) -> None:
 
 # A tool's version (or a word such as "absent"): written into workflow commands, so one plain word only (P4-F03).
 _TOOL_VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+!_-]*$")
+
+
+def _check_adopted(name: str, rule_id: Any) -> None:
+    if name not in HYGIENE_RULES:
+        raise StateError(f"seamspec.adopted.{name}: not a hygiene rule ({', '.join(HYGIENE_RULES)})")
+    if not isinstance(rule_id, str) or not _RULE_ID.fullmatch(rule_id):
+        raise StateError(f"seamspec.adopted.{name}: must be a SeamSpec rule id (inv_ and 8 hex characters)")
 
 
 def _check_tool(name: str, version: Any) -> None:
@@ -539,7 +735,7 @@ def _validate_settings(data: dict[str, Any]) -> None:
     agents, adopted, pr = data.get("agents", {}), data.get("adopted", {}), data.get("pr", {})
     if "hosts" in agents:
         _text_list(agents["hosts"], key="agents.hosts")
-    for key in ("adr_dir", "progress_dir"):
+    for key in ADOPTED_PATHS:
         if key in adopted:
             check_path(adopted[key], key=f"adopted.{key}")
     if "linters" in adopted:

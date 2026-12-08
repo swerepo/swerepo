@@ -48,7 +48,7 @@ def project(tmp_path: Path) -> Path:
 
 
 class TestWorkflow:
-    def test_a_new_project_gets_the_workflow_and_settings(self, project: Path):
+    def test_a_new_project_gets_the_workflow_and_settings(self, unreleased, project: Path):
         plan = init(project, only=["ci"])
         assert action(plan, WORKFLOW).verb == CREATE and action(plan, WORKFLOW).note == "Python 3.12–3.14; lint: ruff"
         text = (project / WORKFLOW).read_text()
@@ -63,6 +63,7 @@ class TestWorkflow:
         assert data["tool"]["ruff"]["extend-exclude"] == [".seamspec"] and data["tool"]["pytest"]["ini_options"]
 
     def test_check_then_finds_ci_complete_and_a_rerun_changes_nothing(self, project: Path):
+        make(project, {"tests/test_app.py": "def test_app():\n    assert True\n"})  # a project with its tests
         init(project, only=["ci"])
         findings = ci_findings(project)
         assert findings.pop("ci.dependency-graph").status == "unknown"  # only gh can tell, and tests never call it
@@ -80,7 +81,7 @@ class TestWorkflow:
         inputs = ci.Inputs(values["default_branch"], values["ci_install"], values["python"], values["lint"],
                            swerepo=values["governance_command"], seamspec=state.tools["seamspec"])  # fmt: skip
         template_id, text = ci.render_workflow(TemplateStore(), inputs)
-        assert state.files()[WORKFLOW].template == template_id == "ci/workflow@2"
+        assert state.files()[WORKFLOW].template == template_id == "ci/workflow@4"
         assert (project / WORKFLOW).read_text() == text  # `update` can rebuild it from what's recorded
 
     def test_no_lock_file_no_python_declared_and_missing_tools(self, tmp_path: Path):
@@ -119,7 +120,7 @@ class TestWorkflow:
 
 
 class TestGovernance:
-    def test_an_unreleased_swerepo_adds_it_only_when_asked(self, project: Path):
+    def test_an_unreleased_swerepo_adds_it_only_when_asked(self, unreleased, project: Path):
         plan = make_plan(project, only=["ci"], hosts=[])
         assert any(n.startswith("governance job: needs a released SWERepo") for n in notes(plan))
         plan = make_plan(project, only=["ci"], hosts=[], with_governance=True)
@@ -223,11 +224,14 @@ class TestProjects:
         with pytest.raises(UsageError, match="--projects"):
             make_plan(monorepo, only=["ci"], hosts=[], projects=[given])
 
-    def test_projects_need_the_ci_component(self, monorepo: Path):
-        with pytest.raises(UsageError, match="needs the ci component"):
-            make_plan(monorepo, only=["docs"], hosts=[], projects=["services/api"])
-        result = CliRunner().invoke(app, ["init", "--path", str(monorepo), "--only", "docs", "--projects", "x"])
+    def test_projects_need_a_component_that_lists_them(self, monorepo: Path):
+        # review P10-D03 point 1: ci, docs, agents or github take --projects (a staged setup lists them early)
+        with pytest.raises(UsageError, match="needs ci, docs, agents or github"):
+            make_plan(monorepo, only=["security"], hosts=[], projects=["services/api"])
+        result = CliRunner().invoke(app, ["init", "--path", str(monorepo), "--only", "security", "--projects", "x"])
         assert result.exit_code == 2
+        apply(make_plan(monorepo, only=["docs"], hosts=[], projects=["services/api"]), monorepo)
+        assert State.load(monorepo).projects_listed == ["services/api"]
 
 
 class TestCommandLine:
@@ -300,7 +304,7 @@ class TestGeminiReviewRound1:
             apply(plan, project)
         assert (project / WORKFLOW).read_text() == "edited meanwhile\n"
 
-    def test_p4_f02_the_privacy_command_is_recorded_without_python_versions(self, tmp_path: Path):
+    def test_p4_f02_the_privacy_command_is_recorded_without_python_versions(self, unreleased, tmp_path: Path):
         git_init(tmp_path)
         make(tmp_path, {"pyproject.toml": '[project]\nname = "x"\nrequires-python = ">=3.99"\n'})
         init(tmp_path, only=["security"], with_governance=True)
@@ -429,8 +433,8 @@ class TestCopilotReviewPR8:
         make(project, {"services/api/pyproject.toml": '[project]\nname = "api"\n'})
         found = notes(make_plan(project, only=["ci"], hosts=[], projects=["services/api"]))
         assert (
-            "not among services/api/'s installed dependencies: pytest, ruff (uv add --dev pytest ruff in services/api)"
-            in found
+            "not among services/api/'s installed dependencies: pytest, ruff "
+            "(uv add --directory services/api --dev pytest ruff)" in found
         )
 
     def test_a_projects_inputs_are_recorded_and_rebuild_its_jobs(self, project: Path):

@@ -49,16 +49,19 @@ def gh(tmp_path: Path, monkeypatch, project: Path) -> FakeGh:
     fake = FakeGh(tmp_path / "fake-gh", monkeypatch)
     fake.set(f"GET repos/{SLUG}", {"owner": {"login": "dev", "type": "User"}, "allow_merge_commit": True,
                                    "allow_squash_merge": True, "allow_rebase_merge": True,
-                                   "delete_branch_on_merge": False, "allow_auto_merge": False})  # fmt: skip
+                                   "delete_branch_on_merge": False, "allow_auto_merge": False,
+                                   "default_branch": "main"})  # fmt: skip
     fake.set(f"GET repos/{SLUG}/rulesets", [])
     fake.set(f"GET repos/{SLUG}/dependency-graph/sbom", {"sbom": {}})
+    fake.workflow_on(SLUG)  # swerepo-ci.yml with ci-ok on main: GitHub's settings may be applied (review P8-S)
     fake.set(f"POST repos/{SLUG}/rulesets", {"id": 7})
     fake.set(f"PATCH repos/{SLUG}", {})
     return fake
 
 
 def plan_for(root: Path, **kwargs):
-    return make_plan(root, only=["github"], today=TODAY, hosts=[], **kwargs)
+    """github's plan, with GitHub's settings planned for applying, as with --apply-github (ADR-20261125-5f22)."""
+    return make_plan(root, only=["github"], today=TODAY, hosts=[], **{"apply_github": True, **kwargs})
 
 
 class TestRuleset:
@@ -92,8 +95,15 @@ class TestRuleset:
     def test_merge_settings(self):
         settings = github.BUILDERS["github/repo-settings@1"](github.Settings("solo", None))
         assert settings["allow_squash_merge"] and not settings["allow_merge_commit"]
-        assert not settings["allow_rebase_merge"] and settings["delete_branch_on_merge"]
+        assert not settings["allow_rebase_merge"] and settings["delete_branch_on_merge"]  # @1: always deleted
         assert settings["allow_auto_merge"] is False
+        for delete in (True, False):  # @2: as the repository already does (review P8-R, change 2)
+            chosen = github.Settings("solo", None, delete_branch_on_merge=delete)
+            built = github.BUILDERS["github/repo-settings@2"](chosen)
+            assert built["delete_branch_on_merge"] is delete
+            assert {k: v for k, v in built.items() if k != "delete_branch_on_merge"} == {
+                k: v for k, v in settings.items() if k != "delete_branch_on_merge"
+            }
 
     def test_differences_ignore_what_github_adds(self):
         committed = github.BUILDERS["github/ruleset@1"](github.Settings("solo", "@dev"))
@@ -125,7 +135,7 @@ class TestInitWithoutGitHub:
         assert codeowners.rstrip().endswith("# swerepo:end") and "/docs/adr/" in codeowners and "@dev" in codeowners
         state = State.load(project)
         assert state.mode == "solo" and state.values["code_owner"] == "@dev"
-        assert state.github == {"copilot_review": True, "applied": False}
+        assert state.github == {"copilot_review": True, "copilot_review_on_push": False}  # no `applied` (review P8-S06)
         assert not plan_for(project).changes  # a second run: nothing to do
 
     def test_no_code_owner_no_codeowners(self, project: Path):
@@ -180,7 +190,8 @@ class TestInitWithGitHub:
         assert set(gh.methods()) == {"GET"}
 
     def test_yes_applies_both_and_records_it(self, project: Path, gh: FakeGh):
-        result = CliRunner().invoke(app, ["init", "--path", str(project), "--only", "github", "--yes"])
+        command = ["init", "--path", str(project), "--only", "github", "--yes", "--apply-github"]
+        result = CliRunner().invoke(app, command)
         assert result.exit_code == 0, result.output
         assert (
             'GitHub: ruleset "swerepo" created' in result.output and "GitHub: merge settings applied" in result.output
@@ -189,7 +200,7 @@ class TestInitWithGitHub:
         assert json.loads(posted["body"])["name"] == "swerepo"
         patched = next(c for c in gh.calls() if c["args"][2:4] == ["PATCH", f"repos/{SLUG}"])
         assert json.loads(patched["body"])["allow_merge_commit"] is False
-        assert State.load(project).github["applied"] is True
+        assert "applied" not in State.load(project).github  # no longer recorded (review P8-S06)
 
     def test_a_ruleset_named_swerepo_is_adopted_and_others_left_alone(self, project: Path, gh: FakeGh):
         gh.set(f"GET repos/{SLUG}/rulesets", [{"id": 3, "name": "theirs"}, {"id": 7, "name": "swerepo"}])
@@ -200,7 +211,7 @@ class TestInitWithGitHub:
         assert apply_github(plan, project, ["ruleset"]) == ['ruleset "swerepo" updated']
         changed = [c["args"][2:4] for c in gh.calls() if c["args"][2:3] in (["PUT"], ["POST"], ["PATCH"], ["DELETE"])]
         assert changed == [["PUT", f"repos/{SLUG}/rulesets/7"]]  # not ruleset 3, and not the settings (not chosen)
-        assert State.load(project).github["applied"] is False  # the settings are still to apply
+        assert "applied" not in State.load(project).github  # no longer recorded (review P8-S06)
 
     def test_nothing_applied_without_yes_and_without_a_terminal(self, project: Path, gh: FakeGh):
         result = CliRunner().invoke(app, ["init", "--path", str(project), "--only", "github"])
@@ -211,7 +222,7 @@ class TestInitWithGitHub:
         gh.set(f"GET repos/{SLUG}/rulesets", [{"id": 7, "name": "swerepo"}])
         gh.set(f"GET repos/{SLUG}/rulesets/7", {"id": 7, **github.BUILDERS["github/ruleset@1"](settings)})
         gh.set(f"GET repos/{SLUG}", {"owner": {"login": "dev", "type": "User"},
-                                     **github.BUILDERS["github/repo-settings@1"](settings)})  # fmt: skip
+                                     **github.BUILDERS["github/repo-settings@2"](settings)})  # fmt: skip
         plan = plan_for(project)
         assert not plan.github_apply and {a.verb for a in plan.actions if a.path is None and a.verb != "note"} == {
             CURRENT
@@ -229,7 +240,7 @@ class TestCheckAgainstGitHub:
         settings = github.Settings("solo", "@dev")
         gh.set(f"GET repos/{SLUG}/rulesets", [{"id": 7, "name": "swerepo"}])
         gh.set(f"GET repos/{SLUG}/rulesets/7", {"id": 7, **github.BUILDERS["github/ruleset@1"](settings)})
-        repo = {"owner": {"login": "dev", "type": "User"}, **github.BUILDERS["github/repo-settings@1"](settings),
+        repo = {"owner": {"login": "dev", "type": "User"}, **github.BUILDERS["github/repo-settings@2"](settings),
                 "security_and_analysis": {"secret_scanning": {"status": "enabled"},
                                           "secret_scanning_push_protection": {"status": "enabled"}}}  # fmt: skip
         gh.set(f"GET repos/{SLUG}", repo)
@@ -258,7 +269,7 @@ class TestCheckAgainstGitHub:
         self._applied(project, gh)
         before = len(gh.calls())
         result = CliRunner().invoke(app, ["check", "--path", str(project), "--ci"])
-        assert len(gh.calls()) == before and "can't tell (needs gh" in result.output
+        assert len(gh.calls()) == before and "can't tell (never read with --ci)" in result.output
 
     def test_without_a_github_repository_the_ruleset_is_not_applied(self, project: Path):
         apply(plan_for(project), project)
@@ -380,18 +391,18 @@ class TestGeminiReviewRound1:
         assert "settings" not in plan.github_apply
         assert any("isn't a JSON object: nothing applied" in n for n in notes(plan))
 
-    def test_p5_f02_applied_turns_true_when_github_already_matches(self, project: Path, gh: FakeGh):
-        apply(plan_for(project, code_owner="@dev"), project)  # GitHub reachable but different: applied = false
-        assert State.load(project).github["applied"] is False
+    def test_p5_f02_matching_github_is_current_and_applied_never_recorded(self, project: Path, gh: FakeGh):
+        apply(plan_for(project, code_owner="@dev"), project)  # GitHub reachable but different
+        assert "applied" not in State.load(project).github  # no longer recorded (review P8-S06)
         settings = github.Settings("solo", "@dev")
         gh.set(f"GET repos/{SLUG}/rulesets", [{"id": 7, "name": "swerepo"}])
         gh.set(f"GET repos/{SLUG}/rulesets/7", {"id": 7, **github.BUILDERS["github/ruleset@1"](settings)})
         gh.set(f"GET repos/{SLUG}", {"owner": {"login": "dev", "type": "User"},
-                                     **github.BUILDERS["github/repo-settings@1"](settings)})  # fmt: skip
+                                     **github.BUILDERS["github/repo-settings@2"](settings)})  # fmt: skip
         plan = plan_for(project)
         assert not plan.github_apply
         apply(plan, project)
-        assert State.load(project).github["applied"] is True
+        assert "applied" not in State.load(project).github  # no longer recorded (review P8-S06)
 
     def test_p5_f02_a_missing_settings_file_is_reported_once(self, project: Path, gh: FakeGh):
         apply(plan_for(project, code_owner="@dev"), project)
@@ -411,8 +422,9 @@ class TestGeminiReviewRound1:
 
         monkeypatch.setattr(cli, "_interactive", lambda: True)
         plan = plan_for(project)
-        assert plan.github_ask == {"mode": "solo", "code_owner": "@dev"}  # the user who owns it
-        result = CliRunner().invoke(app, ["init", "--path", str(project), "--only", "github"], input="\nnone\nn\n")
+        # the user who owns it; Copilot couldn't be told, so on as before (review P9-D, change 4)
+        assert plan.github_ask == {"mode": "solo", "code_owner": "@dev", "copilot_review": "yes"}
+        result = CliRunner().invoke(app, ["init", "--path", str(project), "--only", "github"], input="\nnone\n\nn\n")
         assert result.exit_code == 0, result.output
         assert "Code owner" in result.output and "[@dev]" in result.output
         plan = plan_for(project, code_owner="none")
@@ -428,7 +440,8 @@ class TestGeminiReviewRound1:
         make(other, {"pyproject.toml": PYPROJECT})
         git(other, "remote", "add", "origin", f"https://github.com/{SLUG}.git")
         assert plan_for(other).github_ask["mode"] == "team"  # an organisation's default, not a fixed "solo"
-        assert plan_for(other, mode="solo").github_ask == {"code_owner": "none"}  # --mode still asks the owner
+        # --mode still asks the owner
+        assert plan_for(other, mode="solo").github_ask == {"code_owner": "none", "copilot_review": "yes"}
 
     def test_p5_f05_drafts_dont_wait_and_ready_for_review_runs_again(self, project: Path):
         apply(make_plan(project, only=["ci", "github"], today=TODAY, hosts=[]), project)
@@ -570,9 +583,9 @@ class TestGeminiReviewRound2:
         from swerepo.render import TemplateStore
 
         bundled = Path(str(TemplateStore().root))
-        old = tmp_path / "templates-v1"  # the templates as Phase 4 shipped them: no version 2
+        old = tmp_path / "templates-v1"  # the templates as Phase 4 shipped them: version 1 only
         for template in bundled.rglob("*"):
-            if template.is_file() and template.name[0].isdigit() and not template.name.startswith("2"):
+            if template.is_file() and template.name.split(".")[0] == "1":
                 make(old, {template.relative_to(bundled).as_posix(): template.read_text()})
         apply(make_plan(project, only=["ci"], today=TODAY, hosts=[], store=TemplateStore(old)), project)
         assert State.load(project).files()[WORKFLOW].template == "ci/workflow@1"
@@ -652,7 +665,7 @@ class TestCopilotReviewPR10:
         assert any('ruleset.json: its name is "other", not "swerepo": nothing applied' in n for n in notes(plan))
         apply(plan, project)
         apply_github(plan, project, ["ruleset", "settings"])
-        assert State.load(project).github["applied"] is False  # the ruleset still isn't on GitHub
+        assert "applied" not in State.load(project).github  # no longer recorded (review P8-S06)
         sent = [c["args"][2:4] for c in gh.calls() if c["args"][2:3] in (["PUT"], ["POST"])]
         assert sent == []
         findings = run_check(project, only=["github"], read_github=True).findings
@@ -675,7 +688,7 @@ class TestCopilotReviewPR10:
         assert not [c for c in gh.calls() if c["args"][2:3] == ["PATCH"]]
         # every field the builders write is a merge setting
         for mode in ("solo", "team"):
-            built = github.BUILDERS["github/repo-settings@1"](
+            built = github.BUILDERS["github/repo-settings@2"](
                 github.Settings(mode, "@dev", merge_methods=("squash", "merge"))
             )
             assert github.not_applicable("repo-settings", built) is None
@@ -686,8 +699,9 @@ class TestCopilotReviewPR10:
         result = CliRunner().invoke(app, command)
         assert result.exit_code == 0, result.output
         assert "gh isn't installed or logged in" in result.output
-        assert "commit them on a new branch, open a pull request" in result.output and "gh auth login" in result.output
-        assert "default branch" not in result.output and "gh repo create" not in result.output
+        # no local commits on a GitHub repository: the first push, then the settings once gh works (review P8-S05)
+        assert "git push -u origin main" in result.output and "gh auth login" in result.output
+        assert "gh repo create" not in result.output
 
     def test_without_a_github_repository_the_next_steps_create_it(self, project: Path):
         command = ["init", "--path", str(project), "--only", "github", "--yes", "--code-owner", "@dev"]
@@ -700,9 +714,9 @@ class TestCopilotReviewPR10:
         gh.set(f"GET repos/{SLUG}/rulesets", [{"id": 7, "name": "swerepo"}])
         gh.set(f"GET repos/{SLUG}/rulesets/7", {"id": 7, **github.BUILDERS["github/ruleset@1"](settings)})
         gh.set(f"GET repos/{SLUG}", {"owner": {"login": "dev", "type": "User"},
-                                     **github.BUILDERS["github/repo-settings@1"](settings)})  # fmt: skip
+                                     **github.BUILDERS["github/repo-settings@2"](settings)})  # fmt: skip
         apply(plan_for(project, code_owner="@dev"), project)
-        assert State.load(project).github["applied"] is True
+        assert "applied" not in State.load(project).github  # no longer recorded (review P8-S06)
         state = State.load(project)
         state.set_github("applied", False)
         state.save(project)
@@ -711,21 +725,21 @@ class TestCopilotReviewPR10:
         plan = plan_for(project)
         assert plan.github_compared is None and not plan.github_apply
         apply(plan, project)
-        assert State.load(project).github["applied"] is False  # kept, not turned true by an empty plan
+        assert State.load(project).github["applied"] is False  # one already recorded is kept as it is (P8-S06)
 
     def test_applied_needs_both_files_compared(self, project: Path, gh: FakeGh):
         settings = github.Settings("solo", "@dev")
         gh.set(f"GET repos/{SLUG}", {"owner": {"login": "dev", "type": "User"},
-                                     **github.BUILDERS["github/repo-settings@1"](settings)})  # fmt: skip
+                                     **github.BUILDERS["github/repo-settings@2"](settings)})  # fmt: skip
         make(project, {github.RULESET_FILE: "[not an object]"})
         plan = plan_for(project, code_owner="@dev")
         assert plan.github_compared is False and not plan.github_apply  # the settings already match
         apply(plan, project)
-        assert State.load(project).github["applied"] is False
+        assert "applied" not in State.load(project).github  # no longer recorded (review P8-S06)
         # and apply_github doesn't record it either, even when what it was asked to apply went through
-        plan.github_apply["settings"] = github.BUILDERS["github/repo-settings@1"](settings)
+        plan.github_apply["settings"] = github.BUILDERS["github/repo-settings@2"](settings)
         apply_github(plan, project, ["ruleset", "settings"])
-        assert State.load(project).github["applied"] is False
+        assert "applied" not in State.load(project).github  # no longer recorded (review P8-S06)
 
 
 class TestDogfoodGithub:
@@ -794,3 +808,74 @@ class TestCopilotReviewPR11:
         assert "what you gave (--code-owner) isn't in it" in action(plan, github.RULESET_FILE).note
         plan = plan_for(project, mode="team", code_owner="@dev")
         assert "isn't in it" not in action(plan, github.RULESET_FILE).note
+
+
+class TestDependencyBots:
+    """Dependency bots' pull requests and Dependabot's cooldown (ADR-20261123-cc8d)."""
+
+    def test_every_update_waits_a_week_for_new_versions(self, project: Path):
+        apply(plan_for(project), project)
+        text = (project / ".github/dependabot.yml").read_text()
+        entries = text.split("  - package-ecosystem: ")[1:]
+        assert [e.split("\n", 1)[0] for e in entries] == ["github-actions", "uv"]
+        for entry in entries:  # under each update, next to its schedule
+            assert "\n    schedule:\n      interval: weekly\n    cooldown:\n      default-days: 7\n" in entry + "\n"
+
+    def test_the_wait_reads_the_author_from_its_env_block(self, project: Path):
+        apply(make_plan(project, only=["ci", "github"], today=TODAY, hosts=[]), project)
+        job = (project / WORKFLOW).read_text().split("\n  copilot-review:\n", 1)[1].split("\n  ci-ok:\n", 1)[0]
+        assert "AUTHOR: ${{ github.event.pull_request.user.login }}" in job  # never ${{ }} inside the script
+        script = job.split("run: |", 1)[1]
+        assert "${{" not in script and '"dependabot[bot]")' in script and "renovate" not in script
+
+
+class TestCopilotReviewPR16:
+    """Copilot's review of PR #16, each reproduced before the fix."""
+
+    def test_dependabot_fails_closed_when_github_lists_250_commits(self, project: Path, tmp_path: Path):
+        """GitHub lists at most 250 commits of a pull request: a list that long may hide a person's commit."""
+        apply(make_plan(project, only=["ci", "github"], today=TODAY, hosts=[]), project)
+        text = (project / WORKFLOW).read_text()
+        job = text.split("\n  copilot-review:\n", 1)[1].split("\n  ci-ok:\n", 1)[0]
+        script = "\n".join(line[10:] for line in job.split("        run: |\n", 1)[1].splitlines()) + "\n"
+        fake = tmp_path / "bin"
+        fake.mkdir()
+        (fake / "gh").write_text(
+            '#!/bin/sh\nfor i in $(seq 1 "$COMMITS"); do echo "dependabot[bot] true web-flow"; done\n'
+        )
+        (fake / "gh").chmod(0o755)
+        env = {"PATH": f"{fake}{os.pathsep}{os.environ['PATH']}", "GH_TOKEN": "x", "REPOSITORY": "acme/app",
+               "NUMBER": "1", "DRAFT": "false", "AUTHOR": "dependabot[bot]", "HEAD_REPO": "acme/app"}  # fmt: skip
+        for count, passes in ((1, True), (249, True), (250, False)):
+            done = subprocess.run(["bash", "-c", script], env={**env, "COMMITS": str(count)}, capture_output=True,
+                                  text=True, check=False)  # fmt: skip
+            assert (done.returncode == 0) is passes, (count, done.stdout)
+
+
+class TestRulesetPages:
+    """A `swerepo` ruleset past the first 100 is found (noted in Phase 5; done in Phase 6)."""
+
+    def test_every_page_is_read_until_one_is_short(self):
+        hub = github.GitHub("acme/app", command="gh")
+        asked: list[str] = []
+        pages = {1: [{"id": n, "name": f"r{n}"} for n in range(100)], 2: [{"id": 7, "name": "swerepo"}]}
+
+        def get(path: str):
+            asked.append(path)
+            if "/rulesets/7" in path:
+                return {"id": 7, "name": "swerepo"}
+            page = int(path.rsplit("page=", 1)[1])
+            return pages.get(page, [])
+
+        hub.get = get  # type: ignore[method-assign]
+        assert hub.find_ruleset() == {"id": 7, "name": "swerepo"}
+        assert [p.rsplit("page=", 1)[1] for p in asked if "page=" in p] == ["1", "2"]
+        asked.clear()
+        pages[2] = []
+        assert hub.find_ruleset() is None and len([p for p in asked if "page=" in p]) == 2  # stops on a short page
+
+
+def test_the_plan_says_merged_branches_are_kept_and_how_to_delete_them(project: Path):
+    notes_text = " ".join(notes(plan_for(project, code_owner="@dev")))  # no GitHub repository yet
+    assert "keep a pull request's branch once it merges, GitHub's default for a new repository" in notes_text
+    assert '"delete_branch_on_merge": true' in notes_text

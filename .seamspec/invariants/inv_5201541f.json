@@ -1,0 +1,36 @@
+{
+  "schema_version": "1",
+  "id": "inv_5201541f",
+  "title": "init never edits a file it didn't write, except its block at the end and one .seamspec entry in ruff's settings",
+  "assertion": "`swerepo init` keeps every existing file's text byte for byte: in a repository with its own README, AGENTS.md (CRLF, ending in two blank lines), CLAUDE.md (no final newline), CONTRIBUTING, CHANGELOG, PROGRESS and an ADR of its own, each file is either unchanged, or is its whole original text (blank lines at its end included) followed only by the line breaks that make one blank line and a single SWERepo marked block that ends the file, in the file's own line endings. AGENTS.md and CLAUDE.md both gain a block, and the ADR index init creates lists the person's ADR. After a person edits SWERepo's AGENTS.md block and a runbook it wrote, the next `init` leaves both as the person left them. A file or a SWERepo block that appears between the plan and applying it stops init with an error and nothing written: no file replaced, no block doubled, no other file or block added. One exception, one entry: where SeamSpec is set up (`.seamspec/config.toml` present), `init` adds `.seamspec` to `extend-exclude` in the ruff settings ruff reads (`ruff.toml`, `.ruff.toml`, or `[tool.ruff]` in `pyproject.toml`), as exactly one inserted line (`extend-exclude = [\".seamspec\"]` with a comment, first in `[tool.ruff]` or at the top of ruff's own file) or one item appended to an existing one-line `extend-exclude` array, every other byte kept, in the file's own line endings (LF and CRLF, for the line, the item and ruff's own file); only the first of ruff's files that configures it is edited (`ruff.toml` before a `pyproject.toml` with `[tool.ruff]`), and the same holds when SeamSpec is set up by `init` in that very run, in a terminal, the line coming after SeamSpec's setup; a `pyproject.toml` may gain SWERepo's marked block at its end in the same run. Settings it can't edit that way (no `[tool.ruff]` header, an inline table, a byte-order mark, a multi-line array without a trailing comma) are left byte for byte, and nothing is added without SeamSpec set up or without `ci` in the run (`init --only docs`). A ruff settings file edited between the plan and applying it stops init with nothing written, the entry included.",
+  "scope": {
+    "paths": [
+      "swerepo/init.py",
+      "swerepo/blocks.py",
+      "swerepo/adr.py",
+      "swerepo/cli.py",
+      "swerepo/ci.py"
+    ],
+    "tags": []
+  },
+  "status": "LOCKED",
+  "origin": {
+    "type": "manual",
+    "text": "Review P8-R, change 3 option A (the owner's decision, 2026-12-01; P8-R03, P8-R12): where SeamSpec is set up, init adds .seamspec to the project's own ruff extend-exclude, as one inserted line or array item, every other byte kept. Keeps every test of inv_8314036c unchanged and adds the ruff cases: LF and CRLF, an existing array, ruff.toml and .ruff.toml, four files it must leave alone, and none without SeamSpec. Against origin/main the five edit cases fail; on this branch all 14 pass. Re-proposed in place after Gemini's code review (P8-R13, P8-R14, P8-R17): no entry without ci in the run, and an edit after the plan stops init. 16 tests pass. Tightened after SeamSpec's reviewer: only the file ruff reads first, CRLF for the array item and ruff.toml, and SeamSpec set up in the same run (a fake seamspec, in a terminal). 19 tests pass.",
+    "ref": "ADR-20261201-dc05"
+  },
+  "verification": {
+    "runner": "pytest",
+    "harness_path": ".seamspec/tests/test_inv_5201541f.py",
+    "harness_sha256": "bca46e1e6eee0fc1d38cf069090a716a849e1612caa5d32ee490ed0410f28445",
+    "assertion_sha256": "05ce3ad48a7d69b2cfd0b9c5ad9d4db166b9c696e470f538435b7013e2b4e25b"
+  },
+  "adr_id": null,
+  "created_at": "2026-12-02T03:02:01.239732Z",
+  "approved_at": "2026-12-02T09:34:39.096053Z",
+  "approved_by": "Vamshidhar Pandrapagada <25401978+vamshidhar-pandrapagada@users.noreply.github.com>",
+  "superseded_by": null,
+  "status_reason": null,
+  "decided_via": "terminal",
+  "critical": true
+}

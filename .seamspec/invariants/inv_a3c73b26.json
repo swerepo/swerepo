@@ -1,0 +1,33 @@
+{
+  "schema_version": "1",
+  "id": "inv_a3c73b26",
+  "title": "The shipped package has no publishing footprint",
+  "assertion": "The wheel built from this repository (through the build backend's PEP 517 hook: `uv_build`, which runs this environment's own `uv-build`, with no network, also when the environment isn't activated) holds no file outside the `swerepo/` package except its `.dist-info` folder, and the sdist built the same way holds nothing but `swerepo/`, `PKG-INFO`, `pyproject.toml`, `README.md` and `LICENSE`, and, where the build backend keeps it (`uv_build` 0.13 rewrites the sdist's `pyproject.toml`), `pyproject.toml.orig`, only as this repository's own `pyproject.toml` byte for byte, so `.github/workflows/release.yml`, `.seamspec/`, `tests/`, `docs/` and `tools/` never reach users' machines. No file under `swerepo/` names a publishing tool or endpoint (`gh-action-pypi-publish`, `uv publish`, `twine upload`, `poetry publish`, `hatch publish`, `flit publish`, `upload.pypi.org`). `swerepo` has no `release` component: the help of `init`, `check` and `update` prints and shows no `--release` or `--no-release` flag, and each of the three refuses `--only release`, `--no-release` and `--release` as wrong usage (exit 2) because `release` is unknown, while `check` and `init` with options that exist are not refused. A package that can't be built fails the rule. `pyproject.toml` names `uv_build` as the build backend, so the packages checked are the ones a release builds.",
+  "scope": {
+    "paths": [
+      "swerepo/",
+      "pyproject.toml"
+    ],
+    "tags": []
+  },
+  "status": "LOCKED",
+  "origin": {
+    "type": "manual",
+    "text": "Supersedes inv_3f05e701 (the owner's decision, 2026-12-07; ADR-20261207-a962). Dependabot #31 moves uv_build to 0.13, which rewrites the sdist's pyproject.toml (reformatted, comments dropped) and keeps the original beside it as pyproject.toml.orig; inv_3f05e701 refused that one file. The owner chose to supersede the rule rather than keep the file out. Everything else the rule guards is unchanged; the .orig file is allowed only as this repository's own pyproject.toml byte for byte, so nothing else can travel under that name. Checked under uv_build 0.9 (no .orig) and 0.13 (with it): both pass, where the old test fails under 0.13 on pyproject.toml.orig alone; a self-check builds archives with no .orig, a matching one and a changed one.",
+    "ref": null
+  },
+  "verification": {
+    "runner": "pytest",
+    "harness_path": ".seamspec/tests/test_inv_a3c73b26.py",
+    "harness_sha256": "b95c72b660165da38d20d410ed30f1a9b338efa165485230c63b2fb9d8ab2007",
+    "assertion_sha256": "397dccd794cac286234e254d90c708ab7da661666e7ff1816d43b4caca76b6be"
+  },
+  "adr_id": null,
+  "created_at": "2026-12-08T02:27:21.887311Z",
+  "approved_at": "2026-12-08T02:35:22.062620Z",
+  "approved_by": "Vamshidhar Pandrapagada <25401978+vamshidhar-pandrapagada@users.noreply.github.com>",
+  "superseded_by": null,
+  "status_reason": null,
+  "decided_via": "terminal",
+  "critical": true
+}

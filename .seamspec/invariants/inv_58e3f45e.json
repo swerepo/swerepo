@@ -1,0 +1,39 @@
+{
+  "schema_version": "1",
+  "id": "inv_58e3f45e",
+  "title": "GitHub changes only when asked; only the ruleset waits for ci-ok's workflow; alerts first; no pull request opened",
+  "assertion": "With a repository on GitHub and `gh` logged in (a fake `gh` that logs every call and its request body), `swerepo check` (text and `--json`, before and after the ruleset files exist), `swerepo init --dry-run` and `swerepo threads` only read: REST calls use GET only, and GraphQL sends a query, never a mutation (in its arguments or on stdin, with `--input -` or `--input=-`). Anything other than `gh auth status`, a REST GET or a GraphQL query counts as a change, non-`api` subcommands (`gh pr`, `gh repo`) included, however it is spelled: `-X PUT`, `-XPUT`, `--method PUT`, `--method=PUT`, or a body (`-f`, `-F`, `--field`, `--raw-field`, `--input`, attached or not) with no method. `swerepo check --ci` doesn't call `gh` at all, with or without the ruleset files. `swerepo init --only github` and `swerepo update --only github` change nothing on GitHub: with `--yes` alone, without a terminal (a first `init`, a second one, which says \"Nothing to do.\", and `update`) and in a terminal (where nothing is asked either); with `--apply-github` but without `--yes` and without a terminal (each exits 2, with settings to apply); without `--yes` and without a terminal (`init`, with files to write, exits 2); and, for each command in a terminal, when the person says no at \"Apply?\", or is asked about the ruleset and the merge settings and says no to both. While the committed ruleset requires the `ci-ok` check and `.github/workflows/swerepo-ci.yml` with a `ci-ok` job isn't on the default branch GitHub names (read for that branch, `?ref=<branch>`), the ruleset waits: it is never asked about or sent, with `--yes --apply-github` (exit 0, saying it waits) and with a terminal's yes at \"Apply?\" (which still writes the files), for `init` and `update` alike. The merge settings and Dependabot's switches don't wait: `--yes --apply-github` sends exactly the merge settings, then alerts, then security updates, and in a terminal each goes only after its own yes: a yes to the merge settings alone sends only them, a yes to alerts alone (security updates said no to) sends only alerts, and a no to the merge settings and to alerts sends nothing, security updates not being asked without alerts. The ruleset waits the same way when they can't tell: the file is missing, is there without `ci-ok`, can't be read (any other failure), or isn't a file SWERepo can parse (a folder's answer, content that doesn't decode), or GitHub's default branch isn't a name SWERepo can use. A committed ruleset that doesn't require `ci-ok` is applied without the workflow, by `init` and `update`, with `--yes --apply-github` and with a terminal's yes to each. Changes come only with `--yes --apply-github`, or in a terminal with a yes at \"Apply?\" and a yes to each: then `init` and `update` each change only the repository's merge settings, the ruleset named `swerepo` (updated in place when there is one and created when there is none, never touching another ruleset, sending exactly the committed `ruleset.json` and `repo-settings.json`), and, where Dependabot's alerts and security updates are off for an admin, exactly `PUT repos/<repo>/vulnerability-alerts` and then `PUT repos/<repo>/automated-security-fixes`, in that order, with no body. In a terminal each is sent only after its own yes, alerts first: a yes to both sends alerts, then security updates. Security updates are asked only once alerts are on or turned on in that run: a no to alerts sends nothing for either; with alerts already on, security updates are asked directly, and a no sends nothing. `init` never opens a pull request: after writing files in a repository with commits and a GitHub remote, with `--yes`, `--yes --apply-github` or a terminal's yes, its output gives the one ready command (`git push -u origin swerepo-setup && gh pr create --repo <repo> --base <default branch> --head swerepo-setup --title '…' --body-file …`), and none of it runs: no `gh pr` call, no new commit on any branch, and nothing pushed.",
+  "scope": {
+    "paths": [
+      "swerepo/github.py",
+      "swerepo/threads.py",
+      "swerepo/check.py",
+      "swerepo/init.py",
+      "swerepo/cli.py",
+      "swerepo/branches.py",
+      "swerepo/reminder.py",
+      "swerepo/pullrequest.py"
+    ],
+    "tags": []
+  },
+  "status": "SUPERSEDED",
+  "origin": {
+    "type": "manual",
+    "text": "Review P8-R, change 1 (the owner's decision, 2026-12-01): only the ruleset waits for swerepo-ci.yml with ci-ok on the default branch; merge settings and Dependabot are offered in the same run, so the setup pull request's dependency-review finds the dependency graph on. Change 7 option C: init never opens a pull request. Keeps every check of inv_3f61f61a; its wait test now asserts the ruleset alone waits, with a terminal yes and no for the rest (P8-R02), and a new test that no gh pr call is made. Against origin/main, the wait test fails; on this branch all 16 pass. Re-proposed in place after Gemini's code review (P8-R17): the decision it cites is ADR-20261201-8142. Tightened after SeamSpec's reviewer: no commit on any branch (git rev-list --all), no push (pushes to the GitHub remote land in a local bare repository that must stay empty), the exact ready command, and mixed terminal answers while the ruleset waits.",
+    "ref": "ADR-20261201-dc05"
+  },
+  "verification": {
+    "runner": "pytest",
+    "harness_path": ".seamspec/retired/inv_58e3f45e/test_inv_58e3f45e.py",
+    "harness_sha256": "0cdd06e996d00348ff2566ecf2cfe857f10d6fe921d45f47ef85c976e16c5d0a",
+    "assertion_sha256": "3b04063a467e741ee74823f707d7028126ed6d0bb456c0ef4b58301b3e1a6f36"
+  },
+  "adr_id": null,
+  "created_at": "2026-12-02T03:02:01.087552Z",
+  "approved_at": "2026-12-02T09:33:31.072970Z",
+  "approved_by": "Vamshidhar Pandrapagada <25401978+vamshidhar-pandrapagada@users.noreply.github.com>",
+  "superseded_by": "inv_ebe83d45",
+  "status_reason": "Phase 9 (review P9-D, changes 1, 4 and 5; ADR-20261203-f409): SWERepo may now also create the swerepo-release ruleset and turn on private vulnerability reporting, secret scanning and push protection, each only when asked; each ruleset is sent with only its ready branches; and init asks whether Copilot reviews pull requests, which shifts the locked terminal test's typed answers. inv_ebe83d45 keeps every check and adds tests for the new writes.",
+  "decided_via": "terminal",
+  "critical": true
+}

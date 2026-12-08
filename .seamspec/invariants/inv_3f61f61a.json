@@ -1,0 +1,37 @@
+{
+  "schema_version": "1",
+  "id": "inv_3f61f61a",
+  "title": "init and update change GitHub only when asked, only once ci-ok's workflow is on the branch; Dependabot alerts first",
+  "assertion": "With a repository on GitHub and `gh` logged in (a fake `gh` that logs every call and its request body), `swerepo check` (text and `--json`, before and after the ruleset files exist), `swerepo init --dry-run` and `swerepo threads` only read: REST calls use GET only, and GraphQL sends a query, never a mutation (in its arguments or on stdin, with `--input -` or `--input=-`). Every other `gh` call counts as a change, however it is spelled: `-X PUT`, `-XPUT`, `--method PUT`, `--method=PUT`, or a body (`-f`, `-F`, `--field`, `--raw-field`, `--input`, attached or not) with no method. `swerepo check --ci` doesn't call `gh` at all, with or without the ruleset files. `swerepo init --only github` and `swerepo update --only github` change nothing on GitHub: with `--yes` alone, without a terminal (a first `init`, a second one, which says \"Nothing to do.\", and `update`) and in a terminal (where nothing is asked either); with `--apply-github` but without `--yes` and without a terminal (each exits 2, with settings to apply); without `--yes` and without a terminal (`init`, with files to write, exits 2); and, for each command in a terminal, when the person says no at \"Apply?\", or is asked about the ruleset and the merge settings and says no to both. While the committed ruleset requires the `ci-ok` check and `.github/workflows/swerepo-ci.yml` with a `ci-ok` job isn't on the default branch GitHub names (read for that branch, `?ref=<branch>`), they change nothing on GitHub and ask nothing about it, with `--yes --apply-github` (exit 0, saying the settings wait) and with a terminal's yes at \"Apply?\" (which still writes the files), for `init` and `update` alike. They wait the same way when they can't tell: the file is missing, is there without `ci-ok`, can't be read (any other failure), or isn't a file SWERepo can parse (a folder's answer, content that doesn't decode), or GitHub's default branch isn't a name SWERepo can use. A committed ruleset that doesn't require `ci-ok` is applied without the workflow, by `init` and `update`, with `--yes --apply-github` and with a terminal's yes to each. Changes come only with `--yes --apply-github`, or in a terminal with a yes at \"Apply?\" and a yes to each: then `init` and `update` each change only the repository's merge settings, the ruleset named `swerepo` (updated in place when there is one and created when there is none, never touching another ruleset, sending exactly the committed `ruleset.json` and `repo-settings.json`), and, where Dependabot's alerts and security updates are off for an admin, exactly `PUT repos/<repo>/vulnerability-alerts` and then `PUT repos/<repo>/automated-security-fixes`, in that order, with no body. In a terminal each is sent only after its own yes, alerts first: a yes to both sends alerts, then security updates. Security updates are asked only once alerts are on or turned on in that run: a no to alerts sends nothing for either; with alerts already on, security updates are asked directly, and a no sends nothing.",
+  "scope": {
+    "paths": [
+      "swerepo/github.py",
+      "swerepo/threads.py",
+      "swerepo/check.py",
+      "swerepo/init.py",
+      "swerepo/cli.py",
+      "swerepo/branches.py"
+    ],
+    "tags": []
+  },
+  "status": "SUPERSEDED",
+  "origin": {
+    "type": "manual",
+    "text": "Review P8-S, changes 3 and 4 (the owner's decisions, 2026-11-26; replacement agreed in principle by the owner on 2026-11-26). Dogfooding on a second established repository: applying the ruleset before swerepo-ci.yml is on the default branch locks every pull request (ci-ok is required, with no bypass, and nothing else reports it), and Dependabot's alerts and security updates were a hand step. Replaces inv_81872dfe, keeping every one of its checks; its fixture now puts swerepo-ci.yml with ci-ok on main, as the Contents API answers (JSON, base64; review P8-S01). Added: nothing on GitHub while the workflow isn't on the default branch, with --apply-github or a terminal yes; a ruleset without ci-ok applies (review P8-S05); the two Dependabot PUTs, each only after its own yes. Checked: the added tests fail against the code before this change and pass after it. Updated after the owner's PUT test on a private Free-plan repository (2026-11-27): GitHub refuses security updates while alerts are off (422), so alerts go first and security updates aren't asked after a no to alerts. Tightened after Gemini's code review (P8-S14): the terminal case now has a file to write, so \"Apply?\" is reached and answered yes for init and update alike while the settings wait; and a case with alerts already on checks that security updates are asked directly and sent on a yes. Each was checked by breaking it: the earlier test passed both breakages, this one fails on both. Tightened after SeamSpec's reviewer, at the owner's request (2026-11-30): the default branch is `trunk` and the fake answers the workflow only for `?ref=trunk`, so reading the wrong branch or none fails; a ruleset without `ci-ok` is applied by `update` and in a terminal as well as by `init`; a terminal yes to both Dependabot switches sends alerts first, and alerts already on with a no to updates sends nothing; the rule now says it also waits when the workflow can't be read or parsed, or GitHub's default branch isn't usable, each te",
+    "ref": null
+  },
+  "verification": {
+    "runner": "pytest",
+    "harness_path": ".seamspec/retired/inv_3f61f61a/test_inv_3f61f61a.py",
+    "harness_sha256": "a8659905ad263c05d7a5f3565900b314fe04645b49548f96732575b448815bee",
+    "assertion_sha256": "843ce30b8646864f5f3f7d952a1afe65c1f87dde23cd6a153870b4919fa8cdd7"
+  },
+  "adr_id": null,
+  "created_at": "2026-11-27T06:55:49.361102Z",
+  "approved_at": "2026-12-01T03:22:21.190483Z",
+  "approved_by": "Vamshidhar Pandrapagada <25401978+vamshidhar-pandrapagada@users.noreply.github.com>",
+  "superseded_by": "inv_58e3f45e",
+  "status_reason": "Review P8-R change 1 (owner's decision, 2026-12-01; ADR-20261201-dc05): only the ruleset waits for swerepo-ci.yml with ci-ok; merge settings and Dependabot can't block a pull request and are offered in the same run, so the setup PR's dependency-review finds the dependency graph on. The replacement keeps every check and adds that init never opens a pull request (change 7, option C).",
+  "decided_via": "terminal",
+  "critical": true
+}

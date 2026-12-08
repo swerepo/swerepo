@@ -1,0 +1,36 @@
+{
+  "schema_version": "1",
+  "id": "inv_3004a3b8",
+  "title": "Copilot's review advisory: no rule requests it, threads stay required, and CI never fails for a missing review",
+  "assertion": "Where `swerepo init --copilot-advisory` set the repository up (solo mode, `ci` and `github`), the committed `ruleset.json` has no `copilot_code_review` rule, still requires exactly one status check, `ci-ok`, and its `pull_request` rule still sets `required_review_thread_resolution` to true. `swerepo-ci.yml` keeps a job named `copilot-review` among `ci-ok`'s needs, with only `pull-requests: read`, and its script reads GitHub's values only through its `env:` block. Run as written with bash, jq and a fake `gh` and `sleep`: it passes at once when Copilot reviewed the head commit; while Copilot is among the requested reviewers, or its review is pending, it pauses 30 seconds at a time and passes when the head commit's review arrives; a pending review never counts, and one that turns into a review of the head commit passes with no warning; an earlier commit's review doesn't end the wait while Copilot is requested; a request GitHub makes a moment late is seen on a second look 30 seconds later. It never fails for a missing review: with none coming it passes with one `::warning` after that second look; requested for 20 minutes (40 pauses) and never in, or with every read failing, it passes with a warning; with only an earlier commit reviewed and none coming, it passes with one warning saying so. A draft fails at once, and so does a head commit id GitHub gives empty or not in hex (no commit to wait for, never guessed); a pull request Dependabot opened passes at once without waiting.",
+  "scope": {
+    "paths": [
+      "swerepo/templates/ci/",
+      "swerepo/ci.py",
+      "swerepo/github.py",
+      "swerepo/init.py",
+      "swerepo/rebuild.py"
+    ],
+    "tags": []
+  },
+  "status": "LOCKED",
+  "origin": {
+    "type": "manual",
+    "text": "Review P10-D, change E (P10-D01, P10-D04): Copilot billed to each person, so a person without credits never blocks a merge; the owner's answer to question 7 (2026-12-05). inv_e2e894f0 covers the required job and is unchanged. 5 tests, all passing on this branch. Round 1 of the code review (P10-F07): a pending review turning into a review of the head commit, and the earlier-commit case now warns. 5 tests, all passing on this branch. After SeamSpec's reviewer (2026-12-06): the required check is named, and the unreadable head commit case is stated and tested. 5 tests.",
+    "ref": "ADR-20261204-8a90"
+  },
+  "verification": {
+    "runner": "pytest",
+    "harness_path": ".seamspec/tests/test_inv_3004a3b8.py",
+    "harness_sha256": "9a0bb0e1df3b21dcd61786302b4f46a03bd873e28777acc809d13a84ec3cb3bc",
+    "assertion_sha256": "dcd38e495c4286cbdc4904b76adf7c2178fee0dee66b41daf9d8a85c3d0da133"
+  },
+  "adr_id": null,
+  "created_at": "2026-12-06T08:00:30.977885Z",
+  "approved_at": "2026-12-06T09:57:48.831732Z",
+  "approved_by": "Vamshidhar Pandrapagada <25401978+vamshidhar-pandrapagada@users.noreply.github.com>",
+  "superseded_by": null,
+  "status_reason": null,
+  "decided_via": "terminal",
+  "critical": false
+}

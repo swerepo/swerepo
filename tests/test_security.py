@@ -10,10 +10,11 @@ import pytest
 from repo_helpers import commit, git, git_init, make
 from typer.testing import CliRunner
 
+from swerepo import init as init_module
 from swerepo import privacy
 from swerepo.check import MISSING, OK, run_check
 from swerepo.cli import app
-from swerepo.init import CREATE, KEEP, NOTE, apply, contact_text, make_plan
+from swerepo.init import CREATE, KEEP, NOTE, PRIVATE_GITHUB, apply, contact_problem, contact_text, make_plan
 
 TODAY = datetime.date(2026, 11, 22)
 AT = "@"
@@ -44,6 +45,63 @@ def project(tmp_path: Path) -> Path:
 
 
 class TestPolicy:
+    # the 0.2 trial (2026-12-05): GitHub's private reporting exists on public repositories only, and work repositories
+    # usually point to a team's address or an internal page
+    @pytest.mark.parametrize(("private", "expected"), [(True, "still to be decided"), (False, "**Security** tab")])
+    def test_the_default_follows_the_repositorys_visibility(self, project: Path, monkeypatch, private, expected):
+        git(project, "remote", "add", "origin", "https://github.com/acme/invoices.git")
+        monkeypatch.setattr(init_module, "repository_private", lambda root: private)
+        init(project)
+        assert expected in (project / "SECURITY.md").read_text()
+
+    def test_a_link_is_a_contact_and_github_isnt_one_on_a_private_repository(self):
+        # a query or fragment straight after the host, and a link holding an address, are links (PR #37 review)
+        for link in (
+            "https://security.example.com/report",
+            "https://security.example.com?report=1",
+            "https://security.example.com#report",
+            "https://example.com/report?contact=security@example.com",
+        ):
+            assert contact_problem(link, True) is None, link
+            assert contact_text(link) == f"Please report it privately as described at <{link}>.", link
+        assert contact_text("security@example.com") == "Please email security@example.com."
+        assert contact_problem("github", True) == PRIVATE_GITHUB
+        assert contact_problem("github", False) is None and contact_problem("github", None) is None
+        for typo in ("githb", "http://security.example.com", "https://example.com/a b", "https://x.com/<script>"):
+            assert contact_problem(typo, False) is not None, typo
+            assert contact_text(typo) == contact_text("placeholder")
+
+    def test_github_given_for_a_private_repository_is_never_written(self, project: Path, monkeypatch):
+        git(project, "remote", "add", "origin", "https://github.com/acme/invoices.git")
+        monkeypatch.setattr(init_module, "repository_private", lambda root: True)
+        init(project, contact="github")
+        assert "still to be decided" in (project / "SECURITY.md").read_text()
+
+    def test_the_question_asks_again_until_the_answer_can_be_used(self, project: Path, monkeypatch):
+        from swerepo import cli
+
+        git(project, "remote", "add", "origin", "https://github.com/acme/invoices.git")
+        monkeypatch.setattr(cli, "_interactive", lambda: True)
+        monkeypatch.setattr(cli, "repository_private", lambda root: True)
+        monkeypatch.setattr(init_module, "repository_private", lambda root: True)
+        link = "https://security.example.com/report"
+        args = ["init", "--path", str(project), "--only", "security"]
+        result = CliRunner().invoke(app, args, input=f"github\nsoon\n{link}\ny\n")
+        assert result.exit_code == 0, result.output
+        assert "Security contact [placeholder]" in result.output and PRIVATE_GITHUB in result.output
+        assert "a link (https://…)" in result.output
+        assert f"<{link}>" in (project / "SECURITY.md").read_text()
+
+    def test_the_gitignore_block_keeps_pythons_compiled_files_out(self, project: Path):
+        # the 0.2 trial: a `.gitignore` init created from nothing let `__pycache__/` in, and a compiled file holds its
+        # source's full path, home folder included
+        init(project)
+        block = (project / ".gitignore").read_text()
+        assert all(line in block.splitlines() for line in ("__pycache__/", "*.py[cod]", ".venv/", ".env"))
+        make(project, {"app/__pycache__/m.cpython-312.pyc": "x", "app/m.py": "x = 1\n"})
+        ignored = git(project, "status", "--porcelain", "--ignored", "--untracked-files=all", "app")
+        assert "!! app/__pycache__/" in ignored and "?? app/m.py" in ignored, ignored
+
     def test_private_reporting_with_a_github_remote(self, project: Path):
         git(project, "remote", "add", "origin", "https://github.com/acme/invoices.git")
         plan = init(project)
@@ -69,7 +127,7 @@ class TestPolicy:
 
 
 class TestWorkflowAndIgnoredFiles:
-    def test_the_privacy_workflow_needs_an_installable_swerepo(self, project: Path):
+    def test_the_privacy_workflow_needs_an_installable_swerepo(self, unreleased, project: Path):
         plan = init(project)
         assert any(n.startswith(f"{PRIVACY_WORKFLOW} not written: needs a released SWERepo") for n in notes(plan))
         finding = security(project)["security.workflow"]

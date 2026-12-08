@@ -1,0 +1,390 @@
+"""The `seamspec` component (spec §6.8, §13; ADR-20261124-cd64).
+
+SWERepo uses SeamSpec only through its public command line, and reads SeamSpec's own files to know where it stands:
+`.seamspec/config.toml` for the mode, and the ledger's `.seamspec/invariants/*.json` for each rule's status and origin.
+Reading never writes. `seamspec init` runs only in the person's terminal, never with `--accept-auto-run`; SWERepo
+never installs, upgrades or trusts SeamSpec for the person.
+
+The hygiene rules are tests SWERepo ships as versioned templates (`seamspec/hygiene-<name>@<version>`), proposed
+with `seamspec propose --json -` and the origin reference `swerepo:hygiene/<name>@<version>`, so a later run
+recognises them. A rule the repository already locks for the same behaviour is adopted instead (`[seamspec.adopted]`).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from packaging.version import InvalidVersion, Version
+
+from swerepo.blocks import ADR_INDEX, inside
+from swerepo.fingerprint import HTML, BlockError, find_block
+from swerepo.state import HYGIENE_RULES
+
+CONFIG = ".seamspec/config.toml"
+INVARIANTS = ".seamspec/invariants"
+WORKFLOW = ".github/workflows/seamspec.yml"
+EARNED_SPEC = "docs/EARNED_SPEC.md"
+ORIGIN = "swerepo:hygiene/"
+TIMEOUT = 120
+PLACEHOLDER_OWNER = "@your-team/leads"  # what SeamSpec's strict CODEOWNERS block holds until a person replaces it
+_VERSION = re.compile(r"(\d+(?:\.\d+)+\S*)")
+_UNRELEASED = re.compile(r"^##\s*\[Unreleased\]", re.IGNORECASE | re.MULTILINE)  # as hygiene/changelog@1 reads it
+_UNPINNED = re.compile(r"^\s*(?:-\s+)?uses:\s*(?!\./)[^@\s]+@(?![0-9a-f]{40}\b)\S+", re.MULTILINE)
+
+
+@dataclass(frozen=True)
+class Hygiene:
+    name: str
+    component: str  # proposed only when this component is set up
+    version: int
+    title: str
+    assertion: str
+    scope_paths: tuple[str, ...]
+
+    @property
+    def template(self) -> str:
+        return f"seamspec/hygiene-{self.name}@{self.version}"
+
+    @property
+    def origin_ref(self) -> str:
+        return f"{ORIGIN}{self.name}@{self.version}"
+
+
+HYGIENE = {
+    rule.name: rule
+    for rule in (
+        Hygiene(
+            "privacy", "security", 1,
+            "No personal email addresses or home-folder paths in tracked files",
+            "Every tracked text file is free of personal email addresses and home-folder paths. Allowed: GitHub "
+            "noreply addresses, reserved example domains, git@ in SSH remotes, emails declared in pyproject.toml's "
+            "[project] authors and maintainers, emails in SECURITY.md, placeholder home folders (/Users/me, "
+            "/home/user, C:\\Users\\you, runner, Shared), any line marked 'swerepo: allow-privacy', and the files "
+            "or folders under [privacy] allow_paths in .swerepo.toml. A finding names the file, line and kind, "
+            "never what was found.",
+            ("**/*",),
+        ),
+        Hygiene(  # @2: each listed project's own index too, with service docs (review P10-D11)
+            "adr-index", "docs", 2,
+            "Every ADR is listed in its ADR index, and no index lists an ADR without a file",
+            "Every ADR file (ADR-YYYYMMDD-xxxx-title.md) in the ADR folder ([adopted] adr_dir in .swerepo.toml, else "
+            "docs/adr), and, while [projects] service_docs is true, in each listed project's own ADR folder "
+            "([projects.adopted.\"<project>\"] adr_dir, else <project>/docs/adr), is listed once in its folder's "
+            "README.md index between the swerepo:adr-index markers, by its own row's link to the file "
+            "([ADR-YYYYMMDD-xxxx](file.md) in the first cell; an ID named elsewhere in a row doesn't count), and no "
+            "index links a file that doesn't exist.",
+            ("docs/adr/", "**/*.md", ".swerepo.toml"),
+        ),
+        Hygiene(
+            "changelog", "docs", 1,
+            "CHANGELOG.md keeps an [Unreleased] section",
+            "CHANGELOG.md exists and has a '## [Unreleased]' heading (Keep a Changelog), so every change has a place "
+            "to be recorded before a release.",
+            ("CHANGELOG.md",),
+        ),
+        Hygiene(
+            "ci-tests", "ci", 1,
+            "CI still runs the tests, and ci-ok still needs them",
+            "In .github/workflows/swerepo-ci.yml, a test job, and a test-<project> job for every folder in "
+            ".swerepo.toml's [projects] listed, each runs `uv run pytest` as a command of its own at the top of its "
+            "step's script, is not switched off (if: false) and not allowed to fail (continue-on-error: true) at job "
+            "or step level, and isn't masked (||, ;, a pipe, &, --version, --help, --collect-only, && unless it is "
+            "the script's last command). ci-ok's needs names each of them, and ci-ok still fails when one fails: it "
+            "runs if: always(), isn't allowed to fail, and has a step that reads the jobs' results (NEEDS: "
+            "${{ toJSON(needs) }}) into a variable and then runs `if [ -n \"$var\" ]; then` with a non-zero `exit` "
+            "before any other. Both steps stop at their first failing command: GitHub's own bash or sh, no set +e, "
+            "and no exit before them.",
+            (".github/workflows/swerepo-ci.yml", ".swerepo.toml"),
+        ),
+    )
+}  # fmt: skip
+assert tuple(HYGIENE) == HYGIENE_RULES
+
+
+@dataclass(frozen=True)
+class Rule:
+    id: str
+    status: str  # PROPOSED | LOCKED | SUPERSEDED | REJECTED
+    title: str
+    origin_ref: str | None
+
+
+@dataclass
+class Ledger:
+    """What SeamSpec's own files say, read without writing anything."""
+
+    set_up: bool = False
+    mode: str | None = None
+    rules: dict[str, Rule] = field(default_factory=dict)
+
+    @classmethod
+    def read(cls, root: Path) -> Ledger:
+        config = root / CONFIG
+        if not config.is_file():
+            return cls()
+        try:
+            mode = tomllib.loads(config.read_text(encoding="utf-8")).get("mode")
+        except (OSError, UnicodeError, tomllib.TOMLDecodeError):
+            mode = None
+        rules = {}
+        folder = root / INVARIANTS
+        for path in sorted(folder.glob("inv_*.json")) if folder.is_dir() else []:
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeError, ValueError):
+                continue
+            if not isinstance(data, dict) or not isinstance(data.get("id"), str):
+                continue
+            origin = data.get("origin") if isinstance(data.get("origin"), dict) else {}
+            ref = origin.get("ref") if isinstance(origin.get("ref"), str) else None
+            rules[data["id"]] = Rule(data["id"], str(data.get("status", "")), str(data.get("title", "")), ref)
+        return cls(True, mode if isinstance(mode, str) else None, rules)
+
+    def locked(self) -> list[Rule]:
+        return [rule for rule in self.rules.values() if rule.status == "LOCKED"]
+
+    def waiting(self) -> list[Rule]:
+        return [rule for rule in self.rules.values() if rule.status == "PROPOSED"]
+
+    def hygiene(self, name: str, adopted: dict[str, str]) -> tuple[str, str | None]:
+        """(status, rule id) of a hygiene rule: locked, proposed, adopted, adopted-not-locked, declined (the person
+        rejected or retired SWERepo's rule: never proposed again) or missing. An adoption the person made counts
+        before an earlier SWERepo rule they declined (review P7-F10)."""
+        prefix = f"{ORIGIN}{name}@"
+
+        def ours(*statuses: str) -> Rule | None:
+            for status in statuses:
+                for rule in self.rules.values():
+                    if rule.status == status and (rule.origin_ref or "").startswith(prefix):
+                        return rule
+            return None
+
+        if found := ours("LOCKED", "PROPOSED"):
+            return ("locked" if found.status == "LOCKED" else "proposed"), found.id
+        if name in adopted:
+            rule = self.rules.get(adopted[name])
+            return ("adopted" if rule is not None and rule.status == "LOCKED" else "adopted-not-locked"), adopted[name]
+        if found := ours("REJECTED", "SUPERSEDED"):
+            return "declined", found.id
+        return "missing", None
+
+    def older(self, rule: Hygiene) -> tuple[str, Rule | None] | None:
+        """When SWERepo's locked rule `rule.name` is an earlier version than `rule`, as a repository set up before it
+        has (PR #40 review): (that locked rule's id, the current version's rule if there is one, in any status).
+        None when the locked rule is the current version, or there is none of SWERepo's."""
+        prefix, current = f"{ORIGIN}{rule.name}@", rule.origin_ref
+        locked = [r for r in self.locked() if (r.origin_ref or "").startswith(prefix)]
+        if not locked or any(r.origin_ref == current for r in locked):
+            return None
+        newer = [r for r in self.rules.values() if r.origin_ref == current]
+        order = ("PROPOSED", "LOCKED", "REJECTED", "SUPERSEDED")
+        newer.sort(key=lambda r: order.index(r.status) if r.status in order else len(order))
+        return locked[0].id, (newer[0] if newer else None)
+
+
+def _text(root: Path, path: str) -> str | None:
+    target = root / path
+    if not inside(root, target) or target.is_symlink() or not target.is_file():
+        return None
+    try:
+        return target.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def index_intact(root: Path, adr_dir: str) -> bool:
+    """Whether an ADR folder's README.md has one intact index."""
+    readme = _text(root, f"{adr_dir.rstrip('/')}/README.md")
+    try:
+        return readme is not None and find_block(readme, style=HTML, marker=ADR_INDEX) is not None
+    except BlockError:
+        return False
+
+
+def indexed_services(root: Path, services: list[str], own: set[str]) -> list[str]:
+    """The listed projects' ADR folders the adr-index rule covers: a project's own folder only while its README has
+    SWERepo's index, as the rule's test skips it otherwise (review P10-F02)."""
+    return [folder for folder in services if folder not in own or index_intact(root, folder)]
+
+
+def applies(root: Path, name: str, adr_dir: str, services: list[str] | tuple[str, ...] = ()) -> bool:
+    """Whether a hygiene rule has its subject in the repository as it is, so its test can pass from the start
+    (review P7-F06): the ADR README with one intact index (and each listed project's, with service docs: P10-D11), a
+    CHANGELOG.md with `## [Unreleased]`, swerepo-ci.yml. The same answer for `init` (with what its plan creates) and
+    `check`."""
+    if name == "adr-index":
+        return all(index_intact(root, folder) for folder in (adr_dir, *services))
+    if name == "changelog":
+        changelog = _text(root, "CHANGELOG.md")
+        return changelog is not None and _UNRELEASED.search(changelog) is not None
+    if name == "ci-tests":
+        return _text(root, ".github/workflows/swerepo-ci.yml") is not None
+    return True
+
+
+def safe_target(root: Path, path: str) -> bool:
+    """Whether SeamSpec may write `path` for SWERepo: inside the repository, and not a link (review P7-F03)."""
+    target = root / path
+    return inside(root, target) and not target.is_symlink()
+
+
+# where SeamSpec 0.1.2 looks for a runner's command before PATH, in its order (`verifier.LOCAL_BIN_DIRS`)
+RUNNER_DIRS = (".venv/bin", ".venv/Scripts", "venv/bin", "venv/Scripts", "node_modules/.bin")
+
+
+def runner_found(root: Path) -> bool:
+    """Whether SeamSpec can start the runner SWERepo's hygiene rules use (`pytest`), found as SeamSpec 0.1.2 finds it:
+    a command holding a path from the root, else the project's tool folders (`.venv` and `venv` left out while a
+    virtualenv is activated) ahead of the runner's own PATH. True when there's no `[runners.pytest]` or it can't be
+    read: SeamSpec then says so itself. Only looks; runs nothing (review P8-T, change 1; P8-T01)."""
+    try:
+        config = tomllib.loads((root / CONFIG).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return True
+    runners = config.get("runners")
+    table = runners.get("pytest") if isinstance(runners, dict) else None
+    cmd = table.get("cmd") if isinstance(table, dict) else None
+    if not isinstance(cmd, list) or not cmd or not isinstance(cmd[0], str) or not cmd[0]:
+        return True
+    assert isinstance(table, dict)
+    exe = cmd[0]
+    env = table.get("env") if isinstance(table.get("env"), dict) else {}
+    if "/" in exe or os.sep in exe:
+        target = Path(exe) if Path(exe).is_absolute() else root / exe
+        return target.is_file() and shutil.which(str(target)) is not None
+    # the runner's own env goes over the inherited one, as SeamSpec merges them: an empty VIRTUAL_ENV there turns an
+    # activated one off (Copilot on PR #29)
+    activated = bool(env["VIRTUAL_ENV"] if "VIRTUAL_ENV" in env else os.environ.get("VIRTUAL_ENV"))
+    local = [str(root / rel) for rel in RUNNER_DIRS
+             if not (activated and rel.split("/")[0] in (".venv", "venv")) and (root / rel).is_dir()]  # fmt: skip
+    path = str(env.get("PATH", os.environ.get("PATH", "")))
+    entries = [e if os.path.isabs(e) else str(root / e) for e in path.split(os.pathsep) if e]
+    return shutil.which(exe, path=os.pathsep.join([*local, *entries])) is not None
+
+
+def command() -> str | None:
+    """The `seamspec` command on PATH, or None."""
+    return shutil.which("seamspec")
+
+
+def released(version: str | None) -> bool:
+    """A version CI can install: plain, not a development or local build."""
+    if not version:
+        return False
+    try:
+        parsed = Version(version)
+    except InvalidVersion:
+        return False
+    return not (parsed.is_devrelease or parsed.local)
+
+
+def newer(installed: str | None, pinned: str | None) -> bool:
+    """Whether `installed` is a released version newer than `pinned` (the pin only ever moves forward)."""
+    if not released(installed):
+        return False
+    try:
+        return pinned is None or Version(str(installed)) > Version(pinned)
+    except InvalidVersion:
+        return True
+
+
+def run_read(args: list[str], root: Path) -> subprocess.CompletedProcess[str] | None:
+    """A SeamSpec command that only reads (`--version`, `doctor`, `status`, `spec --check`), or None when it can't
+    run. Its output is captured, never shown as is."""
+    found = command()
+    if found is None:
+        return None
+    try:
+        return subprocess.run([found, *args], cwd=root, capture_output=True, text=True, check=False, timeout=TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def doctor(root: Path) -> tuple[list[str], list[str]] | None:
+    """`seamspec doctor --json`: the names of the checks with errors, and of those with warnings, or None when it
+    can't run or its output can't be read. Only names: its messages can hold machine paths."""
+    done = run_read(["doctor", "--json"], root)
+    try:
+        data = json.loads(done.stdout) if done is not None else None
+    except ValueError:
+        data = None
+    if not isinstance(data, dict) or not isinstance(data.get("findings"), list):
+        return None
+    names: dict[str, list[str]] = {"error": [], "warning": []}
+    for finding in data["findings"]:
+        if isinstance(finding, dict) and finding.get("level") in names:
+            name = re.sub(r"[^A-Za-z0-9 _-]", "", str(finding.get("check", "")))[:40] or "unnamed"
+            if name not in names[finding["level"]]:
+                names[finding["level"]].append(name)
+    return names["error"], names["warning"]
+
+
+def installed_version(root: Path) -> str | None:
+    done = run_read(["--version"], root)
+    match = _VERSION.search(done.stdout) if done is not None and done.returncode == 0 else None
+    return match[1] if match else None
+
+
+def own_hosts(hosts: list[str]) -> list[str]:
+    """The editors `seamspec init` sets up through `--hosts` (Claude Code is its default)."""
+    return [host for host in hosts if host in ("cursor", "vscode", "antigravity")]
+
+
+def init_args(*, first: bool, ci: bool, hosts: list[str]) -> list[str]:
+    """`seamspec init`'s arguments (ADR-20261124-cd64 point 1). Never `--accept-auto-run`: the consent is the
+    person's, answered in their terminal."""
+    args = ["init"]
+    if first:
+        args += ["--mode", "enforced"]  # an existing mode, strict included, is never lowered
+    args.append("--no-ci" if ci else "--ci")
+    others = own_hosts(hosts)
+    if others:
+        args += ["--hosts", ",".join(others)]
+    return args
+
+
+def unpinned(text: str) -> bool:
+    """Whether a workflow uses an action by tag or branch rather than by commit (the workflow audit's
+    `unpinned-uses`)."""
+    return _UNPINNED.search(text) is not None
+
+
+def codeowners_problems(text: str) -> list[str]:
+    """Strict mode's CODEOWNERS block (ADR-20261124-cd64 point 4): after SWERepo's block, the last matching line
+    wins, so SeamSpec's would take `/.seamspec/` from the code owner; its placeholder team doesn't exist."""
+    lines = text.splitlines()
+    theirs = [i for i, line in enumerate(lines) if line.strip().startswith("# seamspec:begin")]
+    ours = [i for i, line in enumerate(lines) if line.strip().startswith("# swerepo:begin")]
+    problems = []
+    if theirs and ours and theirs[0] > ours[0]:
+        problems.append("SeamSpec's block comes after SWERepo's: move it above, so the code owner's lines win")
+    if theirs and any(PLACEHOLDER_OWNER in line for line in lines[theirs[0] :] if not line.lstrip().startswith("#")):
+        problems.append(f"SeamSpec's block still names {PLACEHOLDER_OWNER}: put the code owner there")
+    return problems
+
+
+def proposal(rule: Hygiene, harness: str, *, adr_dir: str = "docs/adr") -> dict[str, object]:
+    """What `seamspec propose --json -` reads for a hygiene rule. The ADR index rule's scope is the repository's own
+    ADR folder, so SeamSpec's `doctor` finds the files it covers, and every Markdown file: a listed project's ADR
+    folder can be anywhere, and a project listed later is covered with no new rule (PR #40 review)."""
+    if rule.name == "adr-index":
+        scope = [f"{adr_dir.rstrip('/')}/", "**/*.md", ".swerepo.toml"]
+    else:
+        scope = list(rule.scope_paths)
+    return {
+        "title": rule.title,
+        "assertion": rule.assertion,
+        "scope_paths": scope,
+        "runner": "pytest",
+        "harness_code": harness,
+        "origin_type": "manual",
+        "origin_text": f"SWERepo's hygiene rule pack (spec §6.8, ADR-20261124-cd64): {rule.template}.",
+        "origin_ref": rule.origin_ref,
+    }

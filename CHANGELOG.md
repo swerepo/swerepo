@@ -4,23 +4,77 @@ All notable changes to this project are documented here. The format is based on 
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-07
+
+Monorepos with several services, each with its own ADRs, spec and progress if you want them, and SWERepo inside an organisation: Copilot's review as advice where each person's own Copilot reviews, and GitHub's refusals explained. Alpha: the standard may still change before 1.0. Upgrade with `uv tool upgrade swerepo`, then run `swerepo update` in each repository.
+
 ### Added
 
-- Package skeleton: `swerepo --version`, `python -m swerepo`.
-- CI workflow with lint, tests on Python 3.11 to 3.14, macOS on `main`, workflow audit, SeamSpec, and a single required check `ci-ok`.
-- ADRs for the build process, SeamSpec, packaging and CI; agent rules, contributing guide and progress log.
-- Apache-2.0 license.
-- Foundations for `check`, `init` and `update` (no new commands yet): fingerprints of generated files and marked blocks, the template store and renderer, the `.swerepo.toml` state file, and read-only project detection.
-- `swerepo check`: a read-only report of what a repository meets, misses or has changed against standard 1, per component, as text or `--json`; `--only`, `--ci` (GitHub Actions annotations), and the pull-request rules with `--base`, `--author` and `--skip progress`. Exit 1 when something chosen is missing, 2 for wrong usage.
-- `swerepo init` for the `docs` and `agents` components: prints a plan, then creates missing files and adds SWERepo's marked blocks, never replacing a file; `--dry-run`, `--yes`, `--only` and shorthand flags (`--docs`, `--no-agents`; also on `check`).
-- `swerepo adr new` and `swerepo adr index`: ADR files named `ADR-YYYYMMDD-xxxx-title.md` and a generated index; `swerepo progress`: Now, Next and the latest progress entries.
-- `swerepo init` for the `ci` component: `.github/workflows/swerepo-ci.yml` (lint, tests on the declared Python versions, macOS on pushes, zizmor, SeamSpec's locked rules, dependency review, governance, jobs per `--projects` folder, and `ci-ok` checking each job's result), and ruff and pytest settings as a marked block in `pyproject.toml`; kept linters or a gradual move to ruff; `--with-governance`.
-- `swerepo init` for the `security` component: `SECURITY.md` (GitHub's private vulnerability reporting, an email address, or a placeholder), `.github/workflows/swerepo-privacy.yml` and a `.gitignore` block; a privacy scan of personal email addresses, home-folder paths and obvious secrets that names files and lines only.
-- `swerepo check`: the Python matrix against `requires-python`, `ci-ok` waiting for every job, monorepo project coverage, kept linters skipping `.seamspec`, and the privacy scan.
-- `swerepo init` for the `github` component: the ruleset and merge settings as code (`.github/swerepo/`), applied through `gh` after they are shown (a hand-made `swerepo` ruleset is adopted), Copilot review instructions, PR and issue templates, Dependabot and CODEOWNERS; `--mode`, `--code-owner`, `--no-copilot-review`. Pull requests wait for Copilot's review inside `ci-ok`.
-- `swerepo threads <pr>`: the open review threads of a pull request, read-only.
-- `swerepo check` reads GitHub through `gh` (never with `--ci`): the live ruleset and merge settings against the committed files, secret scanning and push protection, and the dependency graph. A renamed ruleset or settings beyond merging are never applied, and `check` reports them. `init` asks to edit a kept ruleset or CODEOWNERS block only for the choices it lacks.
+- **Services keep their own ADRs, specs and progress** (`--service-docs` on `init` and `update`, opt-in; in a terminal, asked when two or more projects are listed): each project listed with `--projects` gets `docs/adr/` with its own index, a `SPEC.md` and `docs/PROGRESS.md` with its own `docs/progress/` entries (`swerepo progress --scope <project>`; a service's entry counts as the pull request's), and the root spec lists the services and the contracts between them. `swerepo adr new --scope <project>` writes into a project's folder; `swerepo adr index` regenerates every index, or one with `--scope`. `check` covers each project. A service whose ADRs already live in a folder of its own (`doc/decisions`, say) keeps it: SWERepo records it and follows it, adding nothing.
+- **Copilot's review can be advisory** (`--copilot-advisory`): for organisations where each person's own Copilot reviews their pull requests, no rule requests the review, and CI waits only while one is coming, passing with a warning when none comes. A yes to "Copilot reviews pull requests here?" takes what GitHub shows: required where a rule or the settings ask for Copilot, advisory where Copilot reviewed recent pull requests without a rule.
+- **Organisations:** GitHub's refusals (GitHub Free, single sign-on, missing rights, an organisation's enforced setting) are explained with the next step; the organisation's own rules on each protected branch are shown; a SWERepo ruleset that would leave a branch no merge method beside them is refused; CodeQL's default setup is offered, after its own yes, where a rule requires CodeQL and nothing runs it.
 
-### Fixed
+### Changed
 
-- `swerepo check` (Copilot's review of PR #3): values from files can no longer start a GitHub Actions workflow command in the text report; an explicit empty `components` or `[agents] hosts` chooses nothing; a `tool` value that isn't a table no longer crashes; only `run:` commands count as running `seamspec verify`; errors and dependency findings no longer repeat paths or values from files.
+- Dependabot covers every listed project's folder (`uv` or `pip`, each where it has its files); a repository without listed projects keeps its file as it is.
+- A new dependency in a listed project's `pyproject.toml` needs an ADR, like one at the root (a warning until `[pr] enforce` is on).
+- `--projects` works with `docs`, `agents` or `github` in the run, not only `ci`.
+- "What's left" says to merge the setup pull request with Squash and merge, gives the whole command after each merge, and spells out the first pull request into a release branch. `check` warns, rather than fails, while the release ruleset waits for that first merge.
+- A run asked to apply GitHub's settings that GitHub refused exits 1 and says why, instead of "Nothing to do.".
+- CI's `copilot-review` warning, while nothing requests Copilot, lists the protected branches and says where to run `swerepo init --only github`.
+- New setups' `CONTRIBUTING.md` starts with **After cloning**. It is a starter file, so an existing one keeps its text: add the section by hand if you want it, with `swerepo hook install` (where the `security` component is set up) and, where SeamSpec is, `uv tool install seamspec==<pin>` then `seamspec trust`.
+- In a monorepo, `swerepo-ci.yml` still needs a root Python project (`pyproject.toml`); CI for monorepos without one comes in 0.4.
+- With listed projects, the root's tests leave their folders out (`uv run pytest --ignore=<project>`, in CI and in the commands), so the root no longer collects a service's tests it can't import. `AGENTS.md`, `README.md`, `CONTRIBUTING.md` and the runbooks list each project's own install, test and lint commands, run from the root (a project uv doesn't install runs them in a subshell, `(cd <project> && …)`); a repository with no project at its root lists only theirs. `init --projects` brings the new commands in the same run, and `init --projects ''` drops them.
+- With no root project, and so no `swerepo-ci.yml`, the ruleset doesn't require `ci-ok`, which nothing would report (it keeps the checks named under `[github] extra_required_checks`); `ci-ok` comes back once the workflow can be written.
+- **A repository that grows services is told what to run:** `check` names the Python projects with the whole `swerepo init --projects … --service-docs` command (a warning; `--no-service-docs` answers it), and fails a `swerepo-ci.yml` whose root project is gone; once the workflow is deleted, CI's items wait for v0.4 as warnings. `AGENTS.md` gains a rule for every repository: after adding, moving or removing a project, run `swerepo check` and follow its Next. Working in a service, agents read its own progress, spec and ADRs first.
+- `swerepo progress` refuses a progress entry linked out of the repository, as it refuses the file and the folder.
+- **"What's left" checks before committing:**
+  - the tools to add come first, then SeamSpec's rules, then a step that runs the tests and `swerepo check`, then the commit and the pull request;
+  - each command is on a line of its own, never joined with a comma;
+  - with no GitHub repository yet, it pushes the default branch first and turns on Dependabot alerts before CI's first run, so the setup pull request's `dependency-review` passes.
+- `check`:
+  - says why it can't tell (no GitHub repository yet, `--ci`, or gh);
+  - says CI waits for v0.4, naming what nothing tests (or the repository's own workflow that runs pytest), where there's no root project, instead of "not chosen";
+  - warns about a project that is a member of the root's uv workspace.
+- **Adding a service later:**
+  - its starter `docs/PROGRESS.md` begins with its own work;
+  - the plan names the test commands `CONTRIBUTING.md` misses;
+  - the plan says to add the service to the root spec's Services list.
+- A Go, Rust or TypeScript project in a monorepo is named, with what to do: `--projects` says it lists Python projects, `check` says how to record it, and the root spec lists it among the services. A service's ADR index names the service.
+
+## [0.2.0] - 2026-12-05
+
+Protected `develop` and `release` branches, Copilot's review on every push, and GitHub's security settings, for teams that work through an integration branch. Alpha: the standard may still change before 1.0. Upgrade with `uv tool upgrade swerepo`, then run `swerepo update` in each repository.
+
+### Added
+
+- **Protected `develop` and `release` branches** (`--protected-branches develop,release` on `init` and `update`; `none` goes back to the default branch alone): `develop` is protected like the default branch, squash merges only; `release` by a second ruleset, `swerepo-release`, merge commits only. `swerepo-setup` starts from `develop`, and the setup pull request targets it. Each ruleset is applied once `swerepo-ci.yml` is on its branches, with only those that have it.
+- **Copilot on every push** (`--copilot-review-on-push`, on by default in `team` mode or where GitHub's rules already ask for it): CI's `copilot-review` waits for Copilot's review of the latest commit.
+- **Copilot detection:** before writing the ruleset, `init` looks for signs of Copilot code review on GitHub and asks with what it found as the default.
+- **Private vulnerability reporting, secret scanning and push protection** turned on through `gh`, each after its own yes, like Dependabot's switches.
+
+### Changed
+
+- Every workflow SWERepo writes runs on pushes to every protected branch, and the agent instructions name the protected branches and where pull requests go (unchanged without protected branches).
+- CI's `copilot-review` reads the rules of every protected branch, never counts a pending review, and after its 20-minute wait says whether Copilot was asked at all.
+- `check` warns about a `ruleset-release.json`, or a `swerepo-release` ruleset on GitHub, left once no release branches are named, and fails when the two ruleset files name one branch.
+- `SECURITY.md`'s security contact defaults to GitHub's private reporting only on a public repository (the feature doesn't exist on private ones), accepts a link to a team's own page (`https://…`), and is asked again until the answer can be used.
+- SWERepo's `.gitignore` block also ignores Python's compiled files and virtual environments (`__pycache__/`, `*.py[cod]`, `.venv/`): a compiled file keeps its source's full path. `swerepo update` brings it to existing repositories.
+
+## [0.1.0] - 2026-12-03
+
+The first release: SWERepo sets up a new or existing Python repository on GitHub to standard 1, checks it, and keeps it current. Alpha: the standard may still change before 1.0. Install it with `uv tool install swerepo`.
+
+### Added
+
+- **`swerepo init`** sets a repository up in six components, each optional (`--only`, `--no-<component>`), always showing its plan first (`--dry-run` stops there):
+  - `docs`: `SPEC.md`, decision records (`docs/adr/`, with a generated index), a progress log, `CHANGELOG.md`, `CONTRIBUTING.md`;
+  - `agents`: `AGENTS.md` with the working rules, `CLAUDE.md` and `GEMINI.md` pointing to it, for the editors you use (Claude Code, Cursor, VS Code Copilot, Antigravity, Gemini CLI, or `all`), and four runbooks for agents;
+  - `ci`: `swerepo-ci.yml`, with lint (ruff, your own linters, or a gradual move to ruff), tests on the Python versions you support, a workflow audit, dependency review, SeamSpec's locked rules, the governance checks, Copilot's review, and one required check, `ci-ok`; ruff and pytest settings in `pyproject.toml` where you have none;
+  - `security`: `SECURITY.md`, a privacy scan for personal email addresses, home-folder paths and obvious secrets, run in CI by `swerepo-privacy.yml`, and a `.gitignore` block;
+  - `github`: the ruleset and merge settings as code (`.github/swerepo/`), applied through `gh` only after you say yes; Dependabot (grouped Python updates, each version a week old); Copilot review instructions; pull request and issue templates; CODEOWNERS for governance files;
+  - `seamspec`: SeamSpec's locked rules, with four hygiene rules proposed for your approval, and the earned spec.
+- **On an existing repository,** `init` writes on a `swerepo-setup` branch cut from the default branch, never replaces a file of yours (it adds marked blocks at the end; the one edit inside a file is `.seamspec` in your own ruff settings' `extend-exclude`, where SeamSpec is set up), applies GitHub's merge settings and Dependabot before the merge and the ruleset after it, each only with your yes, and ends with what's left: the steps before and after merging, including one ready command that opens the setup pull request with its description filled in.
+- **`swerepo check`** reports what a repository meets, misses or has changed against standard 1, per component, as text or `--json`, with what to do next; `--ci` for GitHub Actions annotations, and `--base` for the pull-request rules (a progress entry; an ADR for a new dependency or a workflow change). It only reads, and reads GitHub only through `gh`.
+- **`swerepo update`** (`-u`) brings what SWERepo wrote up to the current standard: it rewrites files nobody changed, merges the update into files you edited (after your yes), and never deletes or overwrites your own work. `swerepo diff` shows the merge first; `swerepo status` summarises.
+- **`swerepo adr new`**, **`adr index`**, **`progress`**, **`threads <pr>`** (open review threads, read-only), **`privacy`** and **`hook install`** (a pre-push hook that refuses a push adding a key, a personal email address or a home-folder path).

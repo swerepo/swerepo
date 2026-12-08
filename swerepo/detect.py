@@ -13,7 +13,7 @@ import os
 import re
 import subprocess
 import tomllib
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -148,12 +148,15 @@ class Detection:
     linters: tuple[Linter, ...]
     pytest_configured: bool
     seamspec: bool
-    openspec: bool
     errors: tuple[str, ...]
+    # every file listed, repository-relative, so callers reuse the listing instead of asking git again (P8-G06)
+    files: tuple[str, ...] = field(default=(), repr=False)
 
     def to_dict(self) -> dict[str, Any]:
-        """Plain JSON data (lists, not tuples) for `--json`; holds only repository-relative paths."""
-        return json.loads(json.dumps(asdict(self)))
+        """Plain JSON data (lists, not tuples) for `--json`; holds only repository-relative paths, not the listing."""
+        data = asdict(self)
+        data.pop("files")
+        return json.loads(json.dumps(data))
 
 
 def detect(root: Path, *, ignore: tuple[str, ...] | list[str] = ()) -> Detection:
@@ -191,8 +194,8 @@ def detect(root: Path, *, ignore: tuple[str, ...] | list[str] = ()) -> Detection
         linters=_linters(root, present, pyproject, setup_cfg, tox_ini),
         pytest_configured=_pytest_configured(present, pyproject, setup_cfg, tox_ini),
         seamspec=(root / ".seamspec" / "config.toml").is_file(),
-        openspec=(root / "openspec").is_dir(),
         errors=tuple(errors),
+        files=tuple(files),
     )
 
 
@@ -202,7 +205,8 @@ def detect(root: Path, *, ignore: tuple[str, ...] | list[str] = ()) -> Detection
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
     try:
         return subprocess.run(
-            ["git", "-C", str(root), *args], capture_output=True, text=True, check=False, timeout=60
+            ["git", "--no-optional-locks", "-C", str(root), *args],
+            capture_output=True, text=True, check=False, timeout=60,
         )  # fmt: skip
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -225,6 +229,14 @@ def _git_files(root: Path) -> list[str] | None:
         return None
     names = [n for n in result.stdout.split("\0") if n]
     return sorted({name for name in names if (root / name).is_file()})
+
+
+def list_files(root: Path) -> list[str]:
+    """The files detection reads, relative to `root`: git's (tracked, and untracked but not ignored) where git can
+    list them, else every file under `root` but the usual tool folders. Read-only."""
+    root = root.resolve()
+    files = _git_files(root)
+    return files if files is not None else _walk_files(root)
 
 
 def _walk_files(root: Path) -> list[str]:
@@ -388,6 +400,12 @@ def _workflows(root: Path, files: list[str]) -> tuple[Workflow, ...]:
                 text = ""
             found.append(Workflow(name, bool(re.search(r"\bpytest\b", text)), bool(re.search(r"\bruff\b", text))))
     return tuple(found)
+
+
+def adr_dirs_in(files: list[str]) -> tuple[AdrDir, ...]:
+    """The ADR folders among `files`, relative to the folder they were listed from (a listed project's own, review
+    P10-F02), found as the root's are."""
+    return _adr_dirs(files)
 
 
 def _adr_dirs(files: list[str]) -> tuple[AdrDir, ...]:

@@ -1,6 +1,7 @@
 """A fake `gh` for tests (spec §18): answers from a JSON file of canned responses, logs every call, and never
 reaches GitHub. Responses are keyed "METHOD path" (query strings dropped) or "graphql"; a missing key fails the
-call as GitHub would (exit 1, message on stdout as JSON)."""
+call as GitHub would (exit 1, message on stdout as JSON); `fail` answers a status and message as gh prints
+them."""
 
 import json
 import os
@@ -22,13 +23,19 @@ if args[:2] == ["api", "graphql"]:
     key = "graphql"
 else:
     method = args[args.index("-X") + 1] if "-X" in args else "GET"
-    skip = (method, "Accept: application/vnd.github+json")
-    path = [a for a in args[1:] if not a.startswith("-") and a not in skip][0]
+    values = {{i + 1 for i, a in enumerate(args) if a in ("-X", "-H")}}  # an option's value is never the path
+    path = [a for i, a in enumerate(args) if i > 0 and i not in values and not a.startswith("-")][0]
     key = method + " " + path.split("?")[0]
 if key not in responses:
     print(json.dumps({{"message": "Not Found"}}))
     sys.exit(1)
-print(json.dumps(responses[key]))
+answer = responses[key]
+if isinstance(answer, dict) and "$error" in answer:  # a failure, as gh prints one: JSON on stdout, (HTTP nnn) on stderr
+    status, message = answer["$error"]["status"], answer["$error"]["message"]
+    print(json.dumps({{"message": message, "status": str(status)}}))
+    sys.stderr.write(f"gh: {{message}} (HTTP {{status}})\\n")
+    sys.exit(1)
+print(json.dumps(answer))
 """
 
 
@@ -50,6 +57,41 @@ class FakeGh:
     def set(self, key: str, value) -> None:
         self.responses[key] = value
         self.save()
+
+    def workflow_on(self, slug: str, text: str | None = None, *, ci_ok: bool = True) -> None:
+        """`swerepo-ci.yml` on the default branch, as the Contents API answers it: JSON with base64 content (review
+        P8-S01). With `ci_ok`, a workflow with a `ci-ok` job, unless `text` gives the workflow."""
+        import base64
+
+        if text is None:
+            job = "ci-ok" if ci_ok else "tests"
+            text = f"name: swerepo-ci\non: [push]\njobs:\n  {job}:\n    runs-on: ubuntu-latest\n    steps: []\n"
+        content = base64.b64encode(text.encode()).decode()
+        answer = {"type": "file", "encoding": "base64", "content": content, "name": "swerepo-ci.yml"}
+        self.set(f"GET repos/{slug}/contents/.github/workflows/swerepo-ci.yml", answer)
+
+    def dependabot_off(self, slug: str, *, alerts_first: bool = False) -> None:
+        """Dependabot alerts and security updates off, as GitHub answered the owner on a private Free-plan repository
+        (2026-11-27): alerts 404 "Vulnerability alerts are disabled.", security updates `{"enabled": false}`, the
+        dependency graph off (404), `security_and_analysis` null. Both `PUT`s answer 204, except with `alerts_first`,
+        where security updates answer as GitHub does while alerts are off: 422."""
+        self.fail(f"GET repos/{slug}/vulnerability-alerts", 404, "Vulnerability alerts are disabled.")
+        self.set(f"GET repos/{slug}/automated-security-fixes", {"enabled": False, "paused": False})
+        self.responses.pop(f"GET repos/{slug}/dependency-graph/sbom", None)
+        self.set(f"PUT repos/{slug}/vulnerability-alerts", None)
+        if alerts_first:
+            message = "Vulnerability alerts must be enabled to configure automated security fixes."
+            self.fail(f"PUT repos/{slug}/automated-security-fixes", 422, message)
+        else:
+            self.set(f"PUT repos/{slug}/automated-security-fixes", None)
+
+    def fail(self, key: str, status: int, message: str) -> None:
+        """Answer `key` with an HTTP failure, as gh prints one (review P8-K07)."""
+        self.set(key, {"$error": {"status": status, "message": message}})
+
+    def accepts(self) -> list[str]:
+        """The `Accept` headers of every `gh api` call (P8-K06: exactly one each)."""
+        return [a for call in self.calls() for a in call["args"] if a.startswith("Accept:")]
 
     def calls(self) -> list[dict]:
         log = self.folder / "calls.jsonl"

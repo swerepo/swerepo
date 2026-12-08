@@ -14,6 +14,7 @@ import subprocess
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from swerepo.globs import compile_all
 
@@ -62,7 +63,8 @@ def _tracked(root: Path) -> list[str]:
     outside tool folders when the folder isn't a repository."""
     try:
         done = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+            ["git", "--no-optional-locks", "-C", str(root), "ls-files", "-z", "--cached", "--others",
+             "--exclude-standard"],
             capture_output=True, check=False, timeout=60,
         )  # fmt: skip
     except (OSError, subprocess.TimeoutExpired):
@@ -152,12 +154,58 @@ def _plural(kind: str, count: int) -> str:
     return f"{count} {kind}es" if kind.endswith("ss") else f"{count} {kind}s"
 
 
-def summary(hits: list[Hit], *, shown: int = 10) -> str:
-    """One line: counts by kind, then where, never what (`2 email addresses, 1 home-folder path …: a.md:3, …`)."""
+# How to clear a finding that isn't personal data, such as a placeholder in a test (ADR-20261125-5f22). Offered only
+# when every finding is an address or a path: the marker and `allow_paths` would let a key through too, so with a key
+# among the findings the advice is to remove it, never to allow it (review P8-G04).
+NOT_PERSONAL = (
+    "placeholders, as in tests? use a reserved domain such as example.com, add `swerepo: allow-privacy` to the "
+    "line, or list the file under [privacy] allow_paths in .swerepo.toml"
+)
+PERSONAL_KINDS = ("email address", "home-folder path")
+
+
+def how_to_clear(hits: list[Any]) -> str:
+    """NOT_PERSONAL when every one of `hits` is an address or a path, else "" (with a key among them, no way out)."""
+    return NOT_PERSONAL if hits and all(hit.kind in PERSONAL_KINDS for hit in hits) else ""
+
+
+def kinds(hits: list[Any]) -> str:
+    """How many of each kind, never what (`1 AWS access key, 2 home-folder paths`)."""
     counts: dict[str, int] = {}
     for hit in hits:
         counts[hit.kind] = counts.get(hit.kind, 0) + 1
-    kinds = ", ".join(_plural(kind, n) for kind, n in counts.items())
+    return ", ".join(_plural(kind, n) for kind, n in counts.items())
+
+
+# Test files, for the offer to skip them (review P8-S, change 2): a `tests`, `test` or `testing` folder anywhere in the
+# path (the folders detection never treats as projects, ADR-20261120-25b5), or pytest's file names. Not pytest's
+# `testpaths`, which can name `.` or `src` (review P8-S04).
+TEST_FOLDERS = frozenset({"tests", "test", "testing"})
+TEST_FILE = re.compile(r"^(?:test_.*|.*_test|conftest)\.py$")
+# What `[privacy] allow_paths` would read as a glob, or can't hold: such a path is never offered (review P8-S04)
+NOT_LITERAL = re.compile(r"[*?\[\]\\\x00-\x1f\x7f]")
+
+
+def test_path(path: str) -> bool:
+    parts = path.split("/")
+    return bool(TEST_FOLDERS.intersection(parts[:-1])) or bool(TEST_FILE.match(parts[-1]))
+
+
+def literal_path(path: str) -> bool:
+    """A path `[privacy] allow_paths` would match as written: no glob character, control character or undecodable
+    byte (`_tracked` keeps those as surrogates, which TOML can't hold)."""
+    if NOT_LITERAL.search(path):
+        return False
+    try:
+        path.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def summary(hits: list[Any], *, shown: int = 10, place: str = "tracked files") -> str:
+    """One line: counts by kind, then where, never what (`2 email addresses, 1 home-folder path …: a.md:3, …`).
+    `hits`: anything with a `kind` and a `where` (`Hit`, or the pre-push hook's `PushHit`)."""
     places = list(dict.fromkeys(hit.where for hit in hits))
     more = f", and {len(places) - shown} more" if len(places) > shown else ""
-    return f"{kinds} in tracked files ({', '.join(places[:shown])}{more})"
+    return f"{kinds(hits)} in {place} ({', '.join(places[:shown])}{more})"
