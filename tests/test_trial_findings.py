@@ -199,3 +199,97 @@ def test_adding_a_service_says_to_list_it_in_the_root_spec(two_services: Path):
     assert f"SPEC.md is yours: add {RECEIPTS} to its Services list" in done.output
     assert f"[`{RECEIPTS}`]({RECEIPTS}/SPEC.md)" in done.output
     assert "move what each service does into its own spec" not in done.output
+
+
+# Copilot's review of PR #42: one test a finding.
+
+
+def test_a_workspace_members_folder_is_quoted_in_checks_fix(tmp_path: Path):
+    """A detected folder's name isn't checked as `--projects`' are: pasted unquoted, `services/order api` breaks the
+    command, and a name with `;` runs another one."""
+    odd = "services/order api"
+    workspace = '\n[tool.uv.workspace]\nmembers = ["services/*"]\n'
+    files = {"pyproject.toml": PYPROJECT.format(name="shop") + workspace, "uv.lock": "version = 1\n",
+             "tests/test_ok.py": TEST, **_in(odd, _service("orders"))}  # fmt: skip
+    root = make(git_init(tmp_path / "shop"), files)
+    assert _cli("init", "--path", str(root), "--only", "ci", "--yes").exit_code == 0
+    assert "uv lock --directory 'services/order api'" in _findings(root)[f"ci.workspace:{odd}"]["fix"]
+
+
+def test_the_first_push_runs_in_the_folder_given_with_path():
+    """`init --path target` run from another checkout: creating and pushing the repository from the current folder
+    would put the wrong one on GitHub. Each command runs in `target`, in a subshell, so none moves the shell."""
+    steps = reminder.build(
+        command="init", default_branch="main", branch="swerepo-setup", has_commits=True, github_remote=False,
+        gh_ready=True, github_waits=True, interactive=False, before_merge=[], by_hand=[], asides=[],
+        dependency_review=True, folder="target dir",
+    ).before  # fmt: skip
+    first = next(s for s in steps if s.startswith("put it on GitHub"))
+    runs = first.split(": ", 1)[1].splitlines()
+    assert runs[0] == "(cd 'target dir' && gh repo create --source . --remote origin --private)"
+    assert all(run.startswith("(cd 'target dir' && ") and run.endswith(")") for run in runs), runs
+    for start in ("turn on Dependabot alerts", "open the pull request", "once CI passes"):
+        step = next(s for s in steps if s.startswith(start))
+        assert "(cd 'target dir' && " in step, step
+    here = reminder.build(
+        command="init", default_branch="main", branch="swerepo-setup", has_commits=True, github_remote=False,
+        gh_ready=True, github_waits=True, interactive=False, before_merge=[], by_hand=[], asides=[],
+    ).before  # fmt: skip
+    assert not [s for s in here if "cd " in s]  # run where it is: nothing to move to
+
+
+def test_the_alerts_step_applies_githubs_settings_without_asking():
+    """With `--yes`, `swerepo init --only github --yes` writes nothing to GitHub without `--apply-github`: the alerts,
+    and the dependency graph, would stay off for the first CI run."""
+    steps = reminder.build(
+        command="init", default_branch="main", branch="swerepo-setup", has_commits=True, github_remote=False,
+        gh_ready=True, github_waits=True, interactive=False, before_merge=[], by_hand=[], asides=[],
+        dependency_review=True,
+    ).before  # fmt: skip
+    alerts = next(s for s in steps if s.startswith("turn on Dependabot alerts"))
+    assert alerts.endswith("swerepo init --only github --yes --apply-github")
+
+
+def test_a_rootless_repositorys_own_workflow_is_named_not_said_missing(tmp_path: Path):
+    """A repository with no root project may test its services with a workflow of its own: check names it and how
+    the ruleset can require it, rather than saying nothing tests them."""
+    workflow = ("name: test\non: [pull_request]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n"
+                f"      - uses: actions/checkout@v4\n      - run: uv run --directory {ORDERS} pytest\n")  # fmt: skip
+    files = {**_in(ORDERS, _service("orders")), ".github/workflows/test.yml": workflow}
+    root = make(git_init(tmp_path / "rootless"), files)
+    done = _cli("init", "--path", str(root), "--projects", ORDERS, "--editors", "none", "--mode", "solo",
+                "--code-owner", "none", "--no-seamspec", "--no-copilot-review", "--yes")  # fmt: skip
+    assert done.exit_code == 0, done.output
+    found = _findings(root)["ci.workflow"]
+    assert "test.yml runs pytest" in found["message"] and "nothing tests" not in found["message"]
+    assert "extra_required_checks" in found["fix"]
+
+
+@pytest.mark.parametrize(
+    ("members", "exclude", "expected"),
+    [
+        (["services/**/api"], [], ["services/api", "services/group/api"]),  # ** matches no folder, or several
+        (["services/*"], [], ["services/api"]),  # * stays within one folder
+        (["services/*", "services/group/*"], ["services/group/api"], ["services/api"]),
+    ],
+)
+def test_workspace_members_match_as_uv_and_ci_do(tmp_path: Path, members, exclude, expected):
+    """`fnmatch` matched `services/*` across folders and missed `services/**/api` for `services/api`: init and check
+    then disagreed with the lock-file detection CI's install command uses."""
+    from swerepo import ci
+
+    workspace = f"\n[tool.uv.workspace]\nmembers = {json.dumps(members)}\nexclude = {json.dumps(exclude)}\n"
+    make(tmp_path, {"pyproject.toml": PYPROJECT.format(name="shop") + workspace})
+    assert ci.workspace_members(tmp_path, ["services/api", "services/group/api"]) == expected
+
+
+def test_a_service_with_its_own_spec_is_still_named_for_the_services_list(two_services: Path):
+    """The Services-list note came only for a spec SWERepo made: a service added with its own SPEC.md was adopted and
+    never named for the root spec's list."""
+    make(two_services, {f"{RECEIPTS}/SPEC.md": "# Receipts\n\nWhat receipts does.\n"})
+    done = _cli("init", "--path", str(two_services), "--only", "docs", "--projects",
+                f"{ORDERS},{PAYMENTS},{RECEIPTS}", "--yes")  # fmt: skip
+    assert done.exit_code == 0, done.output
+    assert f"SPEC.md is yours: add {RECEIPTS} to its Services list" in done.output
+    again = _cli("init", "--path", str(two_services), "--only", "docs", "--dry-run")
+    assert "Services list" not in again.output  # only when the listed projects change

@@ -30,7 +30,7 @@ All notable changes to this project are documented here. The format is based on 
   - with no GitHub repository yet, it pushes the default branch first and turns on Dependabot alerts before CI's first run, so the setup pull request's `dependency-review` passes.
 - `check`:
   - says why it can't tell (no GitHub repository yet, `--ci`, or gh);
-  - says CI waits for v0.4, naming what nothing tests, where there's no root project, instead of "not chosen";
+  - says CI waits for v0.4, naming what nothing tests (or the repository's own workflow that runs pytest), where there's no root project, instead of "not chosen";
   - warns about a project that is a member of the root's uv workspace.
 - **Adding a service later:**
   - its starter `docs/PROGRESS.md` begins with its own work;

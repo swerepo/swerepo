@@ -69,19 +69,11 @@ def _read_toml(path: Path) -> dict[str, Any]:
 
 
 def workspace_members(root: Path, folders: list[str]) -> list[str]:
-    """The folders that are members of the root's uv workspace (`[tool.uv.workspace] members`, glob patterns, less
-    `exclude`): they share the root's `uv.lock` and `.venv`. `uv init` inside a folder below a root project adds it
-    there unasked (the trials after PR #41, finding 6)."""
-    tool = _read_toml(root / "pyproject.toml").get("tool")
-    uv = tool.get("uv") if isinstance(tool, dict) else None
-    workspace = uv.get("workspace") if isinstance(uv, dict) else None
-    if not isinstance(workspace, dict):
-        return []
-    members = [m.strip("/") for m in workspace.get("members") or [] if isinstance(m, str)]
-    excluded = [m.strip("/") for m in workspace.get("exclude") or [] if isinstance(m, str)]
-    return [folder for folder in folders
-            if any(fnmatch.fnmatchcase(folder, m) for m in members)
-            and not any(fnmatch.fnmatchcase(folder, m) for m in excluded)]  # fmt: skip
+    """The folders that are members of the root's uv workspace (`[tool.uv.workspace] members`, less `exclude`): they
+    share the root's `uv.lock` and `.venv`. `uv init` inside a folder below a root project adds it there unasked (the
+    trials after PR #41, finding 6). Matched as `workspace_root` matches them, so init, check and CI's lock-file
+    detection agree (Copilot on PR #42)."""
+    return [folder for folder in folders if workspace_root(root, root / folder) == root]
 
 
 def workspace_note(folder: str) -> str:

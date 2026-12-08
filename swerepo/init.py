@@ -891,8 +891,14 @@ def _service_docs(ctx: _Context, listed: list[str]) -> tuple[list[Action], dict[
     root_spec = ctx.values.get("spec") or specs.DEFAULT
     text = ctx.read(root_spec) if ctx.exists(root_spec) else None
     grown = [project for project in new_specs if text is not None and f"]({project}/" not in text]
-    if grown and text is not None and re.search(r"^## Services\s*$", text, re.MULTILINE):
-        # a spec that already lists its services (`docs/spec-system`): the new one joins the list (trials after #41)
+    listing = text is not None and re.search(r"^## Services\s*$", text, re.MULTILINE)
+    if listing:
+        # a spec that already lists its services (`docs/spec-system`): each newly listed one joins the list, its spec
+        # made now or already its own (trials after #41; Copilot on PR #42)
+        before = set(ctx.state.projects_listed) if ctx.state else set()
+        newly = [p for p in listed if p not in before] if ctx.projects_changed else []
+        grown = [p for p in dict.fromkeys([*grown, *newly]) if f"]({p}/" not in (text or "")]
+    if grown and listing:
         names, first = ", ".join(grown), grown[0]
         note = (f"{root_spec} is yours: add {names} to its Services list, a line each such as - [`{first}`]({first}/"
                 f"{specs.DEFAULT}): (what it does, in one line)")  # fmt: skip

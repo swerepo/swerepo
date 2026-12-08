@@ -44,17 +44,17 @@ The standard held in all three, but ten things got in the way (spec §6.6, §11,
 2. **With no GitHub repository yet, the steps put it there in order:**
    - create it private (`--public` on GitHub Free, where rulesets need a public repository);
    - push the default branch first, so it stays GitHub's default, then the integration branch, then this one;
-   - turn on Dependabot alerts, and with them the dependency graph, with `swerepo init --only github` before CI's first run, where CI has dependency-review;
+   - turn on Dependabot alerts, and with them the dependency graph, with `swerepo init --only github` (`--yes --apply-github` when nothing asks) before CI's first run, where CI has dependency-review;
    - open the pull request, then merge it with Squash and merge.
 
-   Check's fix for a missing repository pushes the default branch first too.
+   With `--path` from another folder, each command runs in that folder, in a subshell. Check's fix for a missing repository pushes the default branch first too.
 3. **"Can't tell" says why:** "no GitHub repository yet", "never read with --ci", or "needs gh, logged in".
-4. **CI that waits isn't "not chosen".** Where `ci` waits for v0.4 because there is no root project, `check` warns that CI waits, naming every project below the root that nothing tests on pull requests (Rust's too). Its fix is to run each project's commands from AGENTS.md, or to name one's own checks under `[github] extra_required_checks`.
-5. **A uv workspace member is named.** A Python project that is a member of the root's uv workspace (`[tool.uv.workspace] members`, less `exclude`) is named by init's plan and by a `check` warning, with how to take it out (`uv lock --directory <project>`) or to keep the root's lock current.
+4. **CI that waits isn't "not chosen".** Where `ci` waits for v0.4 because there is no root project, `check` warns that CI waits, naming every project below the root that nothing tests on pull requests (Rust's too); where a workflow of the repository's own runs pytest, it names that workflow instead. Its fix is to run each project's commands from AGENTS.md, or to name one's own checks under `[github] extra_required_checks`.
+5. **A uv workspace member is named.** A Python project that is a member of the root's uv workspace (`[tool.uv.workspace] members`, less `exclude`) is named by init's plan and by a `check` warning (matched as CI's lock-file detection matches members; the folder quoted in the fix), with how to take it out (`uv lock --directory <project>`) or to keep the root's lock current.
 6. **Notes for a service added later:**
    - a service's starter `docs/PROGRESS.md` begins "(what this service is working on)", through `docs/progress-index@2`, which renders the root's as before;
    - when the listed projects change and `CONTRIBUTING.md` misses a test command the others now name, the plan names those commands;
-   - when the root spec has a `## Services` list, a new service's note says to add it there, with the line to add.
+   - when the root spec has a `## Services` list, a newly listed service missing from it is named, with the line to add, whether SWERepo writes its spec or the service has its own.
 
 **Alternatives considered:**
 - **Rewrite CONTRIBUTING.md when the projects change.** It is a starter file, written once and then the person's (ADR-20261204-8a90). Naming the missing commands keeps that.

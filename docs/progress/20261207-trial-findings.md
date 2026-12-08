@@ -16,6 +16,13 @@
   9. with no root project, `check` said `ci – not chosen`: it now says CI waits for a root project and what to do meanwhile;
   10. "What's left" never said to run the tests or `swerepo check` before committing: it now names the commands AGENTS.md lists, then `swerepo check`, before the commit step.
 - The spec (version 0.26) and CHANGELOG say so.
+- **Copilot's review of [PR #42](https://github.com/swerepo/swerepo/pull/42)** (six findings, all fixed, a test each in `tests/test_trial_findings.py`):
+  - a workspace member's folder is quoted in `check`'s `uv lock --directory` fix;
+  - with `--path` from another folder, the first-push commands run in that folder, each in a subshell;
+  - a rootless repository's own workflow that runs pytest is named, not said missing;
+  - workspace members are matched as CI's lock-file detection matches them (`**`, and `*` within one folder);
+  - a service added with its own `SPEC.md` is still named for the root spec's Services list;
+  - with `--yes`, the alerts step is `swerepo init --only github --yes --apply-github`.
 
 ## Next
 

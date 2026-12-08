@@ -584,8 +584,9 @@ def _workspace(ctx: Context) -> list[Finding]:
     below = [p.path for p in ctx.detection.projects if p.path != "." and p.kind == "python"]
     found = []
     for folder in ci.workspace_members(ctx.root, below):
+        # a detected folder's name isn't checked as --projects' are: quoted, so it's safe to paste (Copilot on PR #42)
         fix = (f"to make it stand on its own, take it out of [tool.uv.workspace] members, then run uv lock and uv lock "
-               f"--directory {folder}; if it's meant, run uv lock after changing members")  # fmt: skip
+               f"--directory {shlex.quote(folder)}; if it's meant, run uv lock after changing members")  # fmt: skip
         item = f"ci.workspace:{folder}"
         found.append(_missing("ci", item, ci.workspace_note(folder), folder, blocking=False, fix=fix))
     return found
@@ -593,13 +594,19 @@ def _workspace(ctx: Context) -> list[Finding]:
 
 def _ci_never_written(ctx: Context) -> Finding:
     """`ci` was never set up because there is no root project to install (trial B after PR #41): said as waiting
-    for v0.4, naming what nothing tests on pull requests, never as "not chosen", which reads as the person's choice."""
+    for v0.4, never as "not chosen", which reads as the person's choice. A workflow of the repository's own that runs
+    pytest may test the projects already: named, with how the ruleset can require it (Copilot on PR #42)."""
     found = sorted(p.path for p in ctx.detection.projects if p.path != ".")
     names = ", ".join(f"{path}/" for path in found)
-    message = (f"no CI yet: no root project to install (CI without one comes in v0.4), so nothing tests {names} on "
-               "pull requests")  # fmt: skip
-    fix = ("before merging, run each project's commands from AGENTS.md; or name your own workflow's checks under "
-           "[github] extra_required_checks")  # fmt: skip
+    own = sorted(w.path.rsplit("/", 1)[-1] for w in ctx.detection.workflows if w.runs_pytest)
+    message = "no swerepo-ci.yml: no root project to install (SWERepo's CI without one comes in v0.4)"
+    if own:
+        message += f"; your own {', '.join(own)} runs pytest"
+        fix = "name its checks under [github] extra_required_checks, so the ruleset requires them"
+    else:
+        message += f", and no workflow runs pytest, so nothing tests {names} on pull requests"
+        fix = ("before merging, run each project's commands from AGENTS.md; or name your own workflow's checks under "
+               "[github] extra_required_checks")  # fmt: skip
     return _missing("ci", "ci.workflow", message, blocking=False, fix=fix)
 
 

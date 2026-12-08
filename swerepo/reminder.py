@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import shlex
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -176,13 +177,20 @@ def build(
         elif has_origin:
             reminder.before.append(f"push it and open a pull request: git push -u origin {push}")
         else:  # no GitHub repository yet: its default branch first, then what CI needs before the first run
-            reminder.before += _first_push(default_branch, integration, push, target)
+            # with --path, each command runs in that folder, in a subshell, so none moves the shell (Copilot on #42)
+            def inside(run: str) -> str:
+                return f"({there}{run})" if folder else run
+
+            reminder.before += _first_push(default_branch, integration, push, target, inside)
             if dependency_review and github_waits:  # finding 8: the setup pull request's first run failed ci-ok
-                how_now = "swerepo init --only github" if interactive else "swerepo init --only github --yes"
+                # GitHub's settings are written only with --apply-github when nothing asks (Copilot on PR #42)
+                how_now = "swerepo init --only github" + ("" if interactive else " --yes --apply-github")
                 reminder.before.append(f"turn on Dependabot alerts, and with them the dependency graph CI's "
-                                       f"dependency-review needs, before CI runs: {how_now}")  # fmt: skip
-            reminder.before.append(f"open the pull request: gh pr create --base {target} --head {push} --fill")
-            reminder.before.append(f"once CI passes, merge it with Squash and merge: gh pr merge {push} --squash")
+                                       f"dependency-review needs, before CI runs: {inside(how_now)}")  # fmt: skip
+            opening = inside(f"gh pr create --base {target} --head {push} --fill")
+            reminder.before.append(f"open the pull request: {opening}")
+            merging = inside(f"gh pr merge {push} --squash")
+            reminder.before.append(f"once CI passes, merge it with Squash and merge: {merging}")
         if github_remote and pr_command:
             # the merge method, before the ruleset limits it: GitHub offers a merge commit first (change B.1)
             reminder.before.append(f"once CI passes, merge it with Squash and merge: {there}gh pr merge {push}{repo} "
@@ -214,7 +222,8 @@ def build(
     return reminder
 
 
-def _first_push(default_branch: str, integration: str, push: str, target: str) -> list[str]:
+def _first_push(default_branch: str, integration: str, push: str, target: str,
+                inside: Callable[[str], str]) -> list[str]:  # fmt: skip
     """Putting a repository on GitHub for its setup pull request: the default branch pushed first, so GitHub keeps it
     as the default (the branch pushed first becomes it), then the integration branch, then this one. Private by
     default; a public repository, or a paid plan, takes rulesets (spec §12)."""
@@ -223,6 +232,7 @@ def _first_push(default_branch: str, integration: str, push: str, target: str) -
     if integration and integration != default_branch:
         runs.append(f"git push -u origin {target}")
     runs.append(f"git push -u origin {push}")
+    runs = [inside(run) for run in runs]
     label = (f"put it on GitHub, {default_branch} first so it stays the default branch (--public instead of --private "
              "on GitHub Free, where rulesets need a public repository)")  # fmt: skip
     return [commands(label, runs)]
