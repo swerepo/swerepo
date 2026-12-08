@@ -263,10 +263,16 @@ def _cargo_members(root: Path) -> list[str]:
         globs = workspace.get(key, [])
         found = set()
         for glob in globs if isinstance(globs, list) else []:
-            if isinstance(glob, str) and glob.strip("/") and ".." not in glob.split("/"):
-                for path in root.glob(glob.strip("/")):
-                    if (path / "Cargo.toml").is_file() and path != root:
-                        found.add(path.relative_to(root).as_posix())
+            pattern = glob.strip("/") if isinstance(glob, str) else ""
+            if pattern in ("", ".") or ".." in pattern.split("/"):
+                continue
+            try:
+                paths = list(root.glob(pattern))
+            except (ValueError, NotImplementedError):  # a pattern Path.glob doesn't take: no member from it
+                continue
+            for path in paths:
+                if (path / "Cargo.toml").is_file() and path != root:
+                    found.add(path.relative_to(root).as_posix())
         return found
 
     return sorted(folders("members") - folders("exclude"))

@@ -1674,6 +1674,8 @@ def _ci(
         actions.append(Action(c, NOTE, None, missing))
         adds.append(ci.tools_fix(ctx.root, ".", ci.missing_tools(ctx.root, ".", ci.tools_needed(lint, linters))))
     for project in project_inputs if workflow.verb == CREATE else []:  # each project's own jobs too (services trial)
+        if project.stack != "python":  # Go's and Rust's tools come with their toolchains, not uv
+            continue
         needed = ci.missing_tools(ctx.root, project.folder, ci.tools_needed(project.lint, project.linters))
         if needed:
             adds.append(ci.tools_fix(ctx.root, project.folder, needed))
@@ -3375,6 +3377,10 @@ def make_plan(
 
     if not detection.git.is_work_tree:
         plan.actions.append(Action("repository", GIT_INIT, None, "not a git repository yet: git init"))
+    if "ci" in components and state is None and not detection.projects and not ctx.listed:  # change F, question 6
+        note = ("no project here yet: --start python, go or rust starts one at the root, and --start <folder>=<stack> "
+                "one in a folder (for example swerepo init --start python --yes)")  # fmt: skip
+        plan.actions.append(Action("repository", NOTE, None, note))
     plan.default_branch = ctx.default_branch
     plan.verify = [run for run in computed["verify"].splitlines() if run]
     plan.integration_branch = branches.integration_branch(ctx.default_branch, ctx.protected)
@@ -3863,6 +3869,17 @@ def _check_targets(plan: Plan, root: Path) -> None:
         raise InitError(f"{FILE_NAME} changed since the plan was made: nothing written; run init again")
 
 
+def git_init(root: Path) -> None:
+    """`git init` in `root`; the error names neither the folder nor git's output, which hold the absolute path."""
+    try:
+        done = subprocess.run(["git", "init", "-q", str(root)], check=False, capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as error:
+        reason = error.strerror if isinstance(error, OSError) and error.strerror else type(error).__name__
+        raise InitError(f"git init failed ({reason})") from error
+    if done.returncode != 0:
+        raise InitError(f"git init failed (exit status {done.returncode})")
+
+
 def apply(plan: Plan, root: Path, *, writing: Callable[[], None] | None = None) -> None:
     """Write the plan. Every target is checked first, so a conflict writes nothing; each write checks again
     (exclusive creation, a re-read before a block), so a file that appears even then is never replaced. `writing` is
@@ -3873,13 +3890,7 @@ def apply(plan: Plan, root: Path, *, writing: Callable[[], None] | None = None) 
         writing()
     for action in plan.actions:
         if action.verb == GIT_INIT:
-            try:  # the error names neither the folder nor git's output, which hold the absolute path
-                done = subprocess.run(["git", "init", "-q", str(root)], check=False, capture_output=True, timeout=60)
-            except (OSError, subprocess.SubprocessError) as error:
-                reason = error.strerror if isinstance(error, OSError) and error.strerror else type(error).__name__
-                raise InitError(f"git init failed ({reason})") from error
-            if done.returncode != 0:
-                raise InitError(f"git init failed (exit status {done.returncode})")
+            git_init(root)
     for action in plan.actions:
         if action.verb not in WRITES or action.path is None or action.content is None:
             continue

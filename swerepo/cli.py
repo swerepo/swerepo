@@ -18,6 +18,7 @@ import typer
 from swerepo import __version__, branches, ci, github, pullrequest, standard
 from swerepo import reminder as reminders
 from swerepo import seamspec_component as ssc
+from swerepo import start as starting
 from swerepo.adr import AdrError, new_adr, write_index
 from swerepo.blocks import inside
 from swerepo.check import UsageError, in_github_actions, job_blocks, one_line, pull_request_labels, run_check
@@ -44,6 +45,7 @@ from swerepo.init import (
     code_owner_refusal,
     contact_default,
     contact_problem,
+    git_init,
     joined,
     make_plan,
     noreply_warning,
@@ -227,6 +229,9 @@ PROTECTED_HELP = ("github: the branch pull requests merge into, then release bra
                   "is on it.")  # fmt: skip
 ON_PUSH_HELP = "github: Copilot reviews every push, and merges wait for its review of the latest commit."
 SERVICE_DOCS_HELP = "docs: each listed project keeps its own ADRs (docs/adr/) and SPEC.md."
+START_HELP = ("Start a project first: python, go or rust at the root, or FOLDER=STACK in a folder (repeatable), or "
+              "none.")  # fmt: skip
+GO_MODULE_HELP = "With --start: the Go module path of the root, or the prefix of the Go folders started."
 TYPECHECK_HELP = ("ci: the type checker CI runs, ty, pyright or mypy (none by default); it only warns on an existing "
                   "codebase until --typecheck-enforce.")  # fmt: skip
 TYPECHECK_ENFORCE_HELP = "ci: the type check fails the job, once its errors are fixed."
@@ -501,8 +506,10 @@ def init(
     ctx: typer.Context,
     only: Annotated[str | None, typer.Option("--only", help="Apply only these components, comma-separated.")] = None,
     projects: Annotated[
-        str | None, typer.Option("--projects", help="Monorepo: Python project folders with CI jobs, comma-separated.")
+        str | None, typer.Option("--projects", help="Monorepo: project folders with CI jobs, comma-separated.")
     ] = None,
+    start_specs: Annotated[list[str] | None, typer.Option("--start", help=START_HELP)] = None,
+    go_module: Annotated[str | None, typer.Option("--go-module", help=GO_MODULE_HELP)] = None,
     with_governance: Annotated[
         bool, typer.Option("--with-governance", help="Add the governance CI job even from an unreleased SWERepo.")
     ] = False,
@@ -551,6 +558,9 @@ def init(
     try:
         components, skipped = _selection(only, ctx.args)
         listed = [p.strip() for p in projects.split(",") if p.strip()] if projects is not None else None
+        steps = _plan_starts(path, start_specs, go_module, resolve_components(components, skipped))
+        to_start = [step for step in steps if not step.exists]
+        listed, listed_after = _start_listed(path, listed, steps)
         options: dict[str, Any] = {
             "only": components,
             "skip": skipped,
@@ -561,7 +571,7 @@ def init(
             "copilot_review": copilot_review,
             "copilot_review_on_push": copilot_review_on_push,
             "copilot_advisory": copilot_advisory,
-            "service_docs": service_docs,
+            "service_docs": None if to_start else service_docs,  # for the plan made once they exist (point 16)
             "typecheck": typecheck,
             "typecheck_enforce": typecheck_enforce,
             "changelog_fragments": changelog_fragments,
@@ -580,7 +590,7 @@ def init(
         setup = _Setup(path, interactive=interactive, as_json=as_json, default=integration, named=named)
         if dry_run and _writes(plan):
             plan.actions.append(Action("repository", NOTE, None, setup.would(plan)))
-        if acting and _writes(plan) and setup.step(plan):  # the setup branch before the questions (change 6)
+        if acting and (to_start or _writes(plan)) and setup.step(plan):  # the setup branch first (change 6)
             plan = make_plan(path, **options)
         if interactive and not dry_run:
             asked: dict[str, object] = {}
@@ -590,7 +600,9 @@ def init(
                 asked["lint"] = _ask_lint()
             if plan.contact_question:
                 asked["contact"] = _ask_contact(path.resolve())
-            if plan.service_docs_question:  # review P10-D, change A: asked once, default no
+            if _docs_question(path, plan, to_start, listed_after, service_docs):
+                service_docs = typer.confirm("Give each service its own ADRs and spec?", default=False)
+            elif plan.service_docs_question:  # review P10-D, change A: asked once, default no
                 asked["service_docs"] = typer.confirm("Give each service its own ADRs and spec?", default=False)
             if plan.github_question:
                 refuse = lambda owner: code_owner_refusal(path, owner)  # noqa: E731
@@ -613,6 +625,11 @@ def init(
             # an answer that adds a write after a plan with nothing to write takes the branch step now (P8-S09)
             if not setup.decided and _writes(plan) and setup.step(plan):
                 plan = make_plan(path, **options)
+        started: list[starting.Started] = []
+        if to_start:  # change F: the starters under the one yes, then the plan against the projects they made
+            options["service_docs"] = service_docs
+            plan, started = _start_projects(path, steps, options, listed_after, setup, interactive=interactive,
+                                            yes=yes, dry_run=dry_run, as_json=as_json)  # fmt: skip
         if not as_json:
             typer.echo(plan.render_text())
         if dry_run or not plan.changes:
@@ -624,7 +641,7 @@ def init(
                 typer.echo(json.dumps(plan.to_dict(applied=False), indent=2, ensure_ascii=False))
             typer.echo("swerepo init: nothing applied: run it in a terminal to answer, or with --yes", err=True)
             raise typer.Exit(2)
-        if not yes and not typer.confirm("Apply?", default=False):
+        if not yes and not started and not typer.confirm("Apply?", default=False):
             typer.echo("Nothing applied.")
             raise typer.Exit(0)
         # from the first write on, nothing is undone (SWERepo never deletes what it wrote); a check that stops before
@@ -649,6 +666,10 @@ def init(
             "github": github_lines,
             "seamspec": seamspec_lines,
             "branch": setup.switched.to_dict() if setup.switched else None,
+            "started": [
+                {"folder": s.step.start.folder, "stack": s.step.start.stack, "files": s.files, "note": s.note}
+                for s in started
+            ],  # fmt: skip
             "pull_request": pull,
             "next": reminder.to_dict(),
         }
@@ -664,6 +685,11 @@ def init(
         typer.echo(f"Applied: {created} file(s) created, {blocks} block(s) added{again}.")
     for line in [*github_lines, *seamspec_lines]:
         typer.echo(one_line(line))
+    for done in started:
+        where = "the root" if done.step.start.folder == "." else done.step.start.folder
+        typer.echo(f"Started {where} ({starting.NAMES[done.step.start.stack]}): {len(done.files)} file(s).")
+        if done.note:
+            typer.echo(f"  {one_line(done.note)}")
     if pull:  # the title and the description's start, never asked for (review P8-R, change 7)
         if not pull["body_file"]:
             prefilled = "(the description couldn't be written: the pull request opens without one)"
@@ -681,6 +707,91 @@ def init(
         typer.echo(warning)
     if code := _refused_exit(plan, apply_github):
         raise typer.Exit(code)
+
+
+def _plan_starts(path: Path, specs: list[str] | None, go_module: str | None, components: list[str]) -> list:
+    """`--start` and `--go-module`, checked against the repository (change F); reads only."""
+    try:
+        starts = starting.parse(list(specs or []))
+        if go_module is not None and not any(s.stack == "go" for s in starts):
+            raise starting.StartError("--go-module names the module path of a Go project --start starts")
+        if starts and "ci" not in components:
+            raise starting.StartError("--start makes projects for CI to test: it needs the ci component")
+        return starting.plan_starts(path, starts, go_module)
+    except starting.StartError as error:
+        raise UsageError(str(error)) from error
+
+
+def _start_listed(path: Path, listed: list[str] | None, steps: list) -> tuple[list[str] | None, list[str] | None]:
+    """The projects to list before the starters run (those there already), and after (each started folder too):
+    merged with `--projects` when given, else with what's recorded (point 13)."""
+    folders = [step.start.folder for step in steps if step.start.folder != "."]
+    if not folders:
+        return listed, listed
+    try:
+        state = State.load(path.resolve())
+    except StateError:
+        state = None
+    base = list(listed) if listed is not None else list(state.projects_listed if state else [])
+    there = [step.start.folder for step in steps if step.exists and step.start.folder != "."]
+    before = list(dict.fromkeys([*base, *there]))
+    after = list(dict.fromkeys([*before, *folders]))
+    return (before if listed is not None or there else None), after
+
+
+def _docs_question(path: Path, plan, to_start: list, listed_after: list[str] | None, given: bool | None) -> bool:
+    """Starting services: "Give each service its own ADRs and spec?" once two or more are listed and nothing is
+    recorded (point 16)."""
+    if not to_start or given is not None or "docs" not in plan.components or len(listed_after or []) < 2:
+        return False
+    try:
+        state = State.load(path.resolve())
+    except StateError:
+        return False
+    return state is None or state.service_docs_recorded is None
+
+
+def _start_projects(
+    path: Path, steps: list, options: dict[str, Any], listed_after: list[str] | None, setup: _Setup, *,
+    interactive: bool, yes: bool, dry_run: bool, as_json: bool,
+) -> tuple[Any, list[starting.Started]]:  # fmt: skip
+    """Change F, points 15 and 23: the starters after the one yes (git init first when needed), then SWERepo's plan made
+    against the projects they made. A starter that fails stops there; what the earlier ones made is kept and named."""
+    lines = [step.line for step in steps]
+    then = "then SWERepo's plan for them, made once they exist"
+    if dry_run:
+        if as_json:
+            typer.echo(json.dumps({"start": lines, "then": then, "applied": False}, indent=2, ensure_ascii=False))
+        else:
+            typer.echo("\n".join(["Start", *(f"  {line}" for line in lines), f"  ({then})"]))
+        raise typer.Exit(0)
+    if not yes and not interactive:
+        typer.echo("swerepo init: nothing started: run it in a terminal to answer, or with --yes", err=True)
+        raise typer.Exit(2)
+    for step in steps:
+        if step.tool_missing and not step.exists:  # refused before anything runs, never halfway (point 22)
+            stack = step.start.stack
+            raise InitError(f"{starting.TOOLS[stack]} isn't installed, so {step.start.flag} can't run: install it "
+                            f"({starting.INSTALL[stack]}), then run the same command again")  # fmt: skip
+    if not as_json:
+        typer.echo("\n".join(["Start", *(f"  {line}" for line in lines), f"  ({then})"]))
+    if not yes and not typer.confirm("Apply?", default=False):
+        typer.echo("Nothing applied.")
+        raise typer.Exit(0)
+    setup.started_writing()  # from here on nothing goes back (review P12-D19.1)
+    if not (path / ".git").exists():
+        git_init(path.resolve())
+    started: list[starting.Started] = []
+    for step in steps:
+        try:
+            started.append(starting.run(path, step))
+        except starting.StartError as error:
+            kept = [s.step.start.folder for s in started if s.files]
+            made = f"; kept what was started: {', '.join(kept)}" if kept else ""
+            raise InitError(f"{error}{made}; run the same command again") from error
+    if listed_after is not None:
+        options["projects"] = listed_after
+    return make_plan(path, **options), started
 
 
 def _refused_exit(plan, asked: bool) -> int:
