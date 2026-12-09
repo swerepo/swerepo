@@ -19,6 +19,8 @@ from typing import Any
 
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 
+from swerepo.globs import Glob
+
 # Python minor versions standard 1 knows, oldest first.
 KNOWN_PYTHONS = ("3.8", "3.9", "3.10", "3.11", "3.12", "3.13", "3.14")
 
@@ -117,6 +119,8 @@ class Workflow:
     path: str
     runs_pytest: bool
     runs_ruff: bool
+    runs_go_test: bool = False  # Phase 12 (review P12-D07): a workflow of the person's own testing Go or Rust
+    runs_cargo_test: bool = False
 
 
 @dataclass(frozen=True)
@@ -182,7 +186,8 @@ def detect(root: Path, *, ignore: tuple[str, ...] | list[str] = ()) -> Detection
         python=_python(pyproject, setup_cfg, errors),
         projects=projects,
         skipped_projects=skipped,
-        is_monorepo=any(p.path != "." for p in projects),
+        # a Cargo workspace's member crates are its own, not projects beside it (review P12-D10)
+        is_monorepo=any(p.path != "." and not (p.kind == "rust" and cargo_workspace(root, p.path)) for p in projects),
         workflows=_workflows(root, files),
         other_ci=tuple(path for path in OTHER_CI if path in present),
         documents={
@@ -270,6 +275,134 @@ def _nested_repos(root: Path, depth: int = 2) -> tuple[str, ...]:
 
 
 # --- reading project files -----------------------------------------------------------------------
+
+
+def _toml_file(path: Path) -> dict[str, Any]:
+    try:
+        return tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return {}
+
+
+def _paths(table: dict[str, Any], key: str) -> list[str]:
+    found = table.get(key, [])
+    return (
+        [g.strip("/") for g in found if isinstance(g, str) and g.strip("/") and not g.startswith("/")]
+        if isinstance(found, list)
+        else []
+    )
+
+
+def cargo_workspace(root: Path, folder: str) -> str | None:
+    """The folder of the Cargo workspace that has the crate in `folder` as a member, relative to `root` ("." for the
+    root), or None (review P12-D10): the nearest folder above it, up to the repository's root, whose `Cargo.toml`
+    has `[workspace]`, as Cargo finds it, when its `members` take the crate, or a member's path dependency leads to it
+    (Copilot on PR #51), and its `exclude` doesn't. A crate whose
+    own `Cargo.toml` has `[workspace]` is a workspace's root, never a member. Matched as text, never through
+    Path.glob (review P4-F10)."""
+    root = root.resolve()
+    base = root / folder
+    if folder in ("", ".") or "workspace" in _toml_file(base / "Cargo.toml"):
+        return None
+    for parent in base.parents:
+        if parent != root and root not in parent.parents:
+            break
+        workspace = _toml_file(parent / "Cargo.toml").get("workspace")
+        if not isinstance(workspace, dict):
+            continue
+        member = base.relative_to(parent).as_posix()
+        where = parent.relative_to(root).as_posix() if parent != root else ""
+        if _excluded(workspace, member):
+            return None
+        if any(Glob(g).matches(member) for g in _paths(workspace, "members")):
+            return where or "."
+        crates = _crates_below(root, parent)  # a path dependency of a member's (Copilot on PR #51)
+        implicit = cargo_member_folders(lambda rel: _text_at(root / rel), where, workspace, crates)
+        return (where or ".") if base.relative_to(root).as_posix() in implicit else None
+    return None
+
+
+def _excluded(workspace: dict[str, Any], member: str) -> bool:
+    excluded = _paths(workspace, "exclude")
+    return any(member == e or member.startswith(e + "/") or Glob(e).matches(member) for e in excluded)
+
+
+def _text_at(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _crates_below(root: Path, folder: Path) -> list[str]:
+    """The folders below `folder` with a Cargo.toml, relative to `root`, outside tool and build folders."""
+    found = []
+    for dirpath, dirnames, filenames in os.walk(folder):
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and d != "target")
+        if "Cargo.toml" in filenames and Path(dirpath) != folder:
+            found.append(Path(dirpath).relative_to(root).as_posix())
+    return found
+
+
+_DEPENDENCY_TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
+
+
+def _path_dependencies(manifest: dict[str, Any], crate: str, where: str, shared: Any) -> list[str]:
+    """The folders, relative to the repository's root, of a crate's path dependencies, `[target.'…']` ones included:
+    its own `path`, or its workspace's (`where`) for one it inherits (`dep.workspace = true`)."""
+    tables = [manifest.get(name) for name in _DEPENDENCY_TABLES]
+    target = manifest.get("target")
+    for table in target.values() if isinstance(target, dict) else []:
+        if isinstance(table, dict):
+            tables += [table.get(name) for name in _DEPENDENCY_TABLES]
+    found = []
+    for table in tables:
+        for key, value in table.items() if isinstance(table, dict) else []:
+            base = crate
+            if isinstance(value, dict) and value.get("workspace") is True:
+                value, base = (shared.get(key) if isinstance(shared, dict) else None), where
+            path = value.get("path") if isinstance(value, dict) else None
+            if isinstance(path, str) and path.strip():
+                found.append(os.path.normpath(os.path.join(base or ".", path)).replace(os.sep, "/"))
+    return found
+
+
+def cargo_member_folders(read, where: str, workspace: dict[str, Any], crates) -> set[str]:
+    """The member folders of the Cargo workspace at `where` ("" or "." for the root), relative to the repository's
+    root, as Cargo counts them: the crates (`crates`, the folders with a Cargo.toml) its `members` take and its
+    `exclude` doesn't, and every path dependency of its own package or of a member, theirs too, that lies inside its
+    folder, isn't excluded and is a crate of its own (Cargo: path dependencies in the workspace's folder are members;
+    Copilot on PR #51). `read` gives a file's text, by its path from the repository's root, or None."""
+    where = "" if where in ("", ".") else where
+    prefix = where + "/" if where else ""
+
+    def manifest(folder: str) -> dict[str, Any] | None:
+        text = read(f"{folder}/Cargo.toml" if folder else "Cargo.toml")
+        try:
+            return None if text is None else tomllib.loads(text)
+        except tomllib.TOMLDecodeError:
+            return None
+
+    members = _paths(workspace, "members")
+    found = {crate for crate in crates if crate.startswith(prefix) and crate != where
+             and any(Glob(g).matches(crate[len(prefix):]) for g in members)
+             and not _excluded(workspace, crate[len(prefix):])}  # fmt: skip
+    own = manifest(where) or {}
+    queue = sorted(found) + ([where] if isinstance(own.get("package"), dict) else [])
+    seen = set(queue)
+    while queue:
+        crate = queue.pop()
+        crate_manifest = manifest(crate)
+        for dep in _path_dependencies(crate_manifest or {}, crate, where, workspace.get("dependencies")):
+            if dep in seen or dep == where or not (dep.startswith(prefix) if where else not dep.startswith("..")):
+                continue
+            seen.add(dep)
+            dep_manifest = manifest(dep)
+            if dep_manifest is None or "workspace" in dep_manifest or _excluded(workspace, dep[len(prefix) :]):
+                continue
+            found.add(dep)
+            queue.append(dep)
+    return found
 
 
 def _read_toml(root: Path, name: str, errors: list[str]) -> dict[str, Any]:
@@ -442,7 +575,15 @@ def _workflows(root: Path, files: list[str]) -> tuple[Workflow, ...]:
                 text = (root / name).read_text(encoding="utf-8", errors="replace")
             except OSError:
                 text = ""
-            found.append(Workflow(name, bool(re.search(r"\bpytest\b", text)), bool(re.search(r"\bruff\b", text))))
+            found.append(
+                Workflow(
+                    name,
+                    bool(re.search(r"\bpytest\b", text)),
+                    bool(re.search(r"\bruff\b", text)),
+                    bool(re.search(r"\bgo test\b", text)),
+                    bool(re.search(r"\bcargo test\b", text)),
+                )
+            )
     return tuple(found)
 
 

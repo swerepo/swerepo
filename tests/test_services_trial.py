@@ -153,24 +153,21 @@ def test_plain_init_without_a_root_project_names_the_services(rootless: Path):
     done = CliRunner().invoke(app, ["init", "--path", str(rootless), "--dry-run"])
     assert done.exit_code == 0, done.output
     output = " ".join(done.output.split())
-    assert f"--projects {CRON},{ORCHESTRATOR} gives them jobs and Dependabot" in output
+    assert f"--projects {CRON},{HARNESS},{ORCHESTRATOR} gives them jobs and Dependabot" in output  # Rust too (0.5)
     assert "v0.4" not in output
 
 
 def test_a_rust_service_is_named_for_what_it_is(with_root: Path):
     """Finding 5: listing it said only "has no pyproject.toml", check's next step suggested --projects for it, and
-    the plan named an internal phase."""
-    refused = CliRunner().invoke(app, ["init", "--path", str(with_root), "--dry-run", "--projects", HARNESS])
-    assert refused.exit_code == 2
-    assert f"{HARNESS} is a rust project, and --projects lists Python projects (Go and Rust aren't supported yet)" in (
-        " ".join(refused.output.split())
-    )
+    the plan named an internal phase. From 0.5 (ADR-20261208-4d3b) --projects lists it, with Rust jobs of its own."""
+    listed = CliRunner().invoke(app, ["init", "--path", str(with_root), "--dry-run", "--projects", HARNESS])
+    assert listed.exit_code == 0, listed.output
     plan = CliRunner().invoke(app, ["init", "--path", str(with_root), "--dry-run"])
-    note = next(line for line in plan.output.splitlines() if HARNESS in line)
-    assert "Phase 5" not in note and "extra_required_checks" in note
+    note = " ".join(next(line for line in plan.output.splitlines() if HARNESS in line).split())
+    assert "Phase 5" not in note and f"--projects {HARNESS} gives it jobs" in note
     _init(with_root)
     finding = next(f for f in run_check(with_root).findings if f.item == f"ci.projects:{HARNESS}")
-    assert finding.status == MISSING and "(rust)" in finding.message and "--projects" not in finding.fix
+    assert finding.status == MISSING and HARNESS in (finding.fix or "") and "--projects" in (finding.fix or "")
     assert f"`{HARNESS}` (rust)" in (with_root / "SPEC.md").read_text()  # the root spec lists every service
 
 
@@ -230,20 +227,30 @@ def test_a_project_uv_doesnt_install_gets_its_own_commands(tmp_path: Path, files
 
 
 def test_a_rust_root_isnt_a_python_project(rootless: Path):
-    """P10-T02, first case: a root Cargo.toml made the root a project, so AGENTS.md listed `uv sync` there."""
+    """P10-T02, first case: a root Cargo.toml made the root a project, so AGENTS.md listed `uv sync` there. From 0.5
+    (ADR-20261208-4d3b) the root's Cargo workspace has Rust commands of its own, never Python's."""
     make(rootless, {"Cargo.toml": '[workspace]\nmembers = ["services/harness-service"]\n'})
     _init(rootless)
     commands = _commands(rootless)
-    assert not [line for line in commands if line.startswith(("- Install", "- Test", "- Lint"))], commands
-    assert f"- In `{ORCHESTRATOR}`" in commands[0]
+    root = [line for line in commands if line.startswith(("- Install", "- Test", "- Lint"))]
+    assert root == [
+        "- Install: `cargo build --workspace`",
+        "- Test: `cargo test --workspace`",
+        "- Lint: `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings`",
+    ]
+    assert not any("uv sync`" in line and "--directory" not in line for line in commands)
+    assert any(line.startswith(f"- In `{ORCHESTRATOR}`") for line in commands)
 
 
 def test_plain_init_without_a_root_project_names_the_same_commands_everywhere(rootless: Path):
     """P10-T02, second case: without --projects, AGENTS.md listed no commands while CONTRIBUTING.md and the runbook
-    named `uv sync` and `uv run pytest` at a root with no project. Each Python project found has its own now."""
+    named `uv sync` and `uv run pytest` at a root with no project. Each Python project found has its own now, and
+    from 0.5 each Rust or Go one too (review P12-F05)."""
     _run(rootless, "--only", "docs,agents", "--yes")
     commands = _commands(rootless)
-    assert sorted(line.split("`")[1] for line in commands) == sorted([*LISTED, "swerepo check"]), commands
+    assert sorted(line.split("`")[1] for line in commands) == sorted([*LISTED, HARNESS, "swerepo check"]), commands
+    harness = next(line for line in commands if line.startswith(f"- In `{HARNESS}`"))
+    assert f"`(cd {HARNESS} && cargo test --workspace)`" in harness and "uv " not in harness
     for text in ((rootless / "CONTRIBUTING.md").read_text(), (rootless / "docs/agents/prepare-pr.md").read_text()):
         assert f"`uv run --directory {CRON} pytest`" in text and "`uv run pytest`" not in text
 

@@ -43,12 +43,14 @@ def test_every_input_set_is_kept(tool):
     before_v04 = [inputs for inputs in tool._workflows() if not _phase_11(inputs)]  # @5 alone takes them
     before_advisory = [inputs for inputs in before_v04 if not inputs.copilot_advisory]  # @4 brought it
     assert count["ci/workflow@3"] == len(before_advisory) and count["ci/workflow@4"] == len(before_v04)
-    assert count["ci/workflow@5"] == len(tool._workflows())
+    python_only = [inputs for inputs in tool._workflows() if not inputs.stacks - {"python"}]  # Go and Rust: @6 alone
+    assert count["ci/workflow@5"] == len(python_only) and count["ci/workflow@6"] == len(tool._workflows())
     assert count["github/dependabot@3"] == len(tool._dependabot())  # assembled in code from 0.3.0 (P10-D13)
+    assert count["github/dependabot@4"] == len(tool._dependabot_v4())  # Go and Rust, from 0.5.0 (ADR-20261208-4d3b)
     assert count["github/ruleset@1"] == count["github/repo-settings@1"] == len(tool._settings())
     keys = [(e["template"], json.dumps(e["inputs"], sort_keys=True)) for e in data["renders"]]
     assert len(set(keys)) == len(keys)
-    for version in ("ci/workflow@2", "ci/workflow@3", "ci/workflow@4", "ci/workflow@5"):
+    for version in ("ci/workflow@2", "ci/workflow@3", "ci/workflow@4", "ci/workflow@5", "ci/workflow@6"):
         workflow = [e["fingerprint"] for e in data["renders"] if e["template"] == version]
         assert len(set(workflow)) == len(workflow), version  # each workflow input set reaches a branch of its own
     merges = {e["inputs"]["merge_methods"] for e in data["renders"] if e["template"] == "github/repo-settings@1"}

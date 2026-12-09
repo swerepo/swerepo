@@ -419,7 +419,8 @@ def test_a_locked_ci_tests_at_1_is_replaced_by_2_where_it_no_longer_fits(tmp_pat
     apply(found, root)
     warned = [f for f in run_check(root).findings if f.item == "seamspec.hygiene.ci-tests"]
     assert warned and not warned[0].blocking and "has no root project" in warned[0].message
-    assert "init --only seamspec proposes @2" in warned[0].message
+    current = ssc.HYGIENE["ci-tests"].version  # @2 in Phase 11; @3, its Go and Rust successor, since 0.5
+    assert f"init --only seamspec proposes @{current}" in warned[0].message
     assert fake.ran("supersede") == []  # asked only when the person applies SeamSpec's steps
     assert (root / ".seamspec/tests/test_inv_0002bbbb.py").read_text() == "def test_x(): pass\n"
 

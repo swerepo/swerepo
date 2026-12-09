@@ -293,7 +293,9 @@ BUILDERS: dict[str, Callable[[Settings], dict[str, Any]]] = {
 
 DEPENDABOT_TEMPLATE = "github/dependabot"
 DEPENDABOT_V3 = f"{DEPENDABOT_TEMPLATE}@3"
+DEPENDABOT_V4 = f"{DEPENDABOT_TEMPLATE}@4"
 PYTHON_ECOSYSTEMS = ("uv", "pip")
+ECOSYSTEMS = (*PYTHON_ECOSYSTEMS, "gomod", "cargo")  # @4's, in its order (ADR-20261208-4d3b, change C)
 _DEPENDABOT_HEAD = """\
 # Written by SWERepo (SWEREPO-SPEC §6.1). Weekly updates for GitHub Actions and Python dependencies, the root's and
 # each listed project's, each new version proposed once it is a week old: a broken or malicious release is usually
@@ -309,6 +311,13 @@ updates:
     cooldown:
       default-days: 7
 """
+_DEPENDABOT_HEAD_V4 = """\
+# Written by SWERepo (SWEREPO-SPEC §6.1). Weekly updates for GitHub Actions and each project's dependencies, the
+# root's and each listed project's, each new version proposed once it is a week old: a broken or malicious release is
+# usually caught and pulled by then (ADR-20261123-cc8d). Security updates don't wait. Minor and patch updates come as
+# one pull request per folder; each major version, and each action's update (a new pinned commit that runs in CI),
+# stays a pull request of its own.
+""" + _DEPENDABOT_HEAD.split("# stays a pull request of its own.\n", 1)[1]
 _DEPENDABOT_PYTHON = """\
     schedule:
       interval: weekly
@@ -325,8 +334,18 @@ def dependabot_v3(folders: dict[str, list[str]]) -> str:
     """`github/dependabot@3`: GitHub Actions, then one entry per Python ecosystem with folders (`uv`, then `pip`),
     each with `directory: /` for a single `/` and `directories:` otherwise. Every line of an entry is indented under
     it, each with the week-long cooldown (inv_abcc9759)."""
-    text = _DEPENDABOT_HEAD
-    for ecosystem in PYTHON_ECOSYSTEMS:
+    return _dependabot(_DEPENDABOT_HEAD, PYTHON_ECOSYSTEMS, folders)
+
+
+def dependabot_v4(folders: dict[str, list[str]]) -> str:
+    """`github/dependabot@4` (ADR-20261208-4d3b, change C): as @3, with Go's (`gomod`) and Rust's (`cargo`) entries
+    after Python's, for a repository with a Go or Rust project; Python-only repositories stay on @2 and @3."""
+    return _dependabot(_DEPENDABOT_HEAD_V4, ECOSYSTEMS, folders)
+
+
+def _dependabot(head: str, ecosystems: tuple[str, ...], folders: dict[str, list[str]]) -> str:
+    text = head
+    for ecosystem in ecosystems:
         listed = folders.get(ecosystem) or []
         if not listed:
             continue

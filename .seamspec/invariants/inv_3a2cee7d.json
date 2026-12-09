@@ -1,0 +1,34 @@
+{
+  "schema_version": "1",
+  "id": "inv_3a2cee7d",
+  "title": "Dependabot covers Go and Rust, each update waits a week, and a Cargo workspace has one entry at its lock",
+  "assertion": "In what `swerepo init --only github` writes for a repository with a uv project at the root and a Go service (`services/api`) and a Rust service (`services/billing`) listed with `--projects`: `.github/dependabot.yml` holds under `updates:` exactly four entries, in order `github-actions`, `uv`, `gomod` and `cargo`; each has exactly one `cooldown:`, holding `default-days: 7` and nothing else; the `gomod` entry covers `/services/api` and not the Rust service, and the `cargo` entry `/services/billing` and not the Go one. `.github/swerepo/repo-settings.json` has `\"allow_auto_merge\": false`. For a virtual Cargo workspace at the root (Cargo.lock committed) whose two members `crates/api` and `crates/core` are both listed, `.github/dependabot.yml` holds exactly two entries, `github-actions` and `cargo`; the `cargo` entry's directory is `/`, it names neither member's folder, and it has one `cooldown:` holding `default-days: 7` and nothing else.",
+  "scope": {
+    "paths": [
+      "swerepo/github.py",
+      "swerepo/init.py",
+      "swerepo/templates/github/dependabot/"
+    ],
+    "tags": []
+  },
+  "status": "LOCKED",
+  "origin": {
+    "type": "manual",
+    "text": "Replaces inv_dd0b2cab, which tested a standalone Rust service, so a Dependabot entry per listed member (folders with no Cargo.lock) would still pass. Reject inv_dd0b2cab when approving this one.",
+    "ref": "CODE_REVIEW.md P12-F07"
+  },
+  "verification": {
+    "runner": "pytest",
+    "harness_path": ".seamspec/tests/test_inv_3a2cee7d.py",
+    "harness_sha256": "d81c6e52ea972707523262f42be363f0061deae5d1c86868dc693450d81f34a8",
+    "assertion_sha256": "8207a907908ae956052314d2fce8de9f4395f01d1128983a5667f4e5ea961221"
+  },
+  "adr_id": null,
+  "created_at": "2026-12-09T01:11:01.827196Z",
+  "approved_at": "2026-12-09T05:57:58.196881Z",
+  "approved_by": "Vamshidhar Pandrapagada <25401978+vamshidhar-pandrapagada@users.noreply.github.com>",
+  "superseded_by": null,
+  "status_reason": null,
+  "decided_via": "terminal",
+  "critical": false
+}

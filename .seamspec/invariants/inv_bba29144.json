@@ -1,0 +1,35 @@
+{
+  "schema_version": "1",
+  "id": "inv_bba29144",
+  "title": "CI tests Go and Rust with their own tools, pinned actions and rustup, and a listed Cargo member from its workspace",
+  "assertion": "In the swerepo-ci.yml that `swerepo init` writes: a Go project at the root has `test` and `test-macos` jobs that set Go up with `actions/setup-go` pinned to a commit, from `go-version-file: go.mod`, and run `go test ./...`, and a `lint` job running `gofmt -l` and `golangci/golangci-lint-action` pinned to a commit. A Rust project at the root has `test` and `test-macos` jobs that run `rustup toolchain install` and `cargo test --workspace --locked` when git lists Cargo.lock (committed, or there and not ignored), and `cargo test --workspace` without `--locked` when it is absent or git ignores it; in a repository with no commits its `lint` job has no `continue-on-error`, and a `lint` job running `cargo fmt --all --check` and `cargo clippy --workspace --all-targets` with `-D warnings`. A Go and a Rust service listed with `--projects` and no root project get `lint-`, `test-` and `test-macos-<project>` jobs each running in their own folder (`working-directory`; for Go `go-version-file` naming the service's go.mod and golangci-lint's own `working-directory`; for Rust a `rustup toolchain install` step): Go's lint runs `gofmt -l .` and golangci-lint, its macOS job `go test ./...`; Rust's lint runs `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` with no `continue-on-error`, its macOS job `cargo test --workspace`; and there is no root `lint`, `test` or `test-macos` job. In a virtual Cargo workspace at the root (`members = [\"crates/*\"]`, Cargo.lock committed) with `crates/api` listed and `crates/core` not: `test-crates-api` runs `cargo test -p api --locked` and `lint-crates-api` runs `cargo fmt --check -p api` and `cargo clippy -p api --all-targets --locked -- -D warnings`, neither with a `working-directory`; the root's `test` and `test-macos` run `cargo test --workspace --exclude api --locked`, and its `lint` runs `cargo fmt --check -p core` (no `--all`) and `cargo clippy --workspace --exclude api --all-targets --locked -- -D warnings`. `ci-ok` needs every one of these jobs. In every such workflow each `uses:` is pinned to a 40-character commit, and no line installs with pip (other than `uv pip`), pipx, Poetry, brew or apt.",
+  "scope": {
+    "paths": [
+      "swerepo/ci.py",
+      "swerepo/init.py",
+      "swerepo/templates/ci/",
+      "swerepo/rebuild.py"
+    ],
+    "tags": []
+  },
+  "status": "LOCKED",
+  "origin": {
+    "type": "manual",
+    "text": "Replaces inv_e029a9f8 (itself replacing inv_1817f049): SeamSpec's reviewer found the listed services' lint and macOS jobs untested, rustup unchecked there, root jobs checked by `test` alone, the Rust root's lint advisory, and \"committed\" wider than the code. Approve this one and reject inv_e029a9f8 and inv_1817f049.",
+    "ref": "CODE_REVIEW.md P12-F07; SeamSpec reviewer"
+  },
+  "verification": {
+    "runner": "pytest",
+    "harness_path": ".seamspec/tests/test_inv_bba29144.py",
+    "harness_sha256": "51a699826dee505ba0784c45eb01c3d359ec433c6aa0a6aa80c37cd67d068bd4",
+    "assertion_sha256": "9d9a7aa6a554eec3a62f432056d3b814e2b51754a92f2e010cc784ccde9261fc"
+  },
+  "adr_id": null,
+  "created_at": "2026-12-09T05:14:23.974824Z",
+  "approved_at": "2026-12-09T05:58:47.819237Z",
+  "approved_by": "Vamshidhar Pandrapagada <25401978+vamshidhar-pandrapagada@users.noreply.github.com>",
+  "superseded_by": null,
+  "status_reason": null,
+  "decided_via": "terminal",
+  "critical": false
+}

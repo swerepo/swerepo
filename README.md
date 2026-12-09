@@ -2,7 +2,7 @@
 
 **Set up a repository the way an AI-assisted team should work, and keep it that way.**
 
-SWERepo brings a new or existing Python repository on GitHub up to one engineering standard, and keeps it there:
+SWERepo brings a new or existing repository on GitHub (Python, Go or Rust, alone or as services in a monorepo) up to one engineering standard, and keeps it there:
 - CI with a single required check;
 - branch rules with code review;
 - decision records and a progress log;
@@ -131,9 +131,11 @@ The default follows who owns the repository: `solo` for a personal account, `tea
 
 ## Monorepos and services
 
-A repository with several Python projects, such as `services/orders/` and `services/payments/`, names them with `--projects services/orders,services/payments`. Each gets its own lint and test jobs in CI, its own commands in `AGENTS.md` and `CONTRIBUTING.md` (the root's tests leave its folder out), and Dependabot for its folder. `--service-docs` also gives each one its own ADRs (`swerepo adr new --scope services/orders "Title"`), `SPEC.md` and progress (`swerepo progress --scope services/orders`), while decisions across services stay at the root. Add a service later by listing it again with `--projects`; `swerepo check` says when one is missing.
+A repository with several projects (Python, Go or Rust), such as `services/orders/` and `services/payments/`, names them with `--projects services/orders,services/payments`. Each gets its own lint and test jobs in CI, its own commands in `AGENTS.md` and `CONTRIBUTING.md` (the root's tests leave its folder out), and Dependabot for its folder. `--service-docs` also gives each one its own ADRs (`swerepo adr new --scope services/orders "Title"`), `SPEC.md` and progress (`swerepo progress --scope services/orders`), while decisions across services stay at the root. Add a service later by listing it again with `--projects`; `swerepo check` says when one is missing.
 
-Without a project at the root, CI holds only the services' jobs, each with its macOS tests, and `ci-ok` is required as usual; a service can be a uv, Poetry or `requirements.txt` project. Projects in other languages are named, with when their language comes (Go and Rust in 0.5, TypeScript in 0.7).
+Without a project at the root, CI holds only the services' jobs, each with its macOS tests, and `ci-ok` is required as usual; a service can be a uv, Poetry or `requirements.txt` project. Projects in other languages are named, with when their language comes (TypeScript in 0.7).
+
+**Starting from an empty folder** (0.5): in a terminal, `swerepo init` in a folder with no project asks what you are starting (one project, or a monorepo with services) and in which language, then starts each project (`uv init`, `go mod init` or `cargo init`, with a first test) and sets the repository up around it. `--start python|go|rust` or `--start services/orders=python` does the same without questions, and the menu prints the command its answers equal. `swerepo add service billing --lang rust` adds a service later, on a branch of its own; inside a Cargo workspace, a uv workspace or a `go.work` it adds the service as a member.
 
 ## Locked rules with SeamSpec
 

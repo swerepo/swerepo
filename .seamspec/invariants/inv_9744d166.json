@@ -1,0 +1,37 @@
+{
+  "schema_version": "1",
+  "id": "inv_9744d166",
+  "title": "init edits no file it didn't write, but for its end block, one ruff .seamspec entry and one started workspace member",
+  "assertion": "`swerepo init` keeps every existing file's text byte for byte: in a repository with its own README, AGENTS.md (CRLF, ending in two blank lines), CLAUDE.md (no final newline), CONTRIBUTING, CHANGELOG, PROGRESS and an ADR of its own, each file is either unchanged, or is its whole original text (blank lines at its end included) followed only by the line breaks that make one blank line and a single SWERepo marked block that ends the file, in the file's own line endings. AGENTS.md and CLAUDE.md both gain a block, and the ADR index init creates lists the person's ADR. After a person edits SWERepo's AGENTS.md block and a runbook it wrote, the next `init` leaves both as the person left them. A file or a SWERepo block that appears between the plan and applying it stops init with an error and nothing written: no file replaced, no block doubled, no other file or block added. One exception, one entry: where SeamSpec is set up (`.seamspec/config.toml` present), `init` adds `.seamspec` to `extend-exclude` in the ruff settings ruff reads (`ruff.toml`, `.ruff.toml`, or `[tool.ruff]` in `pyproject.toml`), as exactly one inserted line (`extend-exclude = [\".seamspec\"]` with a comment, first in `[tool.ruff]` or at the top of ruff's own file) or one item appended to an existing one-line `extend-exclude` array, every other byte kept, in the file's own line endings (LF and CRLF, for the line, the item and ruff's own file); only the first of ruff's files that configures it is edited (`ruff.toml` before a `pyproject.toml` with `[tool.ruff]`), and the same holds when SeamSpec is set up by `init` in that very run, in a terminal, the line coming after SeamSpec's setup; a `pyproject.toml` may gain SWERepo's marked block at its end in the same run. Settings it can't edit that way (no `[tool.ruff]` header, an inline table, a byte-order mark, a multi-line array without a trailing comma) are left byte for byte, and nothing is added without SeamSpec set up or without `ci` in the run (`init --only docs`). A ruff settings file edited between the plan and applying it stops init with nothing written, the entry included. A second exception, on one path the person asks for: `init --start <folder>=<stack>` inside a Cargo workspace, a uv workspace or a `go.work` that existed before the run, whose members don't already cover the folder, changes the manifest only by one inserted `members` item (or one `use` line in `go.work`), every other byte kept in the file's own line endings (CRLF included), and the lockfile, when there is one, keeps every line it had, in order, and only gains the new member's; every other file of the person's is left byte for byte. Members that already cover the folder (`services/*`) are left byte for byte, and a manifest it can't edit that way (an inline `workspace` table, `members` that isn't an array) refuses the start with nothing written. Line endings are kept on this path too: a uv workspace and a `go.work` saved with CRLF gain their line in CRLF, with no tool needed; a `go.work` with single `use ./x` lines gains one `use` line. Two uv manifests it can't edit (`members` that isn't a list, and a workspace written as an inline table) refuse the start with nothing written. With a real `uv.lock` holding a third-party dependency (`packaging`, locked from uv's cache), the start settles with no note, the lock keeps every line it had in order, and its packages are exactly the old ones at the same versions plus the new member; the same holds for the Cargo lock.",
+  "scope": {
+    "paths": [
+      "swerepo/init.py",
+      "swerepo/blocks.py",
+      "swerepo/adr.py",
+      "swerepo/cli.py",
+      "swerepo/ci.py",
+      "swerepo/start.py"
+    ],
+    "tags": []
+  },
+  "status": "LOCKED",
+  "origin": {
+    "type": "manual",
+    "text": "Replaces inv_c653e050 as inv_5201541f's replacement, with every test of it kept: SeamSpec's reviewer found its only CRLF and lock checks were the Cargo case, skipped without cargo; the uv lock was stood in for; and no lock had a dependency that could be upgraded. Approve this one as the supersede of inv_5201541f and reject inv_c653e050.",
+    "ref": "ADR-20261208-4d3b; SeamSpec reviewer"
+  },
+  "verification": {
+    "runner": "pytest",
+    "harness_path": ".seamspec/tests/test_inv_9744d166.py",
+    "harness_sha256": "f381e068375c32f9e82238c3f2adb30b575e80d4c9fb1793d297f6f1b50a5155",
+    "assertion_sha256": "9e5283163e1bee8b53e93effe4b8348fd720a2b48c5d44e519c8cdadadfdf99e"
+  },
+  "adr_id": null,
+  "created_at": "2026-12-09T05:14:23.587088Z",
+  "approved_at": "2026-12-09T05:51:15.597243Z",
+  "approved_by": "Vamshidhar Pandrapagada <25401978+vamshidhar-pandrapagada@users.noreply.github.com>",
+  "superseded_by": null,
+  "status_reason": null,
+  "decided_via": "terminal",
+  "critical": true
+}

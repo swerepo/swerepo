@@ -120,6 +120,7 @@ def build(
     approve: list[str] | None = None,
     verify: list[str] | None = None,
     dependency_review: bool = False,
+    record: list[str] | None = None,
 ) -> Reminder:
     """The steps left. `branch`: the branch the files were written on (None: a detached HEAD). `github_waits`:
     GitHub's settings aren't all applied (waiting, held, declined, or `gh` missing). `github_left`: each change not
@@ -132,14 +133,17 @@ def build(
     first release branch yet, so its first pull request needs the review asked by hand (review P10-D, change B.3).
     `approve`: SeamSpec's steps for the rules it still holds as proposed; `verify`: the commands that check the
     setup, `swerepo check` added last; `dependency_review`: CI runs dependency-review, which needs GitHub's dependency
-    graph, on before the pull request's first run. In order (the trials after PR #41): what to add (the tools CI
-    runs), SeamSpec's rules, the check, then the commit, push and pull request."""
+    graph, on before the pull request's first run; `record`: the change's own ADR and progress entry (`add service`).
+    In order (the trials after PR #41): what to add (the tools CI runs), the change's records, SeamSpec's rules, the
+    check, then the commit, push and pull request."""
     kept = protected or [default_branch]
     reminder = Reminder()
     there = f"cd {shlex.quote(folder)} && " if folder else ""
     repo = f" --repo {shlex.quote(slug)}" if slug else ""
     back = ""  # after a pull request merges: back to the branch it merged into, up to date (change B.2)
     prep = list(dict.fromkeys(before_merge))  # what to add first: the tools CI runs, a first test (finding 2)
+    if record and wrote_files:
+        prep.append(commands("record the change: its ADR and its progress entry", record))
     if approve:
         prep.append(commands("approve SeamSpec's rules, then refresh the earned spec", [*approve]))
     if verify and wrote_files:

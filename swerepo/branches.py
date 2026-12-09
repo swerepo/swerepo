@@ -209,14 +209,19 @@ class Decision:
     message: str = ""  # why it stops, as a fixed phrase
 
 
-def decide(root: Path) -> Decision:
+def decide(root: Path, name: str = SETUP_BRANCH, *, only_from: list[str] | None = None) -> Decision:
+    """Where this run writes: `name` is the branch it offers (`swerepo-setup`, or `add-service-<name>`). `only_from`:
+    offer it only from these branches or a detached HEAD, else stay on the branch checked out (`swerepo add service`,
+    review P12-D19.2)."""
     if not has_commits(root):
         return Decision("stay")  # a new repository: its first commit goes straight to the default branch (§12)
     current = current_branch(root)
-    if current == SETUP_BRANCH:
+    if current == name:
         return Decision("here")  # a setup in stages carries on where it is
-    if branch_exists(root, SETUP_BRANCH):
-        return Decision("stop", f"{SETUP_BRANCH} already exists: git switch {SETUP_BRANCH} to carry on, or delete it")
+    if only_from is not None and current is not None and current not in only_from:
+        return Decision("here")  # a feature branch already: the work goes on it
+    if branch_exists(root, name):
+        return Decision("stop", f"{name} already exists: git switch {name} to carry on, or delete it")
     if operation_in_progress(root):
         return Decision("stop", "a merge, rebase, cherry-pick or revert is in progress: finish or abort it, then run "
                                 "swerepo init again (SWERepo never stashes)")  # fmt: skip
@@ -268,9 +273,10 @@ class Switched:
     was_commit: str
     base_commit: str
     base: Base
+    name: str = SETUP_BRANCH
 
     def to_dict(self) -> dict[str, Any]:
-        return {"name": SETUP_BRANCH, "from": self.base.ref, "fetched": self.base.fetched}
+        return {"name": self.name, "from": self.base.ref, "fetched": self.base.fetched}
 
 
 def _tracked(root: Path, commit: str) -> set[str] | None:
@@ -290,32 +296,32 @@ def overwrites(root: Path, going_to: str) -> bool:
     return any(os.path.lexists(root / name) for name in there - here)
 
 
-def switch(root: Path, cut_from: Base) -> Switched:
-    """Create `swerepo-setup` from `cut_from` and switch to it. Git's own messages are never repeated: one names a
-    worktree's absolute path (review P8-S03 point 3)."""
+def switch(root: Path, cut_from: Base, name: str = SETUP_BRANCH) -> Switched:
+    """Create `name` (`swerepo-setup` by default) from `cut_from` and switch to it. Git's own messages are never
+    repeated: one names a worktree's absolute path (review P8-S03 point 3)."""
     was_commit = _out(root, "rev-parse", "HEAD")
     target = _out(root, "rev-parse", "--verify", "--quiet", f"{cut_from.ref}^{{commit}}")
     if was_commit is None or target is None:
         raise BranchError(f"{cut_from.ref} not found: nothing written")
     if overwrites(root, target):  # an ignored file would be replaced without a word (Copilot on PR #26)
-        raise BranchError(f"couldn't create {SETUP_BRANCH}: a file here that git doesn't track is tracked on "
+        raise BranchError(f"couldn't create {name}: a file here that git doesn't track is tracked on "
                           f"{cut_from.ref} (git status --ignored shows it): move it aside first")  # fmt: skip
     was_branch = current_branch(root)
-    done = _git(root, "switch", "--quiet", "--no-track", "-c", SETUP_BRANCH, target)
-    if done is not None and done.returncode != 0 and current_branch(root) == SETUP_BRANCH:
+    done = _git(root, "switch", "--quiet", "--no-track", "-c", name, target)
+    if done is not None and done.returncode != 0 and current_branch(root) == name:
         # git switched, then reported a failure: undone at once, so the person is never left on it (Copilot on PR #26)
-        switch_back(root, Switched(was_branch, was_commit, target, cut_from))
-        raise BranchError(f"couldn't create {SETUP_BRANCH}: git switched, then reported a failure; switched back")
+        switch_back(root, Switched(was_branch, was_commit, target, cut_from, name))
+        raise BranchError(f"couldn't create {name}: git switched, then reported a failure; switched back")
     if done is None or done.returncode != 0:
         stderr = done.stderr if done is not None else ""
         if "untracked working tree files would be overwritten" in stderr:
             why = f"an untracked file here is tracked on {cut_from.ref} (git status shows it)"
         elif "already used by worktree" in stderr or "is already checked out" in stderr:
-            why = f"{SETUP_BRANCH} is checked out in another worktree"
+            why = f"{name} is checked out in another worktree"
         else:
-            why = f"git refused: run git switch --no-track -c {SETUP_BRANCH} {cut_from.ref} to see why"
-        raise BranchError(f"couldn't create {SETUP_BRANCH}: {why}")
-    return Switched(was_branch, was_commit, target, cut_from)
+            why = f"git refused: run git switch --no-track -c {name} {cut_from.ref} to see why"
+        raise BranchError(f"couldn't create {name}: {why}")
+    return Switched(was_branch, was_commit, target, cut_from, name)
 
 
 def switch_back(root: Path, switched: Switched) -> str:
@@ -324,15 +330,15 @@ def switch_back(root: Path, switched: Switched) -> str:
     where = switched.was_branch or "the commit you were on"
     if overwrites(root, switched.was_commit):  # a file made while the prompt waited stays (Copilot on PR #26)
         return (
-            f"kept {SETUP_BRANCH}: going back to {where} would replace a file here that it tracks; nothing was written"
+            f"kept {switched.name}: going back to {where} would replace a file here that it tracks; nothing was written"
         )
     if switched.was_branch is not None:
         done = _git(root, "switch", "--quiet", switched.was_branch)
     else:
         done = _git(root, "switch", "--quiet", "--detach", switched.was_commit)
     if done is None or done.returncode != 0:
-        return f"couldn't switch back: you're on {SETUP_BRANCH}; nothing was written"
-    removed = _git(root, "update-ref", "-d", f"refs/heads/{SETUP_BRANCH}", switched.base_commit)
+        return f"couldn't switch back: you're on {switched.name}; nothing was written"
+    removed = _git(root, "update-ref", "-d", f"refs/heads/{switched.name}", switched.base_commit)
     if removed is None or removed.returncode != 0:
-        return f"back on {where}; {SETUP_BRANCH} has moved, so it's kept"
-    return f"back on {where}; the empty {SETUP_BRANCH} branch removed"
+        return f"back on {where}; {switched.name} has moved, so it's kept"
+    return f"back on {where}; the empty {switched.name} branch removed"

@@ -44,7 +44,9 @@ SECRETS = (
 # Where a project publishes its security contact on purpose (detection's SECURITY.md places, P4-F05).
 POLICY_PATHS = frozenset({"security.md", ".github/security.md", "docs/security.md"})
 # Never the repository's own content, if the walk without git meets them.
-SKIP_DIRS = frozenset({".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache", ".ruff_cache"})
+SKIP_DIRS = frozenset(
+    {".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache", ".ruff_cache", "target"}
+)  # Cargo's build folder lists home-folder paths on every line (review P12-D09)
 
 
 @dataclass(frozen=True)
@@ -58,20 +60,30 @@ class Hit:
         return f"{self.path}:{self.line}"
 
 
-def _tracked(root: Path) -> list[str]:
-    """Tracked files and those git would add (untracked, not ignored), as detection lists them; or every file
-    outside tool folders when the folder isn't a repository."""
+def _git_files(root: Path, *which: str) -> set[str] | None:
     try:
         done = subprocess.run(
-            ["git", "--no-optional-locks", "-C", str(root), "ls-files", "-z", "--cached", "--others",
-             "--exclude-standard"],
+            ["git", "--no-optional-locks", "-C", str(root), "ls-files", "-z", *which],
             capture_output=True, check=False, timeout=60,
         )  # fmt: skip
     except (OSError, subprocess.TimeoutExpired):
-        done = None
-    if done is not None and done.returncode == 0:
-        names = done.stdout.decode("utf-8", errors="surrogateescape").split("\0")
-        return sorted({name for name in names if name})
+        return None
+    if done.returncode != 0:
+        return None
+    return {name for name in done.stdout.decode("utf-8", errors="surrogateescape").split("\0") if name}
+
+
+def _tracked(root: Path, skip_untracked: frozenset[str] = frozenset()) -> list[str]:
+    """Tracked files and those git would add (untracked, not ignored), as detection lists them; or every file
+    outside tool folders when the folder isn't a repository. `skip_untracked`: folder names whose untracked files
+    are left out, as a `.gitignore` about to be written will ignore them (Cargo's `target/`, review P12-D09)."""
+    found = _git_files(root, "--cached", "--others", "--exclude-standard")
+    if found is not None:
+        if skip_untracked:
+            tracked = _git_files(root, "--cached") or set()
+            found = {name for name in found
+                     if name in tracked or not skip_untracked.intersection(name.split("/")[:-1])}  # fmt: skip
+        return sorted(found)
     files = []
     for path in root.rglob("*"):
         parts = path.relative_to(root).parts
@@ -92,16 +104,40 @@ def _text(path: Path) -> str | None:
     return data.decode("utf-8", errors="replace")
 
 
-def declared_emails(root: Path) -> set[str]:
-    """Addresses the project publishes on purpose: `[project]` authors and maintainers in pyproject.toml."""
+def _toml(path: Path) -> dict[str, Any]:
     try:
-        project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8")).get("project", {})
+        return tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
-        return set()
-    if not isinstance(project, dict):
-        return set()
+        return {}
+
+
+def cargo_authors(manifest: dict[str, Any]) -> set[str]:
+    """The addresses in a Cargo.toml's `[package]` and `[workspace.package]` authors, which Cargo lists as strings:
+    `"Name <email>"` or a bare address (review P12-D14.3)."""
+    workspace = manifest.get("workspace")
+    tables = [manifest.get("package"), workspace.get("package") if isinstance(workspace, dict) else None]
+    authors = [a for t in tables if isinstance(t, dict) and isinstance(t.get("authors"), list) for a in t["authors"]]
+    return {f"{m[1]}@{m[2]}".lower() for a in authors if isinstance(a, str) for m in EMAIL.finditer(a)}
+
+
+def declared_emails(root: Path, files: list[str] | None = None) -> set[str]:
+    """Addresses the project publishes on purpose: `[project]` authors and maintainers in pyproject.toml, and the
+    authors of each Cargo.toml among the repository's files (`hygiene/privacy@2`, review P12-D09)."""
+    project = _toml(root / "pyproject.toml").get("project", {})
+    project = project if isinstance(project, dict) else {}
     people = [p for key in ("authors", "maintainers") if isinstance(project.get(key), list) for p in project[key]]
-    return {p["email"].lower() for p in people if isinstance(p, dict) and isinstance(p.get("email"), str)}
+    declared = {p["email"].lower() for p in people if isinstance(p, dict) and isinstance(p.get("email"), str)}
+    return declared | cargo_declared(root, files)
+
+
+def cargo_declared(root: Path, files: list[str] | None = None) -> set[str]:
+    """The authors' addresses of each Cargo.toml among `files` (the repository's, when None)."""
+    names = _tracked(root) if files is None else files
+    found: set[str] = set()
+    for name in names:
+        if name == "Cargo.toml" or name.endswith("/Cargo.toml"):
+            found |= cargo_authors(_toml(root / name))
+    return found
 
 
 def _allowed_email(match: re.Match[str], line: str, declared: set[str]) -> bool:
@@ -131,13 +167,14 @@ def allowed_path(path: str, globs: list[str]) -> bool:
     return any(glob.matches(path, contents=True) for glob in compile_all(globs))
 
 
-def scan(root: Path, allow_paths: list[str] | None = None) -> list[Hit]:
-    """Every finding in the repository's tracked text files, in file and line order."""
+def scan(root: Path, allow_paths: list[str] | None = None, skip_untracked: frozenset[str] = frozenset()) -> list[Hit]:
+    """Every finding in the repository's tracked text files, in file and line order. `skip_untracked`: as `_tracked`."""
     root = root.resolve()
-    declared = declared_emails(root)
+    files = _tracked(root, skip_untracked)
+    declared = declared_emails(root, files)
     allowed = compile_all(allow_paths or [])  # once, not per file (P4-F11)
     hits = []
-    for path in _tracked(root):
+    for path in files:
         if any(glob.matches(path, contents=True) for glob in allowed):
             continue
         text = _text(root / path)
@@ -181,7 +218,7 @@ def kinds(hits: list[Any]) -> str:
 # path (the folders detection never treats as projects, ADR-20261120-25b5), or pytest's file names. Not pytest's
 # `testpaths`, which can name `.` or `src` (review P8-S04).
 TEST_FOLDERS = frozenset({"tests", "test", "testing"})
-TEST_FILE = re.compile(r"^(?:test_.*|.*_test|conftest)\.py$")
+TEST_FILE = re.compile(r"^(?:(?:test_.*|.*_test|conftest)\.py|.*_test\.go)$")  # Go's beside its code (P12-D09)
 # What `[privacy] allow_paths` would read as a glob, or can't hold: such a path is never offered (review P8-S04)
 NOT_LITERAL = re.compile(r"[*?\[\]\\\x00-\x1f\x7f]")
 

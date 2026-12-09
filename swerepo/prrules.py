@@ -19,6 +19,7 @@ from packaging.version import InvalidVersion, Version
 
 from swerepo import standard
 from swerepo.check import MISSING, NOT_CHOSEN, OK, UNKNOWN, Finding, UsageError
+from swerepo.detect import cargo_member_folders
 from swerepo.fingerprint import fingerprint
 from swerepo.state import DEFAULT_EXEMPT_AUTHORS
 
@@ -165,25 +166,199 @@ def _dependencies(text: str | None) -> tuple[set[str], list[str]]:
     return names, bad
 
 
+# --- Go and Rust (ADR-20261208-4d3b, change D; review P12-D05, P12-D25) ------------------------------------------
+
+_GO_VERBS = frozenset({"module", "go", "toolchain", "require", "replace", "exclude", "retract", "tool", "godebug",
+                       "ignore"})  # fmt: skip
+_GO_INDIRECT = re.compile(r"^\s*indirect\b")
+
+
+def _go_requires(text: str | None) -> tuple[set[str], list[str]]:
+    """The module paths go.mod requires directly: single-line and parenthesised `require`, quoted paths unquoted,
+    `// indirect` left out (what Go resolves, not what the team chose); `tool` and the other directives ignored. A
+    line it can't read is named by its number only, never its text (`inv_ab57c6ff`)."""
+    if text is None:
+        return set(), []
+    names: set[str] = set()
+    bad: list[str] = []
+    block = ""
+    for number, raw in enumerate(text.splitlines(), start=1):
+        code, _, comment = raw.partition("//")
+        code = code.strip()
+        if not code:
+            continue
+        if block:
+            if code == ")":
+                block = ""
+            elif block == "require":
+                _go_require(code, comment, number, names, bad)
+            continue
+        verb, rest = (code.split(None, 1) + [""])[:2]  # a tab separates as a space does (review P12-F04)
+        rest = rest.strip()
+        if verb not in _GO_VERBS:
+            bad.append(f"line {number} of go.mod isn't a directive SWERepo reads")
+        elif re.fullmatch(r"\(\s*\)", rest):  # an empty block: `require ()`
+            continue
+        elif rest == "(":
+            block = verb
+        elif verb == "require":
+            _go_require(rest, comment, number, names, bad)
+    return names, bad
+
+
+def _go_require(entry: str, comment: str, number: int, names: set[str], bad: list[str]) -> None:
+    parts = entry.split()
+    if len(parts) != 2:
+        bad.append(f"line {number} of go.mod isn't a module path and a version")
+    elif not _GO_INDIRECT.match(comment):
+        names.add(parts[0].strip('"`'))
+
+
+def _crate(key: str, value: object, shared: dict | None) -> str | None:
+    """A dependency's crates.io name, or None for an internal one: `package = …` names the real crate, a `path`
+    entry with no `git` or `registry` is the repository's own (a `version` beside it is for publishing; review
+    P12-F04), and `{ workspace = true }` is what the
+    workspace's `[workspace.dependencies]` says (review P12-D25 point 2)."""
+    if isinstance(value, dict) and value.get("workspace") is True:
+        value = shared.get(key, value) if shared else value
+    if isinstance(value, dict):
+        if "path" in value and not any(k in value for k in ("git", "registry")):
+            return None
+        name = value.get("package", key)
+    else:
+        name = key
+    return str(name).lower().replace("_", "-")
+
+
+def _cargo_dependencies(manifest: dict, shared: dict | None) -> set[str]:
+    """The external crates a manifest's runtime and build sections name, `[target.'…']` ones included; never
+    `[dev-dependencies]` (spec §6.5)."""
+    sections = [manifest.get("dependencies"), manifest.get("build-dependencies")]
+    target = manifest.get("target")
+    for table in target.values() if isinstance(target, dict) else []:
+        if isinstance(table, dict):
+            sections += [table.get("dependencies"), table.get("build-dependencies")]
+    names = {_crate(str(key), value, shared) for section in sections if isinstance(section, dict)
+             for key, value in section.items()}  # fmt: skip
+    return {name for name in names if name}
+
+
+def _toml(text: str | None) -> dict | None:
+    if text is None:
+        return {}
+    try:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return None
+
+
+def _join(folder: str, name: str) -> str:
+    return f"{folder}/{name}" if folder not in ("", ".") else name
+
+
+def _cargo_crates(files: list[str]) -> list[str]:
+    return [name.rpartition("/")[0] for name in files if name.endswith("/Cargo.toml")]
+
+
+def _cargo_members_at(table: dict, folder: str, files: list[str], read=lambda path: None) -> list[str]:
+    """A workspace's member folders at one revision: the folders in that revision's file list with a Cargo.toml that
+    its `members` take and its `exclude` doesn't, as Cargo matches them (review P12-F04), and the path dependencies
+    Cargo counts as members too, read there through `read` (Copilot on PR #51); never the workspace's own folder."""
+    where = "" if folder in ("", ".") else folder
+    return sorted(cargo_member_folders(read, where, table, _cargo_crates(files)) - {where})
+
+
+def _cargo_workspace_at(read, folder: str, files: list[str]) -> str | None:
+    """The folder of the Cargo workspace that has the crate in `folder` as a member at one revision ("" for the
+    root), as `detect.cargo_workspace` finds it on disk: the nearest folder above with `[workspace]`, when the crate
+    is one of its members there, a path dependency Cargo counts included (review P12-F10, Copilot on PR #51)."""
+    if folder in ("", ".") or "workspace" in (_toml(read(_join(folder, "Cargo.toml"))) or {}):
+        return None
+    path = PurePosixPath(folder)
+    for parent in path.parents:
+        where = "" if str(parent) == "." else parent.as_posix()
+        table = (_toml(read(_join(where, "Cargo.toml"))) or {}).get("workspace")
+        if not isinstance(table, dict):
+            continue
+        return where if folder in cargo_member_folders(read, where, table, _cargo_crates(files)) else None
+    return None
+
+
+def _cargo_names(
+    ctx: Context, read, folder: str, listed: list[str], files: list[str] | None = None
+) -> tuple[set[str], list[str]]:
+    """The external crates the Rust project in `folder` ("" for the root) depends on at one revision (`read` gives a
+    file's text there): a workspace member's own, with its inherited entries resolved; a crate's or workspace's own
+    and `[workspace.dependencies]`, with every member that isn't listed (a listed one has a rule of its own; review
+    P12-D25 point 1), read from that revision's manifest and file list (`files`). What can't be read is named by
+    its file only."""
+    path = _join(folder, "Cargo.toml")
+    manifest = _toml(read(path))
+    if manifest is None:
+        return set(), [f"{path} isn't valid TOML"]
+    files = list(ctx.detection.files) if files is None else files
+    workspace = _cargo_workspace_at(read, folder, files)  # at this revision, never the working tree's (review P12-F10)
+    if workspace is not None:
+        shared = _toml(read(_join(workspace, "Cargo.toml"))) or {}
+        table = shared.get("workspace", {}).get("dependencies") if isinstance(shared.get("workspace"), dict) else None
+        return _cargo_dependencies(manifest, table if isinstance(table, dict) else None), []
+    own = manifest.get("workspace")
+    table = own.get("dependencies") if isinstance(own, dict) else None
+    table = table if isinstance(table, dict) else None
+    names = _cargo_dependencies(manifest, table) | _cargo_dependencies({"dependencies": table or {}}, None)
+    bad: list[str] = []
+    if isinstance(own, dict):
+        for member in _cargo_members_at(own, folder, files, read):
+            # a crate is its nearest workspace's only, never an outer one's whose globs span a nested one (P12-F13)
+            if member in listed or _cargo_workspace_at(read, member, files) != (folder if folder != "." else ""):
+                continue
+            found = _toml(read(_join(member, "Cargo.toml")))
+            if found is None:
+                bad.append(f"{member}/Cargo.toml isn't valid TOML")
+            else:
+                names |= _cargo_dependencies(found, table)
+    return names, bad
+
+
 def _new_dependencies(
     ctx: Context, merge_base: str, project: str, adr: bool, ok, missing, scoped: bool = False
 ) -> list[Finding]:
-    """New runtime dependencies in `<project>/pyproject.toml` (the root's for ""), each needing an ADR (spec §6.5)."""
-    c, path = "pr", f"{project}/pyproject.toml" if project else "pyproject.toml"
+    """New runtime dependencies of the project in `project` ("" for the root), each needing an ADR (spec §6.5): in
+    its pyproject.toml and pip's requirements.txt, its go.mod's direct requires, and its Cargo.toml's runtime and build
+    dependencies, a workspace's unlisted members included (ADR-20261208-4d3b, change D)."""
+    c = "pr"
     item = f"pr.dependencies.{project}" if project else "pr.dependencies"
-    old, _ = _dependencies(ctx.git("show", f"{merge_base}:{path}"))
-    new, bad = _dependencies(ctx.read(path))
-    found = [Finding(c, item, UNKNOWN, f"can't read dependencies: {e}", path) for e in bad]
-    added = sorted(new - old)
-    requirements = f"{project}/requirements.txt" if project else "requirements.txt"  # pip's runtime file (P11-D12)
-    old_pip, _ = _requirements(ctx.git("show", f"{merge_base}:{requirements}"))
-    new_pip, bad_pip = _requirements(ctx.read(requirements))
-    found += [Finding(c, item, UNKNOWN, f"can't read dependencies: {e}", requirements) for e in bad_pip]
-    if not added and new_pip - old_pip:
-        path = requirements
-    added = sorted({*added, *(new_pip - old_pip)})
+    listed = ctx.state.projects_listed if ctx.state else []
+
+    def before(path: str) -> str | None:
+        return ctx.git("show", f"{merge_base}:{path}")
+
+    found: list[Finding] = []
+    added: set[str] = set()
+    path = ""
+    readers = [
+        ("pyproject.toml", _dependencies), ("requirements.txt", _requirements), ("go.mod", _go_requires),
+    ]  # fmt: skip
+    for name, reader in readers:  # pip's runtime file (P11-D12)
+        where = _join(project, name)
+        old, _ = reader(before(where))
+        new, bad = reader(ctx.read(where))
+        found += [Finding(c, item, UNKNOWN, f"can't read dependencies: {e}", where) for e in bad]
+        if new - old and not path:
+            path = where
+        added |= new - old
+    if ctx.exists(_join(project, "Cargo.toml")):
+        listing = ctx.git("ls-tree", "-r", "-z", "--name-only", merge_base) or ""
+        at_base = [name for name in listing.split("\0") if name]  # as git writes names, never quoted (Copilot on #51)
+        old, _ = _cargo_names(ctx, before, project, listed, at_base)
+        new, bad = _cargo_names(ctx, ctx.read, project, listed)
+        found += [Finding(c, item, UNKNOWN, f"can't read dependencies: {e}", _join(project, "Cargo.toml"))
+                  for e in bad]  # fmt: skip
+        if new - old and not path:
+            path = _join(project, "Cargo.toml")
+        added |= new - old
     if added:
-        names = ", ".join(added)
+        names = ", ".join(sorted(added))
         where = f" in {project}" if project else ""
         if adr:
             found.append(ok(item, f"new dependency {names}{where} with an ADR", path))

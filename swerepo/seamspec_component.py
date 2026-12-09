@@ -23,7 +23,7 @@ from pathlib import Path
 
 from packaging.version import InvalidVersion, Version
 
-from swerepo import ci
+from swerepo import ci, privacy
 from swerepo.blocks import ADR_INDEX, inside
 from swerepo.fingerprint import HTML, BlockError, find_block
 from swerepo.state import HYGIENE_RULES
@@ -61,12 +61,13 @@ class Hygiene:
 HYGIENE = {
     rule.name: rule
     for rule in (
-        Hygiene(
-            "privacy", "security", 1,
+        Hygiene(  # @2: a crate's published authors in Cargo.toml (review P12-D09, P12-D14.3)
+            "privacy", "security", 2,
             "No personal email addresses or home-folder paths in tracked files",
             "Every tracked text file is free of personal email addresses and home-folder paths. Allowed: GitHub "
             "noreply addresses, reserved example domains, git@ in SSH remotes, emails declared in pyproject.toml's "
-            "[project] authors and maintainers, emails in SECURITY.md, placeholder home folders (/Users/me, "
+            "[project] authors and maintainers or in a tracked Cargo.toml's [package] or [workspace.package] "
+            "authors, emails in SECURITY.md, placeholder home folders (/Users/me, "
             "/home/user, C:\\Users\\you, runner, Shared), any line marked 'swerepo: allow-privacy', and the files "
             "or folders under [privacy] allow_paths in .swerepo.toml. A finding names the file, line and kind, "
             "never what was found.",
@@ -90,22 +91,25 @@ HYGIENE = {
             "to be recorded before a release.",
             ("CHANGELOG.md",),
         ),
-        Hygiene(  # @2: Poetry and pip projects' test commands, and no root test job without a root project (P11-D05)
-            "ci-tests", "ci", 2,
+        Hygiene(  # @3: Go's and Rust's runners, and their projects at the root (review P12-D01, P12-D14)
+            "ci-tests", "ci", 3,
             "CI still runs the tests, and ci-ok still needs them",
-            "In .github/workflows/swerepo-ci.yml, a test job when the root holds a Python project (or nothing is "
-            "listed), and a test-<project> job for every folder in .swerepo.toml's [projects] listed, each runs "
-            "pytest through its package manager (uv run [options] pytest, uv run --no-project python -m pytest, uvx "
-            "poetry@<version> run pytest) as a command of its own at the top of its "
+            "In .github/workflows/swerepo-ci.yml, a test job when the root holds a project (a Python project CI "
+            "installs, a Go module, or a Cargo package or workspace with a member that isn't listed) or nothing is "
+            "listed, and a test-<project> job for every folder in .swerepo.toml's [projects] listed, each runs its "
+            "project's test runner, read from the project's files first and its recorded stack second: pytest "
+            "through its package manager (uv run [options] pytest, uv run --no-project python -m pytest, uvx "
+            "poetry@<version> run pytest), go test, or cargo test, as a command of its own at the top of its "
             "step's script, is not switched off (if: false) and not allowed to fail (continue-on-error: true) at job "
-            "or step level, and isn't masked (||, ;, a pipe, &, --version, --help, --collect-only, && unless it is "
-            "the script's last command). ci-ok's needs names each of them, and ci-ok still fails when one fails: it "
+            "or step level, and isn't masked (||, ;, a pipe, &, --version, --help, pytest's --collect-only, Go's -c, "
+            "-n and -list, Cargo's --no-run, --list and --ignored, && unless it is the script's last command). "
+            "ci-ok's needs names each of them, and ci-ok still fails when one fails: it "
             "runs if: always(), isn't allowed to fail, and has a step that reads the jobs' results (NEEDS: "
             "${{ toJSON(needs) }}) into a variable and then runs `if [ -n \"$var\" ]; then` with a non-zero `exit` "
             "before any other. Both steps stop at their first failing command: GitHub's own bash or sh, no set +e, "
             "and no exit before them.",
             (".github/workflows/swerepo-ci.yml", ".swerepo.toml", "pyproject.toml", "requirements.txt", "setup.py",
-             "poetry.lock"),
+             "poetry.lock", "go.mod", "Cargo.toml"),
         ),
     )
 }  # fmt: skip
@@ -179,10 +183,11 @@ class Ledger:
             return "declined", found.id
         return "missing", None
 
-    def older(self, rule: Hygiene) -> tuple[str, Rule | None] | None:
+    def older(self, rule: Hygiene) -> tuple[str, Rule | None, int] | None:
         """When SWERepo's locked rule `rule.name` is an earlier version than `rule`, as a repository set up before it
-        has (PR #40 review): (that locked rule's id, the current version's rule if there is one, in any status).
-        None when the locked rule is the current version, or there is none of SWERepo's."""
+        has (PR #40 review): (that locked rule's id, the current version's rule if there is one, in any status, and
+        the locked rule's version, review P12-D14). None when the locked rule is the current version, or there is
+        none of SWERepo's."""
         prefix, current = f"{ORIGIN}{rule.name}@", rule.origin_ref
         locked = [r for r in self.locked() if (r.origin_ref or "").startswith(prefix)]
         if not locked or any(r.origin_ref == current for r in locked):
@@ -190,7 +195,8 @@ class Ledger:
         newer = [r for r in self.rules.values() if r.origin_ref == current]
         order = ("PROPOSED", "LOCKED", "REJECTED", "SUPERSEDED")
         newer.sort(key=lambda r: order.index(r.status) if r.status in order else len(order))
-        return locked[0].id, (newer[0] if newer else None)
+        version = (locked[0].origin_ref or "").removeprefix(prefix)
+        return locked[0].id, (newer[0] if newer else None), int(version) if version.isdigit() else 1
 
 
 def _text(root: Path, path: str) -> str | None:
@@ -233,21 +239,38 @@ def applies(root: Path, name: str, adr_dir: str, services: list[str] | tuple[str
     return True
 
 
-def outgrown(root: Path, name: str, listed: list[str], services: list[str]) -> str | None:
-    """Why the earlier version of a hygiene rule, locked here, no longer covers this repository, or None while it still
-    does: adr-index@1 checks the root's ADR index only (PR #40 review); ci-tests@1 asks for a root test job running
-    `uv run pytest` (review P11-D05). Said after "the locked rule"."""
-    if name == "adr-index" and services:
-        return "checks only the root's ADR index, not the listed projects'"
+def outgrown(root: Path, name: str, listed: list[str], services: list[str], locked: int = 1) -> str | None:
+    """Why the earlier version of a hygiene rule locked here (`locked`, its version) no longer covers this repository,
+    or None while it still does (review P12-D14): adr-index@1 checks the root's ADR index only (PR #40 review);
+    ci-tests@1 and @2 accept only pytest (review P12-D01), and @1 asks for a root test job running `uv run pytest`
+    (review P11-D05); privacy@1 doesn't allow a crate's published authors (review P12-D09). Said after "the locked
+    rule"."""
+    if name == "adr-index":
+        return "checks only the root's ADR index, not the listed projects'" if services and locked < 2 else None
+    if name == "privacy":
+        if locked < 2 and privacy.cargo_declared(root):
+            return "doesn't allow the authors a Cargo.toml declares"
+        return None
     if name != "ci-tests":
         return None
-    if listed and ci.install_command(root)[0] is None:
+    installs = ci.install_command(root)[0] is not None
+    root_other = not installs and any((root / manifest).is_file() for manifest in ("go.mod", "Cargo.toml"))
+    stacks = ["."] if root_other else []
+    stacks += [folder for folder in listed if ci.stack_of(root, folder) in ("go", "rust")]
+    if stacks and locked < 3:
+        return f"accepts only pytest, and Go or Rust runs the tests of {_where(stacks)}"
+    if locked >= 2:
+        return None
+    if listed and not installs:
         return "asks for a root test job, and this repository has no root project"
     others = [folder for folder in (".", *listed) if ci.manager(root, folder) in ("poetry", "pip")]
     if not others:
         return None
-    where = ", ".join("the root" if folder == "." else f"{folder}/" for folder in others)
-    return f"accepts only `uv run pytest`, and Poetry or pip runs the tests of {where}"
+    return f"accepts only `uv run pytest`, and Poetry or pip runs the tests of {_where(others)}"
+
+
+def _where(folders: list[str]) -> str:
+    return ", ".join("the root" if folder == "." else f"{folder}/" for folder in folders)
 
 
 def safe_target(root: Path, path: str) -> bool:
