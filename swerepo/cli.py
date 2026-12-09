@@ -1053,14 +1053,14 @@ def _writes(plan) -> bool:
 
 
 def _default_branch(path: Path) -> str:
-    """The default branch, from the one resolver (review P8-S08): recorded first, else GitHub's when `gh` can read it
-    (asked only then), else the clone's."""
+    """The default branch, from the one resolver (review P8-S08): with no commit yet the branch checked out; else
+    recorded first, else GitHub's when `gh` can read it (asked only then), else the clone's."""
     try:
         state = State.load(path.resolve())
     except StateError:
         state = None
     recorded = state.values.get("default_branch") if state else None
-    if branches.plain(recorded):
+    if branches.plain(recorded) and branches.has_commits(path.resolve()):  # no commit yet: the branch it's on wins
         return str(recorded)
     hub = github.GitHub.connect(path.resolve())
     name = None
@@ -1069,7 +1069,7 @@ def _default_branch(path: Path) -> str:
             name = hub.repo().get("default_branch")
         except github.GitHubError:
             name = None
-    return branches.default_branch(path.resolve(), None, name).name
+    return branches.default_branch(path.resolve(), recorded, name).name
 
 
 class _Setup:

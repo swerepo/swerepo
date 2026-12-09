@@ -66,8 +66,23 @@ class DefaultBranch:
 
 
 def default_branch(root: Path, recorded: object = None, github_name: object = None) -> DefaultBranch:
-    """The repository's default branch (review P8-S08): `recorded` (`[values] default_branch`) first, noting GitHub's
-    when it differs; else GitHub's (`repo()["default_branch"]`) when it is a plain name; else the clone's."""
+    """The repository's default branch (review P8-S08): in a repository with no commit yet, the branch it is on, which
+    the first push makes GitHub's default (an empty repository on GitHub reports its organisation's default name, such
+    as `master`, for a branch that doesn't exist: the work repository trial, 2026-12-09); else `recorded` (`[values]
+    default_branch`), noting GitHub's when it differs; else GitHub's (`repo()["default_branch"]`) when it is a plain
+    name; else the clone's."""
+    here = current_branch(root) if not has_commits(root) else None
+    if plain(here):
+        start = f"this repository has no commit yet, on {here}: SWERepo uses {here}"
+        note = ""
+        if plain(github_name) and github_name != here:
+            note = (
+                f"GitHub's default branch is {github_name}, and {start}, which the first push to an empty repository "
+            )
+            note += "makes GitHub's default"
+        elif plain(recorded) and recorded != here:
+            note = f"{recorded} is recorded in .swerepo.toml, and {start}"
+        return DefaultBranch(str(here), "clone", note)
     if plain(recorded):
         note = ""
         if plain(github_name) and github_name != recorded:
