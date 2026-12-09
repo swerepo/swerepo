@@ -289,7 +289,9 @@ def compute_values(
     at_root = root_project(root, detection) or "." in stack_projects
     if projects and found["test"][0].endswith(" pytest"):  # their own jobs test them: from here they can't import
         found["test"] = [" ".join([found["test"][0], *(f"--ignore={folder}" for folder in projects)])]
-    found_here = [p.path for p in detection.projects if p.path != "." and p.kind == "python"]
+    found_here = [
+        p.path for p in detection.projects if p.path != "." and (p.kind == "python" or p.path in stack_projects)
+    ]  # a rootless repository's Go and Rust projects too (review P12-F05)
     own = _project_commands(root, projects or ([] if at_root else found_here), stack_projects)
     root_lines = at_root or not own  # with nothing better, the root's commands, as before (review P10-T01)
     listed = [
@@ -1352,7 +1354,7 @@ def _gradual_note(folder: str, stack: str) -> str:
         "cargo fmt and clippy only warn")  # fmt: skip
     subject = "this codebase" if folder == "." else f"{folder}/"
     return (f"lint: {subject} has no {_STACK_NAMES[stack]} lint settings, so {what}; once it is clean, set lint = "
-            f'"strict" under {where} in .swerepo.toml and run swerepo update --only ci')  # fmt: skip
+            f'"strict" under {where} in .swerepo.toml and run swerepo update --only ci,agents')  # fmt: skip
 
 
 def _stack_project(
@@ -1511,11 +1513,26 @@ def _stack_projects(ctx: _Context) -> dict[str, ci.Project]:
     if root is not None:
         found["."] = root
     recorded = ctx.state.project_inputs if ctx.state else {}
-    for folder in ctx.listed:
+    folders = (ctx.listed or _found_stack_folders(ctx)) if root is None else ctx.listed
+    for folder in folders:
         stack = ci.stack_of(ctx.root, folder)
         if stack in ("go", "rust"):
             old = ci.Project.from_inputs(folder, recorded[folder]) if folder in recorded else None
             found[folder] = _stack_project(ctx, folder, str(stack), old, ctx.listed)[1]
+    return found
+
+
+def _found_stack_folders(ctx: _Context) -> list[str]:
+    """With no root project and none listed, the Go and Rust projects detection finds, for the commands AGENTS.md
+    lists, as a Python one's are (review P12-F05): a Cargo workspace's member is left to its workspace."""
+    found = []
+    for project in ctx.detection.projects:
+        folder = project.path
+        if folder == "." or project.kind not in ("go", "rust") or not ci.valid_folder(folder):
+            continue
+        if project.kind == "rust" and ci.cargo_workspace(ctx.root, folder) is not None:
+            continue
+        found.append(folder)
     return found
 
 
@@ -2251,8 +2268,9 @@ def _ci_workflow_here(ctx: _Context) -> bool:
     workflow before its ruleset is applied (P8-S05)."""
     if ctx.exists(standard.CI_WORKFLOW):
         return True  # a record alone isn't: the workflow may be gone with the root project (review P10-T04)
-    if ci.install_command(ctx.root, ".")[0] is None:
-        return any(_gets_jobs(ctx, folder) for folder in ctx.listed)
+    if ci.install_command(ctx.root, ".")[0] is None:  # a Go or Rust root has jobs too (review P12-F01)
+        root_other = _root_other(ctx, None, ctx.listed)[0] is not None
+        return root_other or any(_gets_jobs(ctx, folder) for folder in ctx.listed)
     recorded = _recorded(ctx, standard.CI_WORKFLOW, "python")
     return bool(ci.python_versions(ctx.detection)[0] or _valid_python(recorded))
 
@@ -2264,6 +2282,8 @@ def _gets_jobs(ctx: _Context, folder: str) -> bool:
         return False
     recorded = ctx.state.project_inputs if ctx.state and standard.CI_WORKFLOW in ctx.state.files() else {}
     if folder in recorded and ci.Project.from_inputs(folder, recorded[folder]) is not None:
+        return True
+    if ci.stack_of(ctx.root, folder) in ("go", "rust"):  # `_project_inputs` gives each its jobs (review P12-F01)
         return True
     python = ci.python_versions(detect(ctx.root / folder))[0]
     return ci.install_command(ctx.root, folder)[0] is not None and bool(python)

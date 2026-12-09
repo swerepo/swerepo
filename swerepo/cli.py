@@ -633,6 +633,8 @@ def _init(
         steps = _plan_starts(path, start_specs, go_module, resolve_components(components, skipped))
         to_start = [step for step in steps if not step.exists]
         listed, listed_after = _start_listed(path, listed, steps)
+        if to_start:  # before any branch or starter: what `init` would refuse once they exist (review P12-F02)
+            _check_started(path, steps, listed_after or [])
         options: dict[str, Any] = {
             "only": components,
             "skip": skipped,
@@ -734,7 +736,7 @@ def _init(
     pull = _pull_request(plan, path, service)
     reminder = _reminder(plan, path, setup, interactive=interactive, declined=declined_github,
                          pr_command=pull["command"] if pull else None,
-                         record=service.record() if service else None)  # fmt: skip
+                         record=service.record() if service and "docs" in plan.components else None)  # fmt: skip
     if as_json:
         result = {
             **plan.to_dict(applied=True),
@@ -786,7 +788,7 @@ def _init(
         raise typer.Exit(code)
 
 
-_SERVICE_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
+_SERVICE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")  # a folder CI can name (P12-F02)
 
 
 def _menu_applies(path: Path, components: list[str]) -> bool:
@@ -896,6 +898,23 @@ def _plan_starts(path: Path, specs: list[str] | None, go_module: str | None, com
         return starting.plan_starts(path, starts, go_module)
     except starting.StartError as error:
         raise UsageError(str(error)) from error
+
+
+def _check_started(path: Path, steps: list, listed_after: list[str]) -> None:
+    """The listed projects once the starters have run, checked as `init` will check them: job names, and a Cargo
+    workspace a start joins that would have all its members listed beside itself (review P12-D24, P12-F02)."""
+    try:
+        starting.check_jobs(listed_after)
+    except starting.StartError as error:
+        raise UsageError(f"--start: {error}") from error
+    files = detect(path.resolve()).files
+    for step in steps:
+        join = step.join
+        if join is None or join.kind != "cargo" or join.folder not in listed_after:
+            continue
+        if not ci.cargo_has_own_work(path.resolve(), join.folder, listed_after, files):
+            raise UsageError(f"--start {step.start.spec}: {join.folder} is a Cargo workspace whose members would all "
+                             f"be listed, so they cover it: leave {join.folder} out of --projects")  # fmt: skip
 
 
 def _start_listed(path: Path, listed: list[str] | None, steps: list) -> tuple[list[str] | None, list[str] | None]:
@@ -1172,7 +1191,13 @@ def _pull_request(plan, path: Path, service: _Service | None = None) -> dict[str
             labels[n] for n in labels if n not in plan.github_done and (n in plan.github_left or n in plan.github_apply)
         ],  # fmt: skip
         lead=service.lead if service else None,
-        decisions=f"Its ADR: `{service.record()[0]}`." if service else "None beyond adopting the SWERepo standard.",
+        decisions=(
+            f"Its ADR: `{service.record()[0]}`."
+            if service and "docs" in plan.components  # review P12-F06
+            else "None recorded here."
+            if service
+            else "None beyond adopting the SWERepo standard."
+        ),
     )
     template = pullrequest.template_path(root)
     written = pullrequest.write_body(root, pullrequest.body(root, summary, template, template in recorded))

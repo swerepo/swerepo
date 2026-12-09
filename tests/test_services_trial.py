@@ -244,10 +244,13 @@ def test_a_rust_root_isnt_a_python_project(rootless: Path):
 
 def test_plain_init_without_a_root_project_names_the_same_commands_everywhere(rootless: Path):
     """P10-T02, second case: without --projects, AGENTS.md listed no commands while CONTRIBUTING.md and the runbook
-    named `uv sync` and `uv run pytest` at a root with no project. Each Python project found has its own now."""
+    named `uv sync` and `uv run pytest` at a root with no project. Each Python project found has its own now, and
+    from 0.5 each Rust or Go one too (review P12-F05)."""
     _run(rootless, "--only", "docs,agents", "--yes")
     commands = _commands(rootless)
-    assert sorted(line.split("`")[1] for line in commands) == sorted([*LISTED, "swerepo check"]), commands
+    assert sorted(line.split("`")[1] for line in commands) == sorted([*LISTED, HARNESS, "swerepo check"]), commands
+    harness = next(line for line in commands if line.startswith(f"- In `{HARNESS}`"))
+    assert f"`(cd {HARNESS} && cargo test --workspace)`" in harness and "uv " not in harness
     for text in ((rootless / "CONTRIBUTING.md").read_text(), (rootless / "docs/agents/prepare-pr.md").read_text()):
         assert f"`uv run --directory {CRON} pytest`" in text and "`uv run pytest`" not in text
 

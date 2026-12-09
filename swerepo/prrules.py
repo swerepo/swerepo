@@ -19,7 +19,9 @@ from packaging.version import InvalidVersion, Version
 
 from swerepo import ci, standard
 from swerepo.check import MISSING, NOT_CHOSEN, OK, UNKNOWN, Finding, UsageError
+from swerepo.detect import _paths as detect_paths
 from swerepo.fingerprint import fingerprint
+from swerepo.globs import Glob
 from swerepo.state import DEFAULT_EXEMPT_AUTHORS
 
 if TYPE_CHECKING:
@@ -192,10 +194,12 @@ def _go_requires(text: str | None) -> tuple[set[str], list[str]]:
             elif block == "require":
                 _go_require(code, comment, number, names, bad)
             continue
-        verb, _, rest = code.partition(" ")
+        verb, rest = (code.split(None, 1) + [""])[:2]  # a tab separates as a space does (review P12-F04)
         rest = rest.strip()
         if verb not in _GO_VERBS:
             bad.append(f"line {number} of go.mod isn't a directive SWERepo reads")
+        elif re.fullmatch(r"\(\s*\)", rest):  # an empty block: `require ()`
+            continue
         elif rest == "(":
             block = verb
         elif verb == "require":
@@ -213,12 +217,13 @@ def _go_require(entry: str, comment: str, number: int, names: set[str], bad: lis
 
 def _crate(key: str, value: object, shared: dict | None) -> str | None:
     """A dependency's crates.io name, or None for an internal one: `package = …` names the real crate, a `path`
-    entry with no `version`, `git` or `registry` is the workspace's own, and `{ workspace = true }` is what the
+    entry with no `git` or `registry` is the repository's own (a `version` beside it is for publishing; review
+    P12-F04), and `{ workspace = true }` is what the
     workspace's `[workspace.dependencies]` says (review P12-D25 point 2)."""
     if isinstance(value, dict) and value.get("workspace") is True:
         value = shared.get(key, value) if shared else value
     if isinstance(value, dict):
-        if "path" in value and not any(k in value for k in ("version", "git", "registry")):
+        if "path" in value and not any(k in value for k in ("git", "registry")):
             return None
         name = value.get("package", key)
     else:
@@ -252,11 +257,31 @@ def _join(folder: str, name: str) -> str:
     return f"{folder}/{name}" if folder not in ("", ".") else name
 
 
-def _cargo_names(ctx: Context, read, folder: str, listed: list[str]) -> tuple[set[str], list[str]]:
+def _cargo_members_at(table: dict, folder: str, files: list[str]) -> list[str]:
+    """A workspace's member folders at one revision: the folders in that revision's file list with a Cargo.toml that
+    its `members` take and its `exclude` doesn't, as Cargo matches them (review P12-F04)."""
+    prefix = "" if folder in ("", ".") else folder + "/"
+    members, excluded = detect_paths(table, "members"), detect_paths(table, "exclude")
+    found = []
+    for name in sorted(files):
+        if not name.endswith("/Cargo.toml") or not name.startswith(prefix):
+            continue
+        member = name[len(prefix) :].rpartition("/")[0]
+        inside = any(Glob(g).matches(member) for g in members)
+        out = any(member == e or member.startswith(e + "/") or Glob(e).matches(member) for e in excluded)
+        if inside and not out:
+            found.append(prefix + member)
+    return found
+
+
+def _cargo_names(
+    ctx: Context, read, folder: str, listed: list[str], files: list[str] | None = None
+) -> tuple[set[str], list[str]]:
     """The external crates the Rust project in `folder` ("" for the root) depends on at one revision (`read` gives a
     file's text there): a workspace member's own, with its inherited entries resolved; a crate's or workspace's own
     and `[workspace.dependencies]`, with every member that isn't listed (a listed one has a rule of its own; review
-    P12-D25 point 1). What can't be read is named by its file only."""
+    P12-D25 point 1), read from that revision's manifest and file list (`files`). What can't be read is named by
+    its file only."""
     path = _join(folder, "Cargo.toml")
     manifest = _toml(read(path))
     if manifest is None:
@@ -272,7 +297,7 @@ def _cargo_names(ctx: Context, read, folder: str, listed: list[str]) -> tuple[se
     names = _cargo_dependencies(manifest, table) | _cargo_dependencies({"dependencies": table or {}}, None)
     bad: list[str] = []
     if isinstance(own, dict):
-        for member in ci.cargo_members(ctx.root, folder or ".", ctx.detection.files):
+        for member in _cargo_members_at(own, folder, list(ctx.detection.files) if files is None else files):
             if member in listed:
                 continue
             found = _toml(read(_join(member, "Cargo.toml")))
@@ -311,7 +336,8 @@ def _new_dependencies(
             path = where
         added |= new - old
     if ctx.exists(_join(project, "Cargo.toml")):
-        old, _ = _cargo_names(ctx, before, project, listed)
+        at_base = (ctx.git("ls-tree", "-r", "--name-only", merge_base) or "").splitlines()
+        old, _ = _cargo_names(ctx, before, project, listed, at_base)
         new, bad = _cargo_names(ctx, ctx.read, project, listed)
         found += [Finding(c, item, UNKNOWN, f"can't read dependencies: {e}", _join(project, "Cargo.toml"))
                   for e in bad]  # fmt: skip

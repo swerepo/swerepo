@@ -633,6 +633,8 @@ def _ci_fix(ctx: Context) -> str:
     knows; otherwise its plan says why, and that is the person's to change (review P8-A09)."""
     if ci.install_command(ctx.root)[0] is not None and ci.python_versions(ctx.detection)[0]:
         return INIT
+    if _root_stack(ctx) in ("go", "rust"):  # init writes a Go or Rust root's jobs too (review P12-F05)
+        return INIT
     return "make the project one CI can install: swerepo init --only ci --dry-run says why it can't"
 
 

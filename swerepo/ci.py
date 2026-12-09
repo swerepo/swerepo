@@ -1504,7 +1504,7 @@ def _advisory(step_id: str, title: str, run: str) -> list[str]:
     """A check whose failure only warns, on its step: the job still passes (Rust's gradual lint, P12-D04)."""
     # no ": " and no " #" in the warning: it is a plain YAML value
     warning = (f"{title} found problems; advisory until this project records lint = strict in .swerepo.toml, then "
-               "swerepo update --only ci")  # fmt: skip
+               "swerepo update --only ci,agents")  # fmt: skip
     return [
         f"      - name: {title} (advisory)",
         f"        id: {step_id}",

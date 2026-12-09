@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from swerepo import ci, github
+from swerepo import ci, github, privacy
 from swerepo.blocks import inside
 from swerepo.globs import Glob
 
@@ -125,6 +125,9 @@ def _folder(folder: str, spec: str) -> str:
                          "--start <stack>)")  # fmt: skip
     if any(part.startswith(".") for part in path.parts):
         raise StartError(f"--start {spec}: a folder starting with . is hidden: name another one")
+    if not ci.valid_folder(path.as_posix()):  # its jobs name it unquoted (review P12-F02)
+        raise StartError(f"--start {spec}: name the folder with letters, digits, '.', '_', '-' and '/', starting "
+                         "with a letter or a digit")  # fmt: skip
     return path.as_posix()
 
 
@@ -220,6 +223,22 @@ def plan_starts(root: Path, starts: list[Start], go_module: str | None = None) -
         step.commands = _commands(step, module)
         steps.append(step)
     return steps
+
+
+def check_jobs(folders: list[str]) -> None:
+    """The listed folders' job names, once the starters have run, checked before any of them runs: none may be one
+    of swerepo-ci.yml's own jobs, nor another folder's (as `init` checks them once they exist; review P12-F02)."""
+    seen: dict[str, str] = {}
+    for folder in folders:
+        job = re.sub(r"[^a-z0-9-]+", "-", folder.lower()).strip("-")
+        for name in (f"lint-{job}", f"test-{job}"):
+            if name in ci.FIXED_JOBS:
+                raise StartError(f"{folder} would give a job the name {name}, which swerepo-ci.yml already uses: "
+                                 "name the folder another way")  # fmt: skip
+        if job in seen:
+            raise StartError(f"{seen[job]} and {folder} would both have the jobs lint-{job} and test-{job}: name one "
+                             "of them another way")  # fmt: skip
+        seen[job] = folder
 
 
 def _commands(step: Step, module: str) -> list[str]:
@@ -456,14 +475,33 @@ class Started:
     note: str | None = None  # a lock or sync left to do, with the command
 
 
-def _run(args: list[str], cwd: Path, what: str) -> None:
+def _run(args: list[str], cwd: Path, what: str, root: Path | None = None) -> None:
     try:
         done = subprocess.run(args, cwd=cwd, capture_output=True, text=True, check=False, timeout=TIMEOUT)
     except (OSError, subprocess.TimeoutExpired) as error:
         raise StartError(f"{what} failed ({type(error).__name__})") from error
     if done.returncode != 0:
         last = (done.stderr.strip() or done.stdout.strip()).splitlines()[-1:] or [""]
-        raise StartError(f"{what} failed (exit status {done.returncode}): {last[0][:200]}")
+        raise StartError(f"{what} failed (exit status {done.returncode}): {_scrub(last[0], cwd, root)[:200]}")
+
+
+def _scrub(text: str, *places: Path | None) -> str:
+    """A tool's line with no machine path in it: the repository, the folder it ran in, the temporary folder and any
+    home folder each replaced by a placeholder (spec §10; review P12-F03)."""
+    found: dict[str, str] = {}
+    for place, mark in ((p, "<folder>") for p in places if p is not None):
+        for form in {str(place), str(place.resolve())}:
+            found[form] = mark
+    temporary = Path(tempfile.gettempdir())
+    for form in {str(temporary), str(temporary.resolve())}:
+        found[form] = "<temporary folder>"
+    home = Path.home()
+    for form in {str(home), str(home.resolve())}:
+        found[form] = "~"
+    for form in sorted(found, key=len, reverse=True):  # the longest first: a folder inside another
+        if len(form) > 1:
+            text = text.replace(form, found[form])
+    return privacy.HOME.sub("<home>", text)
 
 
 def _python_version(root: Path) -> str | None:
@@ -475,6 +513,19 @@ def _python_version(root: Path) -> str | None:
 
 
 _GO_LINE = re.compile(r"^go[ \t]+([0-9][0-9A-Za-z.]*)[ \t]*(?://.*)?$", re.MULTILINE)
+
+
+def _version_key(text: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in re.findall(r"\d+", text)[:3])
+
+
+def _go_version(go_mod: Path) -> tuple[int, ...]:
+    """The `go` line of a go.mod as numbers, () when it has none."""
+    try:
+        found = _GO_LINE.search(go_mod.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return ()
+    return _version_key(found.group(1)) if found else ()
 
 
 def _go_work_version(root: Path, join: Join | None) -> str | None:
@@ -496,26 +547,26 @@ def _stage(root: Path, step: Step, staging: Path) -> None:
         version = _python_version(root)  # the repository's own pin, kept as the one pin (review P12-D17)
         pin = ["--python", version, "--no-pin-python"] if version else []
         _run(["uv", "init", "--package", "--name", name, "--no-readme", "--vcs", "none", "--no-workspace", *pin,
-              str(staging)], staging, "uv init")  # fmt: skip
+              str(staging)], staging, "uv init", root)  # fmt: skip
         mode = "--frozen" if step.join else "--no-sync"
-        _run(["uv", "add", "--directory", str(staging), mode, "--dev", "pytest", "ruff"], staging, "uv add")
+        _run(["uv", "add", "--directory", str(staging), mode, "--dev", "pytest", "ruff"], staging, "uv add", root)
         (staging / "tests").mkdir(exist_ok=True)
         (staging / "tests" / f"test_{module}.py").write_text(PYTHON_TEST.format(module=module), encoding="utf-8")
         if step.join:  # the workspace's own lock and Python pin apply
             for own in ("uv.lock", ".python-version"):
                 (staging / own).unlink(missing_ok=True)
     elif stack == "go":
-        _run(["go", "mod", "init", str(step.module)], staging, "go mod init")
+        _run(["go", "mod", "init", str(step.module)], staging, "go mod init", root)
         version = _go_work_version(root, step.join)
-        if version:  # a module may not need a newer Go than its go.work, so it takes the workspace's
-            _run(["go", "mod", "edit", f"-go={version}"], staging, "go mod edit")
+        if version and _go_version(staging / "go.mod") > _version_key(version):  # lowered, never raised (P12-F06)
+            _run(["go", "mod", "edit", f"-go={version}"], staging, "go mod edit", root)
         (staging / "main.go").write_text(GO_MAIN.format(name=name), encoding="utf-8")
         (staging / "main_test.go").write_text(GO_TEST, encoding="utf-8")
     else:
-        _run(["cargo", "init", "--vcs", "none", "--name", name, str(staging)], staging, "cargo init")
+        _run(["cargo", "init", "--vcs", "none", "--name", name, str(staging)], staging, "cargo init", root)
         (staging / "src" / "main.rs").write_text(RUST_MAIN.format(name=name), encoding="utf-8")
         if not step.join:
-            _run(["cargo", "generate-lockfile"], staging, "cargo generate-lockfile")
+            _run(["cargo", "generate-lockfile"], staging, "cargo generate-lockfile", root)
 
 
 def _staged_files(staging: Path) -> list[str]:
@@ -574,8 +625,14 @@ def _settle(root: Path, step: Step) -> str | None:
         args, cwd = ["cargo", "update", "--workspace", "--offline"], root / join.folder
     else:
         return None
+    if args == ["uv", "lock"]:  # the cache first: pytest and ruff are there from staging (review P12-F, answer 4)
+        try:
+            _run(["uv", "lock", "--offline"], cwd, "uv lock --offline", root)
+            return None
+        except StartError:
+            pass
     try:
-        _run(args, cwd, command.split(" in ")[0])
+        _run(args, cwd, command.split(" in ")[0], root)
     except StartError as error:
         return f"{error}: the files are in place; run {command} to finish"
     return None
