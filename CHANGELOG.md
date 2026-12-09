@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format is based on 
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-09
+
 ### Added
 
 - **Go and Rust projects,** at the root or listed with `--projects`: CI jobs with the same names and the same `ci-ok` (Go: `setup-go`, `gofmt`, `golangci-lint`, `go test`; Rust: `rustup`, `cargo fmt`, `clippy`, `cargo test` on the MSRV and stable, `--locked` when the repository has a `Cargo.lock` that git doesn't ignore), lint that only warns or checks what changed on a codebase never linted, Dependabot's `gomod` and `cargo`, their commands in `AGENTS.md` and `CONTRIBUTING.md`, the new-dependency rule on `go.mod` and `Cargo.toml`, and service docs. A Cargo workspace is one project, and any member can be listed as a service of its own.

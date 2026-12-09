@@ -121,6 +121,30 @@ def test_it_covers_phase_11():
     assert any(p.lint == "gradual" for inputs in workflows for p in inputs.projects)
 
 
+def test_it_covers_phase_12():
+    """Phase 12's inputs reach the released snapshot (release 0.5.0), read from `tests/released/0.5.0.json` itself
+    (ADR-20261208-4d3b): a Go root, a Rust workspace root with a member listed as its own service, and no root project
+    with Rust, Go and Python services; strict and gradual lint, `--locked`, an MSRV and a toolchain file; and
+    Dependabot's `gomod` and `cargo`, alone and beside Python's managers."""
+    recorded = json.loads((RELEASED / "0.5.0.json").read_text())["renders"]
+    workflows = [rebuild.workflow_from(e["inputs"]) for e in recorded if e["template"] == "ci/workflow@6"]
+    roots = [inputs.root_other for inputs in workflows if inputs.root_other is not None]
+    assert {project.stack for project in roots} == {"go", "rust"}
+    members = [p for inputs in workflows for p in inputs.projects if p.cargo_root]
+    assert members and all(p.stack == "rust" and p.crate for p in members)
+    rootless = [inputs for inputs in workflows if not inputs.root and inputs.root_other is None]
+    assert any({p.stack for p in inputs.projects} == {"python", "go", "rust"} for inputs in rootless)
+    assert any(inputs.root and "go" in {p.stack for p in inputs.projects} for inputs in workflows)  # beside Python
+    listed = [p for inputs in workflows for p in [*roots, *inputs.projects] if p.stack in ("go", "rust")]
+    assert {p.lint for p in listed} >= {"strict", "gradual"}
+    assert any(p.locked for p in listed) and any(p.msrv for p in listed) and any(p.toolchain_file for p in listed)
+    dependabot = [{k: json.loads(v) for k, v in e["inputs"].items()} for e in recorded
+                  if e["template"] == "github/dependabot@4"]  # fmt: skip
+    used = [{manager for manager, folders in inputs.items() if folders} for inputs in dependabot]
+    assert {"gomod"} in used and {"cargo"} in used  # each alone
+    assert {"uv", "cargo"} in used and {"uv", "pip", "gomod"} in used  # beside Python's managers
+
+
 def _entry(entry: dict) -> tuple[str, dict]:
     return entry["template"], entry["inputs"]
 
