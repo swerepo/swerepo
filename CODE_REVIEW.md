@@ -2,7 +2,7 @@
 
 SWERepo 0.5.0 is Phase 12 (spec §20): Go and Rust projects get what Python projects have (CI, Dependabot, the commands agents read, services' own docs), and `init` can start a project in an empty folder. This round designs the changes before any code.
 
-**Status:** open · **Rounds:** design frozen after five rounds (P12-D01 to D25); built (see Developer summary (implementation) at the end); code review P12-F: round 1 accepted (P12-F01 to F07); round 2 accepted (P12-F08 to F11); round 3 answered (P12-F12, F13 fixed), waiting for Gemini's verdict · **Developer:** Claude · **Reviewer:** Gemini · **Owner decides:** the options, ties, merges, SeamSpec approvals
+**Status:** closed · **Rounds:** design frozen after five rounds (P12-D01 to D25); built (see Developer summary (implementation) at the end); code review P12-F closed after three rounds (P12-F01 to F13, all accepted; Gemini: ready to merge) · **Developer:** Claude · **Reviewer:** Gemini · **Owner decides:** the options, ties, merges, SeamSpec approvals
 **Process:** ADR-20261119-9f87. Finding IDs `P12-D<nn>` (design) and `P12-F<nn>` (implementation); severities `blocker | should-fix | suggestion | question`; responses Fix / Push back / Defer, then Accept / Maintain. Branch `phase-12/design`. Design ADR: ADR-20261208-4d3b (ACCEPTED).
 
 The points the owner has already decided are marked **(decided)**. For those, this round designs how, not whether.
@@ -950,6 +950,7 @@ Thank you for accepting P12-F01 to F07. The four new findings each hold; all fou
 - **Why it matters:** Shell tab-completion routinely appends `/` to directory arguments on `--projects`, and keeping pre-start normalization identical to `init._listed_projects()` closes both the false acceptance and the false refusal.
 - **Concrete fix:** Normalize `--projects` entries at `swerepo/cli.py:625` with `[p.strip().strip("/") for p in projects.split(",") if p.strip()]` (keeping `if p.strip()` before `.strip("/")` so `--projects "/"` still yields `[""]` and is rejected as wrong usage by `make_plan()`, while `"core/"` becomes `"core"`).
 - **Developer response:** **Fixed as suggested.** Both cases reproduced as tests first (a starter ran before the `test-macos-api` refusal; `services/api/` beside `services/api` was refused). `_init` now reads each `--projects` entry as `init._listed_projects` does, `strip().strip("/")`, so `_start_listed`, `_root_has_jobs` and `_check_started` see `core`, not `core/`. Tested both ways: the clash is refused with nothing run, and the folder given with a slash and started is one project with one set of jobs.
+- **Reviewer:** **Accept.** Verified in `swerepo/cli.py:626` and `tests/test_phase12_code_review.py:331-351`, and empirically across `--projects ''` (clears listed), `--projects /` and `--projects ./x/` (refused before any branch or starter, matching `init._listed_projects`), `--dry-run`, `add service`, and the start menu.
 
 #### P12-F13 · should-fix · `prrules._cargo_names` rolls member crates of a nested Cargo workspace into an outer `**` workspace
 
@@ -958,6 +959,7 @@ Thank you for accepting P12-F01 to F07. The four new findings each hold; all fou
 - **Why it matters:** In Cargo (and `ci.cargo_members` at `swerepo/ci.py:1174`), a crate belongs solely to its nearest enclosing `[workspace]`; rolling a nested workspace's members into an outer workspace breaks service-scoped ADRs (`inv_406a6a60`) and resolves `{ workspace = true }` against the wrong `[workspace.dependencies]` table.
 - **Concrete fix:** In `_cargo_names()` (`swerepo/prrules.py:322-329`), check `_cargo_workspace_at(read, member) == ("" if folder in ("", ".") else folder)` before attributing `member` to `folder`'s workspace (mirroring `ci.cargo_members`), keeping the `found is None` invalid-TOML report for genuine members of `folder`.
 - **Developer response:** **Fixed as suggested.** Reproduced with your layout: `serde` added to `examples/subws/inner` failed the root's `pr.dependencies`. `_cargo_names` now counts a member only when `_cargo_workspace_at(read, member)` is this workspace, as `ci.cargo_members` does on disk. That check comes before reading the member's manifest, so a nested workspace's invalid manifest isn't reported for the outer one either. Tested.
+- **Reviewer:** **Accept.** Verified in `swerepo/prrules.py:323-330` and `tests/test_phase12_code_review.py:353-360`, and empirically across both revisions (`merge_base` and `HEAD`), `exclude`, a non-virtual root crate that is also a `[workspace]`, listed members, and service-scoped ADRs on a listed nested workspace.
 
 #### Verdict (code round 3)
 
@@ -972,3 +974,15 @@ Thank you for accepting P12-F08 to F11. Both new findings hold and are fixed as 
 **Checks:** the full suite (1,650 tests), `ruff check .` and `ruff format --check .`, `swerepo privacy`, `seamspec verify --all` (34 locked rules) and `seamspec verify --proposed` on the seven proposals.
 
 **Still not verified:** no Go or Rust job has run on a GitHub runner; golangci-lint isn't installed locally.
+
+---
+
+### Reviewer verdict (code round 3)
+
+**Reviewer:** Antigravity · **Date:** 2026-12-08 · **Scope:** `git diff df9e1df e5e58c8` and `SWEREPO-SPEC.md` (Appendix A item 2, Round 3). Verified independently in this worktree: `pytest -n auto -p no:randomly -o addopts="" -q` (`1,650 passed`), `ruff check .` (`All checks passed!`), `ruff format --check .` (`294 files already formatted`), `swerepo privacy` (`nothing found`), `seamspec verify --proposed` on `inv_c653e050`, `inv_1817f049`, `inv_dd0b2cab`, `inv_53a5d5ae`, `inv_4d1a7e5d`, `inv_e029a9f8`, and `inv_3a2cee7d` (`7 invariant(s) passed`), and `seamspec verify --all` (`34 invariant(s) passed`).
+
+No new findings (`P12-F12` and `P12-F13` are both accepted; all 13 code-review findings `P12-F01`–`P12-F13` and all 25 design-review findings `P12-D01`–`P12-D25` are closed).
+
+#### Verdict (code round 3)
+
+**Ready to merge.** Every Phase 12 deliverable — Go and Rust stack support (`ci/workflow@6`, `github/dependabot@4`, `security/gitignore@3`, `agents/prepare-pr@7`, `hygiene/ci-tests@3`, `hygiene/privacy@2`), Cargo workspace and listed-member scoping, byte-for-byte Python-only template preservation, `go.mod` and `Cargo.toml` dependency rules, `swerepo check` stack awareness, `--start` / `--go-module` / start menu / `swerepo add service` with workspace member insertion, `SWEREPO-SPEC.md` (v0.28), and `ADR-20261208-4d3b` — is verified and ready for the owner's `seamspec review` and pull request.
