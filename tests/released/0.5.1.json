@@ -1,0 +1,3777 @@
+{
+ "renders": [
+  {
+   "fingerprint": "c7404ca204fa3d5abb2a783ba6aff06d036133f379562cfba1eac97381fa6efb",
+   "inputs": {
+    "pytest": "true",
+    "ruff": "true",
+    "ruff_line_length": ""
+   },
+   "template": "ci/pyproject@1"
+  },
+  {
+   "fingerprint": "29e7844ae4516bc6dcc0934797933760eed1c5f32ff881614f7109affbedbfc3",
+   "inputs": {
+    "pytest": "true",
+    "ruff": "true",
+    "ruff_line_length": "100"
+   },
+   "template": "ci/pyproject@1"
+  },
+  {
+   "fingerprint": "35314cdcc5311a75a083829864451b794d891b9a1d2b504a132aee2502f9bf01",
+   "inputs": {
+    "pytest": "false",
+    "ruff": "true",
+    "ruff_line_length": ""
+   },
+   "template": "ci/pyproject@1"
+  },
+  {
+   "fingerprint": "f3e40ffd9e9c1406107a8daea0c585a5d975af49663d353c755f5d37986af505",
+   "inputs": {
+    "pytest": "false",
+    "ruff": "true",
+    "ruff_line_length": "100"
+   },
+   "template": "ci/pyproject@1"
+  },
+  {
+   "fingerprint": "29546b170eece28693cce45c5443e5fdde102f95b21d0584c7c5616dfc1dabda",
+   "inputs": {
+    "pytest": "true",
+    "ruff": "false",
+    "ruff_line_length": ""
+   },
+   "template": "ci/pyproject@1"
+  },
+  {
+   "fingerprint": "adf56ec2a49ce92855d1155a414467a9a743410d3d71765fc688b39ccc82d427",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@1"
+  },
+  {
+   "fingerprint": "527c52b9dfc4aeb71d99df207edf6f97611badfa250a0c5836162c11210a9746",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "develop",
+    "install": "uv sync",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.13",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@1"
+  },
+  {
+   "fingerprint": "2c370f506f8e33f99faae2b0301a30192a3be5652b6a8b33733f095cf19f4f2b",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "kept",
+    "linters": "black,isort,flake8,pylint",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@1"
+  },
+  {
+   "fingerprint": "e1780c1d5d7032e46aca075161acb769e9b3db95a66f547739b41cf358fa2294",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "gradual",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@1"
+  },
+  {
+   "fingerprint": "660ac8261a79db357ba3c5c83094c63f243f94767fe6fd5a08ec0c2ece771dad",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": "uvx swerepo==0.1.0"
+   },
+   "template": "ci/workflow@1"
+  },
+  {
+   "fingerprint": "48e6c7b2bdf0b19bf0ab852a6cad0a394b9c656d04db29021c9ec895a6a3fc4d",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.2.0",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@1"
+  },
+  {
+   "fingerprint": "ba26b8176c1f0965e1df0bdfa5eed104149c109dba747c0062f10cb0d8cc4daf",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[{\"folder\":\"services/api\",\"install\":\"uv sync --locked\",\"lint\":\"ruff\",\"linters\":[],\"python\":[\"3.12\",\"3.13\",\"3.14\"]},{\"folder\":\"tools/cli\",\"install\":\"uv sync\",\"lint\":\"kept\",\"linters\":[\"black\",\"flake8\"],\"python\":[\"3.13\",\"3.14\"]}]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@1"
+  },
+  {
+   "fingerprint": "0005dd7d4444c52cb5a0aa80c7f146d2deb40c4bc04342171aeb32fea6b28235",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@2"
+  },
+  {
+   "fingerprint": "18fbe7c1f4e714e802779f527aff1d0babe4d1f4bc8abf6be1448285a801eb14",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "develop",
+    "install": "uv sync",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.13",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@2"
+  },
+  {
+   "fingerprint": "ec7c244314c34bcbb203aff3e461440d7e25dc41dd98a99ed9df5c92c897e628",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "kept",
+    "linters": "black,isort,flake8,pylint",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@2"
+  },
+  {
+   "fingerprint": "eb6cbead5247da32d48686da9a4bf0224cc506b12f661db4fda18ba766b7ee4e",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "gradual",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@2"
+  },
+  {
+   "fingerprint": "499d7840d3fff569173c1f47e5b5ccff4f357a560c17c015b7e337a721d22774",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": "uvx swerepo==0.1.0"
+   },
+   "template": "ci/workflow@2"
+  },
+  {
+   "fingerprint": "75de997e769d3fde0c6dc9e870395a41119c66db46c0fac40fff433127e1afad",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.2.0",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@2"
+  },
+  {
+   "fingerprint": "b512bf923cef42c5eee6462bb4f4e469b25fb2423fafb0e6d48a592bc760e511",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[{\"folder\":\"services/api\",\"install\":\"uv sync --locked\",\"lint\":\"ruff\",\"linters\":[],\"python\":[\"3.12\",\"3.13\",\"3.14\"]},{\"folder\":\"tools/cli\",\"install\":\"uv sync\",\"lint\":\"kept\",\"linters\":[\"black\",\"flake8\"],\"python\":[\"3.13\",\"3.14\"]}]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@2"
+  },
+  {
+   "fingerprint": "8f6f464281bdd324a99eeb9225bc42edba5232f0006955b9da2690f20b270fed",
+   "inputs": {
+    "copilot_review": "true",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@2"
+  },
+  {
+   "fingerprint": "18d749f70d5b3c81a6ed7be53767b1c9c7d8cb9cc51d6f75ea32e37a0bb24022",
+   "inputs": {
+    "copilot_review": "true",
+    "default_branch": "main",
+    "install": "uv sync",
+    "lint": "gradual",
+    "linters": "",
+    "projects": "[{\"folder\":\"services/api\",\"install\":\"uv sync --locked\",\"lint\":\"ruff\",\"linters\":[],\"python\":[\"3.12\",\"3.13\",\"3.14\"]}]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": "uvx swerepo==0.1.0"
+   },
+   "template": "ci/workflow@2"
+  },
+  {
+   "fingerprint": "0005dd7d4444c52cb5a0aa80c7f146d2deb40c4bc04342171aeb32fea6b28235",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@3"
+  },
+  {
+   "fingerprint": "18fbe7c1f4e714e802779f527aff1d0babe4d1f4bc8abf6be1448285a801eb14",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "develop",
+    "install": "uv sync",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.13",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@3"
+  },
+  {
+   "fingerprint": "ec7c244314c34bcbb203aff3e461440d7e25dc41dd98a99ed9df5c92c897e628",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "kept",
+    "linters": "black,isort,flake8,pylint",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@3"
+  },
+  {
+   "fingerprint": "eb6cbead5247da32d48686da9a4bf0224cc506b12f661db4fda18ba766b7ee4e",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "gradual",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@3"
+  },
+  {
+   "fingerprint": "499d7840d3fff569173c1f47e5b5ccff4f357a560c17c015b7e337a721d22774",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": "uvx swerepo==0.1.0"
+   },
+   "template": "ci/workflow@3"
+  },
+  {
+   "fingerprint": "75de997e769d3fde0c6dc9e870395a41119c66db46c0fac40fff433127e1afad",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.2.0",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@3"
+  },
+  {
+   "fingerprint": "b512bf923cef42c5eee6462bb4f4e469b25fb2423fafb0e6d48a592bc760e511",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[{\"folder\":\"services/api\",\"install\":\"uv sync --locked\",\"lint\":\"ruff\",\"linters\":[],\"python\":[\"3.12\",\"3.13\",\"3.14\"]},{\"folder\":\"tools/cli\",\"install\":\"uv sync\",\"lint\":\"kept\",\"linters\":[\"black\",\"flake8\"],\"python\":[\"3.13\",\"3.14\"]}]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@3"
+  },
+  {
+   "fingerprint": "11f77ad65ebcb4bc8597eb220818160ddb372ec237b49a287a8d288ead6453a8",
+   "inputs": {
+    "copilot_review": "true",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@3"
+  },
+  {
+   "fingerprint": "10195af4f00c549ec74ffe261839a3439c5035d7517e5dccfc8be2ccb7200820",
+   "inputs": {
+    "copilot_review": "true",
+    "default_branch": "main",
+    "install": "uv sync",
+    "lint": "gradual",
+    "linters": "",
+    "projects": "[{\"folder\":\"services/api\",\"install\":\"uv sync --locked\",\"lint\":\"ruff\",\"linters\":[],\"python\":[\"3.12\",\"3.13\",\"3.14\"]}]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": "uvx swerepo==0.1.0"
+   },
+   "template": "ci/workflow@3"
+  },
+  {
+   "fingerprint": "730889b8242833b91c3d1389380b28dc4bb429ee5ae7c27048ee5286fd856b92",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "protected": "develop,release",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@3"
+  },
+  {
+   "fingerprint": "04bd980ba910d7d18a3b52f7efb9c179fe1e22c396c40a63285a6895ca08c9ae",
+   "inputs": {
+    "copilot_review": "true",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "protected": "develop,release/1.0,on,2026",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@3"
+  },
+  {
+   "fingerprint": "0005dd7d4444c52cb5a0aa80c7f146d2deb40c4bc04342171aeb32fea6b28235",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@4"
+  },
+  {
+   "fingerprint": "18fbe7c1f4e714e802779f527aff1d0babe4d1f4bc8abf6be1448285a801eb14",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "develop",
+    "install": "uv sync",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.13",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@4"
+  },
+  {
+   "fingerprint": "ec7c244314c34bcbb203aff3e461440d7e25dc41dd98a99ed9df5c92c897e628",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "kept",
+    "linters": "black,isort,flake8,pylint",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@4"
+  },
+  {
+   "fingerprint": "eb6cbead5247da32d48686da9a4bf0224cc506b12f661db4fda18ba766b7ee4e",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "gradual",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@4"
+  },
+  {
+   "fingerprint": "499d7840d3fff569173c1f47e5b5ccff4f357a560c17c015b7e337a721d22774",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": "uvx swerepo==0.1.0"
+   },
+   "template": "ci/workflow@4"
+  },
+  {
+   "fingerprint": "75de997e769d3fde0c6dc9e870395a41119c66db46c0fac40fff433127e1afad",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.2.0",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@4"
+  },
+  {
+   "fingerprint": "7ccee9f9cf285eecba21bcaedda229f240a9430f1b3d869be348672f865cd1bb",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[{\"folder\":\"services/api\",\"install\":\"uv sync --locked\",\"lint\":\"ruff\",\"linters\":[],\"python\":[\"3.12\",\"3.13\",\"3.14\"]},{\"folder\":\"tools/cli\",\"install\":\"uv sync\",\"lint\":\"kept\",\"linters\":[\"black\",\"flake8\"],\"python\":[\"3.13\",\"3.14\"]}]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@4"
+  },
+  {
+   "fingerprint": "e5bdbd2f0879bc078992b3c115844832b24e5275f42b39d2a1d74e3c2a419da8",
+   "inputs": {
+    "copilot_review": "true",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@4"
+  },
+  {
+   "fingerprint": "c59debbdb076261876e2c7f6dc28c943fb8669fd5c1eba41979184d1a7f3b666",
+   "inputs": {
+    "copilot_review": "true",
+    "default_branch": "main",
+    "install": "uv sync",
+    "lint": "gradual",
+    "linters": "",
+    "projects": "[{\"folder\":\"services/api\",\"install\":\"uv sync --locked\",\"lint\":\"ruff\",\"linters\":[],\"python\":[\"3.12\",\"3.13\",\"3.14\"]}]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": "uvx swerepo==0.1.0"
+   },
+   "template": "ci/workflow@4"
+  },
+  {
+   "fingerprint": "730889b8242833b91c3d1389380b28dc4bb429ee5ae7c27048ee5286fd856b92",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "protected": "develop,release",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@4"
+  },
+  {
+   "fingerprint": "ea2413a3d101a80827107af18f0ec05252e95dbb2b10aa4991ea5f02b4c75012",
+   "inputs": {
+    "copilot_review": "true",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "protected": "develop,release/1.0,on,2026",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@4"
+  },
+  {
+   "fingerprint": "9d694c19d1bdf314e07aedb70c7eac459be1e1ab6c755f10cefea9a9e094e4c7",
+   "inputs": {
+    "copilot_advisory": "true",
+    "copilot_review": "true",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "protected": "develop,release",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@4"
+  },
+  {
+   "fingerprint": "034184bc22e1f37dce852bd0a4689c404b34dee76306fb44e6f8a150b137c75f",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@5"
+  },
+  {
+   "fingerprint": "80c1957236b763c56e830b12c603d546d4d074594475a88b6d5cd0d906426dbb",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "develop",
+    "install": "uv sync",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.13",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@5"
+  },
+  {
+   "fingerprint": "1963bbe65ac19dced781741f927e19c21667aa4aa89dc6f413dea49b85c2219d",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "kept",
+    "linters": "black,isort,flake8,pylint",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@5"
+  },
+  {
+   "fingerprint": "95fade12c6ef55464c3d8cc547228bbf581c0fbb099f5618dd1b9f00a2e8a940",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "gradual",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@5"
+  },
+  {
+   "fingerprint": "fd306038a09b4e574354bce5ff20fed5606b9985a24e6df87f0eab3db6425ccb",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": "uvx swerepo==0.1.0"
+   },
+   "template": "ci/workflow@5"
+  },
+  {
+   "fingerprint": "203dab1e1827e664d0ac8540424c6bc83c586b0f44163a36d9ef050b067c3ac9",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.2.0",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@5"
+  },
+  {
+   "fingerprint": "36366efff49948f77756bc968e61be357bd157b1a17e5fcae4ee5d6f7574b453",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[{\"folder\":\"services/api\",\"install\":\"uv sync --locked\",\"lint\":\"ruff\",\"linters\":[],\"python\":[\"3.12\",\"3.13\",\"3.14\"]},{\"folder\":\"tools/cli\",\"install\":\"uv sync\",\"lint\":\"kept\",\"linters\":[\"black\",\"flake8\"],\"python\":[\"3.13\",\"3.14\"]}]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@5"
+  },
+  {
+   "fingerprint": "61147025d6e6ed89065ebb76e98ae7bb428563f25a2f06d312ddd11b8f3e91f8",
+   "inputs": {
+    "copilot_review": "true",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@5"
+  },
+  {
+   "fingerprint": "9a5f10d66ce6f8b907f78f64705b32d7909193f35da03206d6dd7672e0f7ba61",
+   "inputs": {
+    "copilot_review": "true",
+    "default_branch": "main",
+    "install": "uv sync",
+    "lint": "gradual",
+    "linters": "",
+    "projects": "[{\"folder\":\"services/api\",\"install\":\"uv sync --locked\",\"lint\":\"ruff\",\"linters\":[],\"python\":[\"3.12\",\"3.13\",\"3.14\"]}]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": "uvx swerepo==0.1.0"
+   },
+   "template": "ci/workflow@5"
+  },
+  {
+   "fingerprint": "5daca44bb9b49e62ac61fe333d2e76171908e3bdd18506d204239b9ee6f7a8a3",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "protected": "develop,release",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@5"
+  },
+  {
+   "fingerprint": "2839775dfd7dc4440933f332c0c8e74014a590b13b6c0ef503fce8ae18f06f11",
+   "inputs": {
+    "copilot_review": "true",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "protected": "develop,release/1.0,on,2026",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@5"
+  },
+  {
+   "fingerprint": "6d8ce6feb496d1b6d2e51df32f9328f9ceaa49831428fad3dd2b1d676bc50752",
+   "inputs": {
+    "copilot_advisory": "true",
+    "copilot_review": "true",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "protected": "develop,release",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@5"
+  },
+  {
+   "fingerprint": "e9c4c216dd0a22551c50a0145056b5d8652305c31bee4a596d26400a47614be6",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv venv && uvx poetry@2.5.2 install",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@5"
+  },
+  {
+   "fingerprint": "75c959678dfa69f6b5256ed225e6fce2dcf6c8bf888ff92a6fffabc381fdce9d",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv venv && uv pip install -r requirements.txt && uv pip install ruff==0.17.6 pytest==9.2.0",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.12,3.13",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@5"
+  },
+  {
+   "fingerprint": "77cc446240d55d4215188fa56ea18bcc9bb026113ff14b2cb574ab8a3b4beab3",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[{\"folder\":\"services/api\",\"install\":\"uv sync --locked\",\"lint\":\"ruff\",\"linters\":[],\"python\":[\"3.12\",\"3.13\",\"3.14\"]},{\"folder\":\"services/web\",\"install\":\"uv venv && uvx poetry@2.5.2 install\",\"lint\":\"ruff\",\"linters\":[],\"python\":[\"3.12\",\"3.13\"]},{\"folder\":\"tools/etl\",\"install\":\"uv venv && uv pip install -r requirements.txt && uv pip install ruff==0.17.6 pytest==9.2.0\",\"lint\":\"gradual\",\"linters\":[],\"python\":[\"3.12\"],\"typecheck_add\":\"true\"}]",
+    "python": "3.12,3.13,3.14",
+    "root": "false",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@5"
+  },
+  {
+   "fingerprint": "c338bf9b60a36b6771764069c535b4cab222ef0ebd1bd3b68612cf7711e21f8c",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[{\"folder\":\"services/api\",\"install\":\"uv sync --locked\",\"lint\":\"ruff\",\"linters\":[],\"python\":[\"3.12\",\"3.13\",\"3.14\"],\"typecheck_add\":\"true\",\"typecheck_args\":\".\"},{\"folder\":\"services/web\",\"install\":\"uv venv && uvx poetry@2.5.2 install\",\"lint\":\"ruff\",\"linters\":[],\"python\":[\"3.12\",\"3.13\"]}]",
+    "python": "3.12,3.13,3.14",
+    "root": "false",
+    "seamspec": "0.1.2",
+    "seamspec_project": "services/web",
+    "swerepo": "uvx swerepo==0.4.0",
+    "typecheck": "mypy",
+    "typecheck_pin": "2.4.1"
+   },
+   "template": "ci/workflow@5"
+  },
+  {
+   "fingerprint": "804d5cc752ba47b0393878c9782730d19220054eea582cd1cb47067fe159f00f",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[{\"folder\":\"services/api\",\"install\":\"uv sync --locked\",\"lint\":\"ruff\",\"linters\":[],\"python\":[\"3.12\",\"3.13\",\"3.14\"]},{\"folder\":\"tools/etl\",\"install\":\"uv venv && uv pip install -r requirements.txt && uv pip install -e . && uv pip install ruff==0.17.6 pytest==9.2.0\",\"lint\":\"ruff\",\"linters\":[],\"python\":[\"3.12\"]}]",
+    "python": "3.12,3.13",
+    "root": "false",
+    "seamspec": "0.1.2",
+    "seamspec_project": "services/api",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@5"
+  },
+  {
+   "fingerprint": "dfd1b3cc3287ec0afb0128878227204e14705f086a92fcd89d24c398f7994700",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[{\"folder\":\"services/api\",\"install\":\"uv sync --locked\",\"lint\":\"ruff\",\"linters\":[],\"python\":[\"3.12\",\"3.13\",\"3.14\"]},{\"folder\":\"tools/etl\",\"install\":\"uv venv && uv pip install -r requirements.txt && uv pip install -e . && uv pip install ruff==0.17.6 pytest==9.2.0\",\"lint\":\"ruff\",\"linters\":[],\"python\":[\"3.12\"]}]",
+    "python": "3.12,3.13",
+    "root": "false",
+    "seamspec": "0.1.2",
+    "seamspec_project": "tools/etl",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@5"
+  },
+  {
+   "fingerprint": "82f208da81b08f9582985088b4bd21b0960a02c9bd544dd49d515d4a1cb1c8aa",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": "",
+    "typecheck": "ty",
+    "typecheck_add": "true",
+    "typecheck_pin": "1.3.0"
+   },
+   "template": "ci/workflow@5"
+  },
+  {
+   "fingerprint": "200072a77a3e1e7cf27d605a63b5031799bd210222bc466a66743c415a540914",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv venv && uvx poetry@2.5.2 install",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[{\"folder\":\"tools/etl\",\"install\":\"uv venv && uv pip install -r requirements.txt && uv pip install ruff==0.17.6 pytest==9.2.0\",\"lint\":\"gradual\",\"linters\":[],\"python\":[\"3.12\"],\"typecheck_add\":\"true\"}]",
+    "protected": "develop",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": "",
+    "typecheck": "pyright",
+    "typecheck_add": "true",
+    "typecheck_advisory": "true",
+    "typecheck_pin": "1.1.414"
+   },
+   "template": "ci/workflow@5"
+  },
+  {
+   "fingerprint": "034184bc22e1f37dce852bd0a4689c404b34dee76306fb44e6f8a150b137c75f",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@6"
+  },
+  {
+   "fingerprint": "80c1957236b763c56e830b12c603d546d4d074594475a88b6d5cd0d906426dbb",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "develop",
+    "install": "uv sync",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.13",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@6"
+  },
+  {
+   "fingerprint": "1963bbe65ac19dced781741f927e19c21667aa4aa89dc6f413dea49b85c2219d",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "kept",
+    "linters": "black,isort,flake8,pylint",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@6"
+  },
+  {
+   "fingerprint": "95fade12c6ef55464c3d8cc547228bbf581c0fbb099f5618dd1b9f00a2e8a940",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "gradual",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@6"
+  },
+  {
+   "fingerprint": "fd306038a09b4e574354bce5ff20fed5606b9985a24e6df87f0eab3db6425ccb",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": "uvx swerepo==0.1.0"
+   },
+   "template": "ci/workflow@6"
+  },
+  {
+   "fingerprint": "203dab1e1827e664d0ac8540424c6bc83c586b0f44163a36d9ef050b067c3ac9",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.2.0",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@6"
+  },
+  {
+   "fingerprint": "36366efff49948f77756bc968e61be357bd157b1a17e5fcae4ee5d6f7574b453",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[{\"folder\":\"services/api\",\"install\":\"uv sync --locked\",\"lint\":\"ruff\",\"linters\":[],\"python\":[\"3.12\",\"3.13\",\"3.14\"]},{\"folder\":\"tools/cli\",\"install\":\"uv sync\",\"lint\":\"kept\",\"linters\":[\"black\",\"flake8\"],\"python\":[\"3.13\",\"3.14\"]}]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@6"
+  },
+  {
+   "fingerprint": "61147025d6e6ed89065ebb76e98ae7bb428563f25a2f06d312ddd11b8f3e91f8",
+   "inputs": {
+    "copilot_review": "true",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@6"
+  },
+  {
+   "fingerprint": "9a5f10d66ce6f8b907f78f64705b32d7909193f35da03206d6dd7672e0f7ba61",
+   "inputs": {
+    "copilot_review": "true",
+    "default_branch": "main",
+    "install": "uv sync",
+    "lint": "gradual",
+    "linters": "",
+    "projects": "[{\"folder\":\"services/api\",\"install\":\"uv sync --locked\",\"lint\":\"ruff\",\"linters\":[],\"python\":[\"3.12\",\"3.13\",\"3.14\"]}]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": "uvx swerepo==0.1.0"
+   },
+   "template": "ci/workflow@6"
+  },
+  {
+   "fingerprint": "5daca44bb9b49e62ac61fe333d2e76171908e3bdd18506d204239b9ee6f7a8a3",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "protected": "develop,release",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@6"
+  },
+  {
+   "fingerprint": "2839775dfd7dc4440933f332c0c8e74014a590b13b6c0ef503fce8ae18f06f11",
+   "inputs": {
+    "copilot_review": "true",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "protected": "develop,release/1.0,on,2026",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@6"
+  },
+  {
+   "fingerprint": "6d8ce6feb496d1b6d2e51df32f9328f9ceaa49831428fad3dd2b1d676bc50752",
+   "inputs": {
+    "copilot_advisory": "true",
+    "copilot_review": "true",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "protected": "develop,release",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@6"
+  },
+  {
+   "fingerprint": "e9c4c216dd0a22551c50a0145056b5d8652305c31bee4a596d26400a47614be6",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv venv && uvx poetry@2.5.2 install",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@6"
+  },
+  {
+   "fingerprint": "75c959678dfa69f6b5256ed225e6fce2dcf6c8bf888ff92a6fffabc381fdce9d",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv venv && uv pip install -r requirements.txt && uv pip install ruff==0.17.6 pytest==9.2.0",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.12,3.13",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@6"
+  },
+  {
+   "fingerprint": "77cc446240d55d4215188fa56ea18bcc9bb026113ff14b2cb574ab8a3b4beab3",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[{\"folder\":\"services/api\",\"install\":\"uv sync --locked\",\"lint\":\"ruff\",\"linters\":[],\"python\":[\"3.12\",\"3.13\",\"3.14\"]},{\"folder\":\"services/web\",\"install\":\"uv venv && uvx poetry@2.5.2 install\",\"lint\":\"ruff\",\"linters\":[],\"python\":[\"3.12\",\"3.13\"]},{\"folder\":\"tools/etl\",\"install\":\"uv venv && uv pip install -r requirements.txt && uv pip install ruff==0.17.6 pytest==9.2.0\",\"lint\":\"gradual\",\"linters\":[],\"python\":[\"3.12\"],\"typecheck_add\":\"true\"}]",
+    "python": "3.12,3.13,3.14",
+    "root": "false",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@6"
+  },
+  {
+   "fingerprint": "c338bf9b60a36b6771764069c535b4cab222ef0ebd1bd3b68612cf7711e21f8c",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[{\"folder\":\"services/api\",\"install\":\"uv sync --locked\",\"lint\":\"ruff\",\"linters\":[],\"python\":[\"3.12\",\"3.13\",\"3.14\"],\"typecheck_add\":\"true\",\"typecheck_args\":\".\"},{\"folder\":\"services/web\",\"install\":\"uv venv && uvx poetry@2.5.2 install\",\"lint\":\"ruff\",\"linters\":[],\"python\":[\"3.12\",\"3.13\"]}]",
+    "python": "3.12,3.13,3.14",
+    "root": "false",
+    "seamspec": "0.1.2",
+    "seamspec_project": "services/web",
+    "swerepo": "uvx swerepo==0.4.0",
+    "typecheck": "mypy",
+    "typecheck_pin": "2.4.1"
+   },
+   "template": "ci/workflow@6"
+  },
+  {
+   "fingerprint": "804d5cc752ba47b0393878c9782730d19220054eea582cd1cb47067fe159f00f",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[{\"folder\":\"services/api\",\"install\":\"uv sync --locked\",\"lint\":\"ruff\",\"linters\":[],\"python\":[\"3.12\",\"3.13\",\"3.14\"]},{\"folder\":\"tools/etl\",\"install\":\"uv venv && uv pip install -r requirements.txt && uv pip install -e . && uv pip install ruff==0.17.6 pytest==9.2.0\",\"lint\":\"ruff\",\"linters\":[],\"python\":[\"3.12\"]}]",
+    "python": "3.12,3.13",
+    "root": "false",
+    "seamspec": "0.1.2",
+    "seamspec_project": "services/api",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@6"
+  },
+  {
+   "fingerprint": "dfd1b3cc3287ec0afb0128878227204e14705f086a92fcd89d24c398f7994700",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[{\"folder\":\"services/api\",\"install\":\"uv sync --locked\",\"lint\":\"ruff\",\"linters\":[],\"python\":[\"3.12\",\"3.13\",\"3.14\"]},{\"folder\":\"tools/etl\",\"install\":\"uv venv && uv pip install -r requirements.txt && uv pip install -e . && uv pip install ruff==0.17.6 pytest==9.2.0\",\"lint\":\"ruff\",\"linters\":[],\"python\":[\"3.12\"]}]",
+    "python": "3.12,3.13",
+    "root": "false",
+    "seamspec": "0.1.2",
+    "seamspec_project": "tools/etl",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@6"
+  },
+  {
+   "fingerprint": "82f208da81b08f9582985088b4bd21b0960a02c9bd544dd49d515d4a1cb1c8aa",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": "",
+    "typecheck": "ty",
+    "typecheck_add": "true",
+    "typecheck_pin": "1.3.0"
+   },
+   "template": "ci/workflow@6"
+  },
+  {
+   "fingerprint": "200072a77a3e1e7cf27d605a63b5031799bd210222bc466a66743c415a540914",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv venv && uvx poetry@2.5.2 install",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[{\"folder\":\"tools/etl\",\"install\":\"uv venv && uv pip install -r requirements.txt && uv pip install ruff==0.17.6 pytest==9.2.0\",\"lint\":\"gradual\",\"linters\":[],\"python\":[\"3.12\"],\"typecheck_add\":\"true\"}]",
+    "protected": "develop",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": "",
+    "typecheck": "pyright",
+    "typecheck_add": "true",
+    "typecheck_advisory": "true",
+    "typecheck_pin": "1.1.414"
+   },
+   "template": "ci/workflow@6"
+  },
+  {
+   "fingerprint": "832d20919c54fb5138287d3fc0de035f12e8151ede2ddfaacf63ef6bfe7acc29",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "",
+    "lint": "strict",
+    "linters": "",
+    "projects": "[]",
+    "python": "",
+    "root_project": "{\"lint\":\"strict\",\"locked\":\"true\",\"stack\":\"go\"}",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@6"
+  },
+  {
+   "fingerprint": "f801ccddbef8ae35b7edd7826d2eab75109cda3cd73e1b2cb75702388302be94",
+   "inputs": {
+    "copilot_review": "true",
+    "default_branch": "main",
+    "install": "",
+    "lint": "strict",
+    "linters": "",
+    "projects": "[{\"cargo_root\":\".\",\"crate\":\"billing\",\"folder\":\"services/billing\",\"lint\":\"strict\",\"locked\":\"true\",\"stack\":\"rust\"}]",
+    "python": "",
+    "root_project": "{\"exclude\":[\"billing\"],\"fmt_packages\":[\"api\",\"core\"],\"lint\":\"strict\",\"locked\":\"true\",\"msrv\":\"1.80\",\"stack\":\"rust\"}",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@6"
+  },
+  {
+   "fingerprint": "f1089d6139375b14bd72712bf2b5d3314193d77106519f62d6b6231194110007",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[{\"folder\":\"cli\",\"lint\":\"gradual\",\"msrv\":\"1.75\",\"stack\":\"rust\",\"toolchain_file\":\"true\"},{\"folder\":\"services/go-api\",\"lint\":\"gradual\",\"stack\":\"go\"},{\"folder\":\"services/api\",\"install\":\"uv sync --locked\",\"lint\":\"ruff\",\"linters\":[],\"python\":[\"3.12\",\"3.13\",\"3.14\"]}]",
+    "protected": "develop",
+    "python": "",
+    "root": "false",
+    "seamspec": "0.1.2",
+    "swerepo": "uvx swerepo==0.5.0",
+    "typecheck": "ty",
+    "typecheck_pin": "1.3.0"
+   },
+   "template": "ci/workflow@6"
+  },
+  {
+   "fingerprint": "acd8c031eeb6f4e295a455e1a1a9279381b263c80797bbb4d29f2982f90ebed4",
+   "inputs": {
+    "copilot_review": "false",
+    "default_branch": "main",
+    "install": "uv sync --locked",
+    "lint": "ruff",
+    "linters": "",
+    "projects": "[{\"folder\":\"services/go-api\",\"lint\":\"gradual\",\"stack\":\"go\"}]",
+    "python": "3.11,3.12,3.13,3.14",
+    "seamspec": "0.1.2",
+    "swerepo": ""
+   },
+   "template": "ci/workflow@6"
+  },
+  {
+   "fingerprint": "3dd08bb4260291131f9de3a1f18335d95f5fa890e7ce1f74029784ca55116096",
+   "inputs": {
+    "pip": "[]",
+    "uv": "[\"/\",\"/services/orders\"]"
+   },
+   "template": "github/dependabot@3"
+  },
+  {
+   "fingerprint": "550c7785295a17bcfda8b7f74b201557e560f34ce005fdbb56b538cd232f723a",
+   "inputs": {
+    "pip": "[]",
+    "uv": "[\"/services/orders\",\"/services/payments\"]"
+   },
+   "template": "github/dependabot@3"
+  },
+  {
+   "fingerprint": "dcc41712e9ad589bff768cccdcabc13fb2fe02b6d74ff7494a00dca27a6e4cb9",
+   "inputs": {
+    "pip": "[\"/services/legacy\"]",
+    "uv": "[]"
+   },
+   "template": "github/dependabot@3"
+  },
+  {
+   "fingerprint": "177adc6f9c8b140797048264e2e1cd26d384575addcfc851a2e48eaeaff23059",
+   "inputs": {
+    "pip": "[\"/services/legacy\"]",
+    "uv": "[\"/\"]"
+   },
+   "template": "github/dependabot@3"
+  },
+  {
+   "fingerprint": "fbdc6604a0e0be92fbcca4eda16a13bd623c5dde98a2cd540d9105a780e9c1b1",
+   "inputs": {
+    "pip": "[]",
+    "uv": "[]"
+   },
+   "template": "github/dependabot@3"
+  },
+  {
+   "fingerprint": "84e896661eabce6b720665387764d8816c0ce74b7779739bdd07b085ac895c58",
+   "inputs": {
+    "cargo": "[]",
+    "gomod": "[\"/\"]",
+    "pip": "[]",
+    "uv": "[]"
+   },
+   "template": "github/dependabot@4"
+  },
+  {
+   "fingerprint": "85389a6f05b0c11ba056cc036cea6c30662798910822539c5f014ea5776b5258",
+   "inputs": {
+    "cargo": "[\"/\"]",
+    "gomod": "[]",
+    "pip": "[]",
+    "uv": "[]"
+   },
+   "template": "github/dependabot@4"
+  },
+  {
+   "fingerprint": "a5e3b51714e09bbff4350ac8411f1eb8754d47f78b597ec4c060f11677d96e8a",
+   "inputs": {
+    "cargo": "[\"/\"]",
+    "gomod": "[]",
+    "pip": "[]",
+    "uv": "[\"/\"]"
+   },
+   "template": "github/dependabot@4"
+  },
+  {
+   "fingerprint": "4efb42a06715dcafded4a0aac19056832164966b3c9b156a93306f381fae4efc",
+   "inputs": {
+    "cargo": "[\"/cli\"]",
+    "gomod": "[\"/services/api\"]",
+    "pip": "[]",
+    "uv": "[]"
+   },
+   "template": "github/dependabot@4"
+  },
+  {
+   "fingerprint": "4235c080e9f6cb517bd96a4966971313c3aa3f38c6dbb841a8ba6ac194ae4c73",
+   "inputs": {
+    "cargo": "[]",
+    "gomod": "[\"/services/api\",\"/services/web\"]",
+    "pip": "[\"/services/legacy\"]",
+    "uv": "[\"/\",\"/services/orders\"]"
+   },
+   "template": "github/dependabot@4"
+  },
+  {
+   "fingerprint": "fa29587e8e320051443c3e58d94ea843cf8dace25857fc772ff53262af16a134",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/repo-settings@1"
+  },
+  {
+   "fingerprint": "fa29587e8e320051443c3e58d94ea843cf8dace25857fc772ff53262af16a134",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/repo-settings@1"
+  },
+  {
+   "fingerprint": "fa29587e8e320051443c3e58d94ea843cf8dace25857fc772ff53262af16a134",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/repo-settings@1"
+  },
+  {
+   "fingerprint": "fa29587e8e320051443c3e58d94ea843cf8dace25857fc772ff53262af16a134",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/repo-settings@1"
+  },
+  {
+   "fingerprint": "fa29587e8e320051443c3e58d94ea843cf8dace25857fc772ff53262af16a134",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/repo-settings@1"
+  },
+  {
+   "fingerprint": "fa29587e8e320051443c3e58d94ea843cf8dace25857fc772ff53262af16a134",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/repo-settings@1"
+  },
+  {
+   "fingerprint": "fa29587e8e320051443c3e58d94ea843cf8dace25857fc772ff53262af16a134",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/repo-settings@1"
+  },
+  {
+   "fingerprint": "fa29587e8e320051443c3e58d94ea843cf8dace25857fc772ff53262af16a134",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/repo-settings@1"
+  },
+  {
+   "fingerprint": "fa29587e8e320051443c3e58d94ea843cf8dace25857fc772ff53262af16a134",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/repo-settings@1"
+  },
+  {
+   "fingerprint": "fa29587e8e320051443c3e58d94ea843cf8dace25857fc772ff53262af16a134",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/repo-settings@1"
+  },
+  {
+   "fingerprint": "fa29587e8e320051443c3e58d94ea843cf8dace25857fc772ff53262af16a134",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/repo-settings@1"
+  },
+  {
+   "fingerprint": "fa29587e8e320051443c3e58d94ea843cf8dace25857fc772ff53262af16a134",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/repo-settings@1"
+  },
+  {
+   "fingerprint": "a976a268a376b2993244980cd0e64e9ebcab76776819b186e897ee8e391dd834",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[\"lint (web)\",\"test, macOS\"]",
+    "merge_methods": "squash,merge",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/repo-settings@1"
+  },
+  {
+   "fingerprint": "f4fadf1fb2a8057003a1ffb17eacbae0b0be635486028527a131d6ad31cb4a98",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "merge,rebase",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/repo-settings@1"
+  },
+  {
+   "fingerprint": "fa29587e8e320051443c3e58d94ea843cf8dace25857fc772ff53262af16a134",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "true",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/repo-settings@1"
+  },
+  {
+   "fingerprint": "a976a268a376b2993244980cd0e64e9ebcab76776819b186e897ee8e391dd834",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash,merge",
+    "merge_refs": "[\"refs/heads/release\"]",
+    "mode": "team",
+    "review_on_push": "true",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
+   },
+   "template": "github/repo-settings@1"
+  },
+  {
+   "fingerprint": "fa29587e8e320051443c3e58d94ea843cf8dace25857fc772ff53262af16a134",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/release/1.0\"]",
+    "mode": "solo",
+    "review_on_push": "true",
+    "squash_refs": "[\"refs/heads/develop\"]"
+   },
+   "template": "github/repo-settings@1"
+  },
+  {
+   "fingerprint": "fa29587e8e320051443c3e58d94ea843cf8dace25857fc772ff53262af16a134",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
+   },
+   "template": "github/repo-settings@1"
+  },
+  {
+   "fingerprint": "fa29587e8e320051443c3e58d94ea843cf8dace25857fc772ff53262af16a134",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_advisory": "true",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/repo-settings@1"
+  },
+  {
+   "fingerprint": "a976a268a376b2993244980cd0e64e9ebcab76776819b186e897ee8e391dd834",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_advisory": "true",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash,merge",
+    "merge_refs": "[\"refs/heads/release\"]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
+   },
+   "template": "github/repo-settings@1"
+  },
+  {
+   "fingerprint": "fa29587e8e320051443c3e58d94ea843cf8dace25857fc772ff53262af16a134",
+   "inputs": {
+    "ci_ok": "false",
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/repo-settings@1"
+  },
+  {
+   "fingerprint": "a976a268a376b2993244980cd0e64e9ebcab76776819b186e897ee8e391dd834",
+   "inputs": {
+    "ci_ok": "false",
+    "code_owner": "@org/team",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[\"cargo-test\"]",
+    "merge_methods": "squash,merge",
+    "merge_refs": "[\"refs/heads/release\"]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
+   },
+   "template": "github/repo-settings@1"
+  },
+  {
+   "fingerprint": "e6157b3d8edfb83bd5ab53d25e0d0ea01f3dcff9e08e32432a1dcbd6dac35f5e",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/repo-settings@2"
+  },
+  {
+   "fingerprint": "e6157b3d8edfb83bd5ab53d25e0d0ea01f3dcff9e08e32432a1dcbd6dac35f5e",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/repo-settings@2"
+  },
+  {
+   "fingerprint": "e6157b3d8edfb83bd5ab53d25e0d0ea01f3dcff9e08e32432a1dcbd6dac35f5e",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/repo-settings@2"
+  },
+  {
+   "fingerprint": "e6157b3d8edfb83bd5ab53d25e0d0ea01f3dcff9e08e32432a1dcbd6dac35f5e",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/repo-settings@2"
+  },
+  {
+   "fingerprint": "e6157b3d8edfb83bd5ab53d25e0d0ea01f3dcff9e08e32432a1dcbd6dac35f5e",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/repo-settings@2"
+  },
+  {
+   "fingerprint": "e6157b3d8edfb83bd5ab53d25e0d0ea01f3dcff9e08e32432a1dcbd6dac35f5e",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/repo-settings@2"
+  },
+  {
+   "fingerprint": "e6157b3d8edfb83bd5ab53d25e0d0ea01f3dcff9e08e32432a1dcbd6dac35f5e",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/repo-settings@2"
+  },
+  {
+   "fingerprint": "e6157b3d8edfb83bd5ab53d25e0d0ea01f3dcff9e08e32432a1dcbd6dac35f5e",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/repo-settings@2"
+  },
+  {
+   "fingerprint": "e6157b3d8edfb83bd5ab53d25e0d0ea01f3dcff9e08e32432a1dcbd6dac35f5e",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/repo-settings@2"
+  },
+  {
+   "fingerprint": "e6157b3d8edfb83bd5ab53d25e0d0ea01f3dcff9e08e32432a1dcbd6dac35f5e",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/repo-settings@2"
+  },
+  {
+   "fingerprint": "e6157b3d8edfb83bd5ab53d25e0d0ea01f3dcff9e08e32432a1dcbd6dac35f5e",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/repo-settings@2"
+  },
+  {
+   "fingerprint": "e6157b3d8edfb83bd5ab53d25e0d0ea01f3dcff9e08e32432a1dcbd6dac35f5e",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/repo-settings@2"
+  },
+  {
+   "fingerprint": "ab4222edb05bd62e993a65ee6451a2dd4c2c99311de793522cc01d561c7f3e24",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[\"lint (web)\",\"test, macOS\"]",
+    "merge_methods": "squash,merge",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/repo-settings@2"
+  },
+  {
+   "fingerprint": "ec2ccc27e0b16faa7e92fb5f8622555f312c2f9d7c736f56338b57133558c3f1",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "merge,rebase",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/repo-settings@2"
+  },
+  {
+   "fingerprint": "fa29587e8e320051443c3e58d94ea843cf8dace25857fc772ff53262af16a134",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "true",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/repo-settings@2"
+  },
+  {
+   "fingerprint": "ab4222edb05bd62e993a65ee6451a2dd4c2c99311de793522cc01d561c7f3e24",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash,merge",
+    "merge_refs": "[\"refs/heads/release\"]",
+    "mode": "team",
+    "review_on_push": "true",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
+   },
+   "template": "github/repo-settings@2"
+  },
+  {
+   "fingerprint": "e6157b3d8edfb83bd5ab53d25e0d0ea01f3dcff9e08e32432a1dcbd6dac35f5e",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/release/1.0\"]",
+    "mode": "solo",
+    "review_on_push": "true",
+    "squash_refs": "[\"refs/heads/develop\"]"
+   },
+   "template": "github/repo-settings@2"
+  },
+  {
+   "fingerprint": "e6157b3d8edfb83bd5ab53d25e0d0ea01f3dcff9e08e32432a1dcbd6dac35f5e",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
+   },
+   "template": "github/repo-settings@2"
+  },
+  {
+   "fingerprint": "e6157b3d8edfb83bd5ab53d25e0d0ea01f3dcff9e08e32432a1dcbd6dac35f5e",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_advisory": "true",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/repo-settings@2"
+  },
+  {
+   "fingerprint": "ab4222edb05bd62e993a65ee6451a2dd4c2c99311de793522cc01d561c7f3e24",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_advisory": "true",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash,merge",
+    "merge_refs": "[\"refs/heads/release\"]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
+   },
+   "template": "github/repo-settings@2"
+  },
+  {
+   "fingerprint": "e6157b3d8edfb83bd5ab53d25e0d0ea01f3dcff9e08e32432a1dcbd6dac35f5e",
+   "inputs": {
+    "ci_ok": "false",
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/repo-settings@2"
+  },
+  {
+   "fingerprint": "ab4222edb05bd62e993a65ee6451a2dd4c2c99311de793522cc01d561c7f3e24",
+   "inputs": {
+    "ci_ok": "false",
+    "code_owner": "@org/team",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[\"cargo-test\"]",
+    "merge_methods": "squash,merge",
+    "merge_refs": "[\"refs/heads/release\"]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
+   },
+   "template": "github/repo-settings@2"
+  },
+  {
+   "fingerprint": "fba78aeded7bea1572a3d4a2781c42173a637a397a6016f26abab2211ab2de87",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset-release@1"
+  },
+  {
+   "fingerprint": "bd690b775636d599e41740e3e72dfb1d0e315f05fc586836f4956c18bd9e8260",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset-release@1"
+  },
+  {
+   "fingerprint": "fba78aeded7bea1572a3d4a2781c42173a637a397a6016f26abab2211ab2de87",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset-release@1"
+  },
+  {
+   "fingerprint": "bd690b775636d599e41740e3e72dfb1d0e315f05fc586836f4956c18bd9e8260",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset-release@1"
+  },
+  {
+   "fingerprint": "fba78aeded7bea1572a3d4a2781c42173a637a397a6016f26abab2211ab2de87",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset-release@1"
+  },
+  {
+   "fingerprint": "bd690b775636d599e41740e3e72dfb1d0e315f05fc586836f4956c18bd9e8260",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset-release@1"
+  },
+  {
+   "fingerprint": "f174b2095abccd98b2c95eb586f143c5252b7b0b09920c59015e942226054a3d",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset-release@1"
+  },
+  {
+   "fingerprint": "f7ae5003c30eb675735b61d3d0a03ffcf865571125cc531a49a9b13fc470847c",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset-release@1"
+  },
+  {
+   "fingerprint": "457a58e6e47e5e0b5e2481a1cd329f5ff1625e558e65824c93468066b227d091",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset-release@1"
+  },
+  {
+   "fingerprint": "626bd173aef14b2f25d04d95da15af730ce3a20cd36e53155feadd3e937db9b8",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset-release@1"
+  },
+  {
+   "fingerprint": "457a58e6e47e5e0b5e2481a1cd329f5ff1625e558e65824c93468066b227d091",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset-release@1"
+  },
+  {
+   "fingerprint": "626bd173aef14b2f25d04d95da15af730ce3a20cd36e53155feadd3e937db9b8",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset-release@1"
+  },
+  {
+   "fingerprint": "6099b078175dc3fbd9f854232ddfd8cc136d25c51eb6a88e242b62a1e600f761",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[\"lint (web)\",\"test, macOS\"]",
+    "merge_methods": "squash,merge",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset-release@1"
+  },
+  {
+   "fingerprint": "bd690b775636d599e41740e3e72dfb1d0e315f05fc586836f4956c18bd9e8260",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "merge,rebase",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset-release@1"
+  },
+  {
+   "fingerprint": "fba78aeded7bea1572a3d4a2781c42173a637a397a6016f26abab2211ab2de87",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "true",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset-release@1"
+  },
+  {
+   "fingerprint": "476e03069aca3b397ecdd6c8c55d17835b0679901d85ad7105c41e165764145b",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash,merge",
+    "merge_refs": "[\"refs/heads/release\"]",
+    "mode": "team",
+    "review_on_push": "true",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
+   },
+   "template": "github/ruleset-release@1"
+  },
+  {
+   "fingerprint": "8a1d13845586e6ab0660e455c79c02f59e65de60c3c9a4dfcd97873c9426407d",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/release/1.0\"]",
+    "mode": "solo",
+    "review_on_push": "true",
+    "squash_refs": "[\"refs/heads/develop\"]"
+   },
+   "template": "github/ruleset-release@1"
+  },
+  {
+   "fingerprint": "626bd173aef14b2f25d04d95da15af730ce3a20cd36e53155feadd3e937db9b8",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
+   },
+   "template": "github/ruleset-release@1"
+  },
+  {
+   "fingerprint": "fba78aeded7bea1572a3d4a2781c42173a637a397a6016f26abab2211ab2de87",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_advisory": "true",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset-release@1"
+  },
+  {
+   "fingerprint": "33726ef9856ed5a7c2ed25ae72028b85d1e53b8b83ea1a7b20da990a7456a157",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_advisory": "true",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash,merge",
+    "merge_refs": "[\"refs/heads/release\"]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
+   },
+   "template": "github/ruleset-release@1"
+  },
+  {
+   "fingerprint": "fba78aeded7bea1572a3d4a2781c42173a637a397a6016f26abab2211ab2de87",
+   "inputs": {
+    "ci_ok": "false",
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset-release@1"
+  },
+  {
+   "fingerprint": "b3532553f2bff16b7ee9c3e554db66feae9f60a0aa0d8d12ec3719d17a03caf9",
+   "inputs": {
+    "ci_ok": "false",
+    "code_owner": "@org/team",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[\"cargo-test\"]",
+    "merge_methods": "squash,merge",
+    "merge_refs": "[\"refs/heads/release\"]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
+   },
+   "template": "github/ruleset-release@1"
+  },
+  {
+   "fingerprint": "fba78aeded7bea1572a3d4a2781c42173a637a397a6016f26abab2211ab2de87",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset-release@2"
+  },
+  {
+   "fingerprint": "bd690b775636d599e41740e3e72dfb1d0e315f05fc586836f4956c18bd9e8260",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset-release@2"
+  },
+  {
+   "fingerprint": "fba78aeded7bea1572a3d4a2781c42173a637a397a6016f26abab2211ab2de87",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset-release@2"
+  },
+  {
+   "fingerprint": "bd690b775636d599e41740e3e72dfb1d0e315f05fc586836f4956c18bd9e8260",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset-release@2"
+  },
+  {
+   "fingerprint": "fba78aeded7bea1572a3d4a2781c42173a637a397a6016f26abab2211ab2de87",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset-release@2"
+  },
+  {
+   "fingerprint": "bd690b775636d599e41740e3e72dfb1d0e315f05fc586836f4956c18bd9e8260",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset-release@2"
+  },
+  {
+   "fingerprint": "f174b2095abccd98b2c95eb586f143c5252b7b0b09920c59015e942226054a3d",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset-release@2"
+  },
+  {
+   "fingerprint": "f7ae5003c30eb675735b61d3d0a03ffcf865571125cc531a49a9b13fc470847c",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset-release@2"
+  },
+  {
+   "fingerprint": "457a58e6e47e5e0b5e2481a1cd329f5ff1625e558e65824c93468066b227d091",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset-release@2"
+  },
+  {
+   "fingerprint": "626bd173aef14b2f25d04d95da15af730ce3a20cd36e53155feadd3e937db9b8",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset-release@2"
+  },
+  {
+   "fingerprint": "457a58e6e47e5e0b5e2481a1cd329f5ff1625e558e65824c93468066b227d091",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset-release@2"
+  },
+  {
+   "fingerprint": "626bd173aef14b2f25d04d95da15af730ce3a20cd36e53155feadd3e937db9b8",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset-release@2"
+  },
+  {
+   "fingerprint": "6099b078175dc3fbd9f854232ddfd8cc136d25c51eb6a88e242b62a1e600f761",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[\"lint (web)\",\"test, macOS\"]",
+    "merge_methods": "squash,merge",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset-release@2"
+  },
+  {
+   "fingerprint": "bd690b775636d599e41740e3e72dfb1d0e315f05fc586836f4956c18bd9e8260",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "merge,rebase",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset-release@2"
+  },
+  {
+   "fingerprint": "fba78aeded7bea1572a3d4a2781c42173a637a397a6016f26abab2211ab2de87",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "true",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset-release@2"
+  },
+  {
+   "fingerprint": "476e03069aca3b397ecdd6c8c55d17835b0679901d85ad7105c41e165764145b",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash,merge",
+    "merge_refs": "[\"refs/heads/release\"]",
+    "mode": "team",
+    "review_on_push": "true",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
+   },
+   "template": "github/ruleset-release@2"
+  },
+  {
+   "fingerprint": "8a1d13845586e6ab0660e455c79c02f59e65de60c3c9a4dfcd97873c9426407d",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/release/1.0\"]",
+    "mode": "solo",
+    "review_on_push": "true",
+    "squash_refs": "[\"refs/heads/develop\"]"
+   },
+   "template": "github/ruleset-release@2"
+  },
+  {
+   "fingerprint": "626bd173aef14b2f25d04d95da15af730ce3a20cd36e53155feadd3e937db9b8",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
+   },
+   "template": "github/ruleset-release@2"
+  },
+  {
+   "fingerprint": "a8bb3f2ecb44a1ff97857263c477fb1f8c4a2097d792967706cd0705af154717",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_advisory": "true",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset-release@2"
+  },
+  {
+   "fingerprint": "ddfd051ab29127f5f73df2450ba6e8d6889103af06a3b24b73e59e1127fc3afc",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_advisory": "true",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash,merge",
+    "merge_refs": "[\"refs/heads/release\"]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
+   },
+   "template": "github/ruleset-release@2"
+  },
+  {
+   "fingerprint": "7b3c72ae59546239832b65f5d87d04101e2989a1013f1f0a32b666564b8fa37a",
+   "inputs": {
+    "ci_ok": "false",
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset-release@2"
+  },
+  {
+   "fingerprint": "05733b68fcdb252a4df840decca3777f889efabe68215dc9c4243180f5a1c804",
+   "inputs": {
+    "ci_ok": "false",
+    "code_owner": "@org/team",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[\"cargo-test\"]",
+    "merge_methods": "squash,merge",
+    "merge_refs": "[\"refs/heads/release\"]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
+   },
+   "template": "github/ruleset-release@2"
+  },
+  {
+   "fingerprint": "8fc336a9bf569e6ed67a601b675cfac74d3fedd7d7b38fe9d06e3252b289c0a1",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@1"
+  },
+  {
+   "fingerprint": "0a50544381f74ba4d9f26b82f1d70ebec2c170c99002ec65b7cc5ca7402e1d09",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@1"
+  },
+  {
+   "fingerprint": "8fc336a9bf569e6ed67a601b675cfac74d3fedd7d7b38fe9d06e3252b289c0a1",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@1"
+  },
+  {
+   "fingerprint": "0a50544381f74ba4d9f26b82f1d70ebec2c170c99002ec65b7cc5ca7402e1d09",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@1"
+  },
+  {
+   "fingerprint": "8fc336a9bf569e6ed67a601b675cfac74d3fedd7d7b38fe9d06e3252b289c0a1",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@1"
+  },
+  {
+   "fingerprint": "0a50544381f74ba4d9f26b82f1d70ebec2c170c99002ec65b7cc5ca7402e1d09",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@1"
+  },
+  {
+   "fingerprint": "1d5b82cc7891d31ab3d8d8a9ce5ffa58a369e1003e25593c0050e093da6f3192",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@1"
+  },
+  {
+   "fingerprint": "fdeda868c6d6f0d142ae68106bcd43449dadc50faac4bf4cbf07b9c805fb47ee",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@1"
+  },
+  {
+   "fingerprint": "0efb3ef2777c28c545674bf9dc7b01502f7977c705a58be7ca6c4390d15fa306",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@1"
+  },
+  {
+   "fingerprint": "afabe90df9c156d43f5240fb25b33dd76bec8bd2537768ec76c20fe04cd63741",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@1"
+  },
+  {
+   "fingerprint": "0efb3ef2777c28c545674bf9dc7b01502f7977c705a58be7ca6c4390d15fa306",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@1"
+  },
+  {
+   "fingerprint": "afabe90df9c156d43f5240fb25b33dd76bec8bd2537768ec76c20fe04cd63741",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@1"
+  },
+  {
+   "fingerprint": "3ea81440162aa9c8ca081cec0c9403956fcb9bce66153fe944b17579e4ff41c3",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[\"lint (web)\",\"test, macOS\"]",
+    "merge_methods": "squash,merge",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@1"
+  },
+  {
+   "fingerprint": "bd21c5bf6c8a52eb77012ea26287151505dfa10ff1bf948364c7565e44562467",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "merge,rebase",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@1"
+  },
+  {
+   "fingerprint": "8fc336a9bf569e6ed67a601b675cfac74d3fedd7d7b38fe9d06e3252b289c0a1",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "true",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@1"
+  },
+  {
+   "fingerprint": "1d22a09432f4e43de196620f780bcc42528e69965f3d4a57baa532c4f098285a",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash,merge",
+    "merge_refs": "[\"refs/heads/release\"]",
+    "mode": "team",
+    "review_on_push": "true",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
+   },
+   "template": "github/ruleset@1"
+  },
+  {
+   "fingerprint": "8fc336a9bf569e6ed67a601b675cfac74d3fedd7d7b38fe9d06e3252b289c0a1",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/release/1.0\"]",
+    "mode": "solo",
+    "review_on_push": "true",
+    "squash_refs": "[\"refs/heads/develop\"]"
+   },
+   "template": "github/ruleset@1"
+  },
+  {
+   "fingerprint": "afabe90df9c156d43f5240fb25b33dd76bec8bd2537768ec76c20fe04cd63741",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
+   },
+   "template": "github/ruleset@1"
+  },
+  {
+   "fingerprint": "8fc336a9bf569e6ed67a601b675cfac74d3fedd7d7b38fe9d06e3252b289c0a1",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_advisory": "true",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@1"
+  },
+  {
+   "fingerprint": "1d22a09432f4e43de196620f780bcc42528e69965f3d4a57baa532c4f098285a",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_advisory": "true",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash,merge",
+    "merge_refs": "[\"refs/heads/release\"]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
+   },
+   "template": "github/ruleset@1"
+  },
+  {
+   "fingerprint": "8fc336a9bf569e6ed67a601b675cfac74d3fedd7d7b38fe9d06e3252b289c0a1",
+   "inputs": {
+    "ci_ok": "false",
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@1"
+  },
+  {
+   "fingerprint": "8b05ebfe0b85b15480730adccf99949ea23df49475534e4571077e9c2479d47d",
+   "inputs": {
+    "ci_ok": "false",
+    "code_owner": "@org/team",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[\"cargo-test\"]",
+    "merge_methods": "squash,merge",
+    "merge_refs": "[\"refs/heads/release\"]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
+   },
+   "template": "github/ruleset@1"
+  },
+  {
+   "fingerprint": "8fc336a9bf569e6ed67a601b675cfac74d3fedd7d7b38fe9d06e3252b289c0a1",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@2"
+  },
+  {
+   "fingerprint": "0a50544381f74ba4d9f26b82f1d70ebec2c170c99002ec65b7cc5ca7402e1d09",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@2"
+  },
+  {
+   "fingerprint": "8fc336a9bf569e6ed67a601b675cfac74d3fedd7d7b38fe9d06e3252b289c0a1",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@2"
+  },
+  {
+   "fingerprint": "0a50544381f74ba4d9f26b82f1d70ebec2c170c99002ec65b7cc5ca7402e1d09",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@2"
+  },
+  {
+   "fingerprint": "8fc336a9bf569e6ed67a601b675cfac74d3fedd7d7b38fe9d06e3252b289c0a1",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@2"
+  },
+  {
+   "fingerprint": "0a50544381f74ba4d9f26b82f1d70ebec2c170c99002ec65b7cc5ca7402e1d09",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@2"
+  },
+  {
+   "fingerprint": "1d5b82cc7891d31ab3d8d8a9ce5ffa58a369e1003e25593c0050e093da6f3192",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@2"
+  },
+  {
+   "fingerprint": "fdeda868c6d6f0d142ae68106bcd43449dadc50faac4bf4cbf07b9c805fb47ee",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@2"
+  },
+  {
+   "fingerprint": "0efb3ef2777c28c545674bf9dc7b01502f7977c705a58be7ca6c4390d15fa306",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@2"
+  },
+  {
+   "fingerprint": "afabe90df9c156d43f5240fb25b33dd76bec8bd2537768ec76c20fe04cd63741",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@2"
+  },
+  {
+   "fingerprint": "0efb3ef2777c28c545674bf9dc7b01502f7977c705a58be7ca6c4390d15fa306",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@2"
+  },
+  {
+   "fingerprint": "afabe90df9c156d43f5240fb25b33dd76bec8bd2537768ec76c20fe04cd63741",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@2"
+  },
+  {
+   "fingerprint": "73b1f91519dc86b69f5ec27a21bc9b52b057ca820447ef04f76dc677e28e96f2",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[\"lint (web)\",\"test, macOS\"]",
+    "merge_methods": "squash,merge",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@2"
+  },
+  {
+   "fingerprint": "0a50544381f74ba4d9f26b82f1d70ebec2c170c99002ec65b7cc5ca7402e1d09",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "merge,rebase",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@2"
+  },
+  {
+   "fingerprint": "8fc336a9bf569e6ed67a601b675cfac74d3fedd7d7b38fe9d06e3252b289c0a1",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "true",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@2"
+  },
+  {
+   "fingerprint": "9f45b4b5421941efadaed171373f370121d8657c6eddca5d2e6322f585202103",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash,merge",
+    "merge_refs": "[\"refs/heads/release\"]",
+    "mode": "team",
+    "review_on_push": "true",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
+   },
+   "template": "github/ruleset@2"
+  },
+  {
+   "fingerprint": "1b22ddba80c296ad28b8b90d2f4f26e74413d35af3708a3e9834b73f07dcf1f6",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/release/1.0\"]",
+    "mode": "solo",
+    "review_on_push": "true",
+    "squash_refs": "[\"refs/heads/develop\"]"
+   },
+   "template": "github/ruleset@2"
+  },
+  {
+   "fingerprint": "2ef01ba31992b720bfd053180537b3f604b4e294ce24e3d0d045d432247e612d",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
+   },
+   "template": "github/ruleset@2"
+  },
+  {
+   "fingerprint": "8fc336a9bf569e6ed67a601b675cfac74d3fedd7d7b38fe9d06e3252b289c0a1",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_advisory": "true",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@2"
+  },
+  {
+   "fingerprint": "b52b67b83ca213b010cbfd57a2f3bd266e58441ebdf2ff2abea961f922704189",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_advisory": "true",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash,merge",
+    "merge_refs": "[\"refs/heads/release\"]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
+   },
+   "template": "github/ruleset@2"
+  },
+  {
+   "fingerprint": "8fc336a9bf569e6ed67a601b675cfac74d3fedd7d7b38fe9d06e3252b289c0a1",
+   "inputs": {
+    "ci_ok": "false",
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@2"
+  },
+  {
+   "fingerprint": "feb2a02cb90f0d34a20d4a80d9e40b94b890d76f057a24333893c01eae984c42",
+   "inputs": {
+    "ci_ok": "false",
+    "code_owner": "@org/team",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[\"cargo-test\"]",
+    "merge_methods": "squash,merge",
+    "merge_refs": "[\"refs/heads/release\"]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
+   },
+   "template": "github/ruleset@2"
+  },
+  {
+   "fingerprint": "8fc336a9bf569e6ed67a601b675cfac74d3fedd7d7b38fe9d06e3252b289c0a1",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@3"
+  },
+  {
+   "fingerprint": "0a50544381f74ba4d9f26b82f1d70ebec2c170c99002ec65b7cc5ca7402e1d09",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@3"
+  },
+  {
+   "fingerprint": "8fc336a9bf569e6ed67a601b675cfac74d3fedd7d7b38fe9d06e3252b289c0a1",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@3"
+  },
+  {
+   "fingerprint": "0a50544381f74ba4d9f26b82f1d70ebec2c170c99002ec65b7cc5ca7402e1d09",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@3"
+  },
+  {
+   "fingerprint": "8fc336a9bf569e6ed67a601b675cfac74d3fedd7d7b38fe9d06e3252b289c0a1",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@3"
+  },
+  {
+   "fingerprint": "0a50544381f74ba4d9f26b82f1d70ebec2c170c99002ec65b7cc5ca7402e1d09",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@3"
+  },
+  {
+   "fingerprint": "1d5b82cc7891d31ab3d8d8a9ce5ffa58a369e1003e25593c0050e093da6f3192",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@3"
+  },
+  {
+   "fingerprint": "fdeda868c6d6f0d142ae68106bcd43449dadc50faac4bf4cbf07b9c805fb47ee",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@3"
+  },
+  {
+   "fingerprint": "0efb3ef2777c28c545674bf9dc7b01502f7977c705a58be7ca6c4390d15fa306",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@3"
+  },
+  {
+   "fingerprint": "afabe90df9c156d43f5240fb25b33dd76bec8bd2537768ec76c20fe04cd63741",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@3"
+  },
+  {
+   "fingerprint": "0efb3ef2777c28c545674bf9dc7b01502f7977c705a58be7ca6c4390d15fa306",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@3"
+  },
+  {
+   "fingerprint": "afabe90df9c156d43f5240fb25b33dd76bec8bd2537768ec76c20fe04cd63741",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@3"
+  },
+  {
+   "fingerprint": "73b1f91519dc86b69f5ec27a21bc9b52b057ca820447ef04f76dc677e28e96f2",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[\"lint (web)\",\"test, macOS\"]",
+    "merge_methods": "squash,merge",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@3"
+  },
+  {
+   "fingerprint": "0a50544381f74ba4d9f26b82f1d70ebec2c170c99002ec65b7cc5ca7402e1d09",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "merge,rebase",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@3"
+  },
+  {
+   "fingerprint": "8fc336a9bf569e6ed67a601b675cfac74d3fedd7d7b38fe9d06e3252b289c0a1",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "true",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@3"
+  },
+  {
+   "fingerprint": "9f45b4b5421941efadaed171373f370121d8657c6eddca5d2e6322f585202103",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash,merge",
+    "merge_refs": "[\"refs/heads/release\"]",
+    "mode": "team",
+    "review_on_push": "true",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
+   },
+   "template": "github/ruleset@3"
+  },
+  {
+   "fingerprint": "1b22ddba80c296ad28b8b90d2f4f26e74413d35af3708a3e9834b73f07dcf1f6",
+   "inputs": {
+    "code_owner": "",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/release/1.0\"]",
+    "mode": "solo",
+    "review_on_push": "true",
+    "squash_refs": "[\"refs/heads/develop\"]"
+   },
+   "template": "github/ruleset@3"
+  },
+  {
+   "fingerprint": "2ef01ba31992b720bfd053180537b3f604b4e294ce24e3d0d045d432247e612d",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_review": "false",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
+   },
+   "template": "github/ruleset@3"
+  },
+  {
+   "fingerprint": "75b5bd07e99ffa6ff2762decd42d648738b6f8dd24fb49e4f51a886efc4092cb",
+   "inputs": {
+    "code_owner": "@owner",
+    "copilot_advisory": "true",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@3"
+  },
+  {
+   "fingerprint": "2ef01ba31992b720bfd053180537b3f604b4e294ce24e3d0d045d432247e612d",
+   "inputs": {
+    "code_owner": "@org/team",
+    "copilot_advisory": "true",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash,merge",
+    "merge_refs": "[\"refs/heads/release\"]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
+   },
+   "template": "github/ruleset@3"
+  },
+  {
+   "fingerprint": "8948ea3dc9c69eed508d8f11f85fb47ad15e32c492c3841d296f28f869abdab1",
+   "inputs": {
+    "ci_ok": "false",
+    "code_owner": "@owner",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[]",
+    "merge_methods": "squash",
+    "merge_refs": "[]",
+    "mode": "solo",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\"]"
+   },
+   "template": "github/ruleset@3"
+  },
+  {
+   "fingerprint": "5de9a7f4fc69430ff892ce6afd53d4ae07d62c15680e929b7a66e823533f5f64",
+   "inputs": {
+    "ci_ok": "false",
+    "code_owner": "@org/team",
+    "copilot_review": "true",
+    "delete_branch_on_merge": "false",
+    "extra_checks": "[\"cargo-test\"]",
+    "merge_methods": "squash,merge",
+    "merge_refs": "[\"refs/heads/release\"]",
+    "mode": "team",
+    "review_on_push": "false",
+    "squash_refs": "[\"~DEFAULT_BRANCH\",\"refs/heads/develop\"]"
+   },
+   "template": "github/ruleset@3"
+  }
+ ],
+ "version": "0.5.1"
+}
