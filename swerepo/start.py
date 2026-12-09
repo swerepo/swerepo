@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import tempfile
 import tomllib
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -35,6 +36,7 @@ _SAFE_NAME = re.compile(r"[^a-z0-9._~-]+")
 _ELEMENT = r"[A-Za-z0-9_~-](?:[A-Za-z0-9._~-]*[A-Za-z0-9_~-])?"
 _MODULE = re.compile(rf"^{_ELEMENT}(?:/{_ELEMENT})*$")
 TIMEOUT = 600  # seconds for one starter command: `uv add` reaches the network
+_GIVEN: ContextVar[tuple[Path, ...]] = ContextVar("_GIVEN", default=())  # the repository's path as given, while running
 
 
 class StartError(Exception):
@@ -225,20 +227,23 @@ def plan_starts(root: Path, starts: list[Start], go_module: str | None = None) -
     return steps
 
 
-def check_jobs(folders: list[str]) -> None:
+def check_jobs(folders: list[str], *, root_has_jobs: bool) -> None:
     """The listed folders' job names, once the starters have run, checked before any of them runs: none may be one
-    of swerepo-ci.yml's own jobs, nor another folder's (as `init` checks them once they exist; review P12-F02)."""
-    seen: dict[str, str] = {}
+    of swerepo-ci.yml's own jobs, nor another folder's, macOS jobs included when the root has none of its own (as
+    `init._check_job_names` checks them once they exist; review P12-F02, P12-F09)."""
+    taken: dict[str, str | None] = dict.fromkeys(ci.FIXED_JOBS)
     for folder in folders:
         job = re.sub(r"[^a-z0-9-]+", "-", folder.lower()).strip("-")
-        for name in (f"lint-{job}", f"test-{job}"):
-            if name in ci.FIXED_JOBS:
+        mine = [f"lint-{job}", f"test-{job}", *([] if root_has_jobs else [f"test-macos-{job}"])]
+        for name in mine:
+            if name not in taken:
+                continue
+            other = taken[name]
+            if other is None:
                 raise StartError(f"{folder} would give a job the name {name}, which swerepo-ci.yml already uses: "
                                  "name the folder another way")  # fmt: skip
-        if job in seen:
-            raise StartError(f"{seen[job]} and {folder} would both have the jobs lint-{job} and test-{job}: name one "
-                             "of them another way")  # fmt: skip
-        seen[job] = folder
+            raise StartError(f"{other} and {folder} would both have a job named {name}: name one of them another way")
+        taken.update(dict.fromkeys(mine, folder))
 
 
 def _commands(step: Step, module: str) -> list[str]:
@@ -489,7 +494,7 @@ def _scrub(text: str, *places: Path | None) -> str:
     """A tool's line with no machine path in it: the repository, the folder it ran in, the temporary folder and any
     home folder each replaced by a placeholder (spec §10; review P12-F03)."""
     found: dict[str, str] = {}
-    for place, mark in ((p, "<folder>") for p in places if p is not None):
+    for place, mark in ((p, "<folder>") for p in (*places, *_GIVEN.get()) if p is not None):
         for form in {str(place), str(place.resolve())}:
             found[form] = mark
     temporary = Path(tempfile.gettempdir())
@@ -575,8 +580,16 @@ def _staged_files(staging: Path) -> list[str]:
 
 def run(root: Path, step: Step) -> Started:
     """Start one project: staged whole outside the repository, then moved in (P12-D17.1). A failure before the move
-    leaves nothing in the folder; after it, only the lock or the sync is left, named in the note."""
-    root = root.resolve()
+    leaves nothing in the folder; after it, only the lock or the sync is left, named in the note. The repository's
+    path as given, before its links are resolved, is kept out of a tool's error too (review P12-F11)."""
+    token = _GIVEN.set((root.absolute(),))
+    try:
+        return _start(root.resolve(), step)
+    finally:
+        _GIVEN.reset(token)
+
+
+def _start(root: Path, step: Step) -> Started:
     if step.exists:
         return Started(step, [])
     if starter_tool(step.start.stack) is None:

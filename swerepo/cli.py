@@ -625,7 +625,9 @@ def _init(
         listed = [p.strip() for p in projects.split(",") if p.strip()] if projects is not None else None
         chosen = resolve_components(components, skipped)
         if menu and interactive and not dry_run and not start_specs and not listed and _menu_applies(path, chosen):
-            answers = _start_menu(path)  # change F, points 18 to 24: the answers become the flags
+            answers = _start_menu(
+                path, asks_docs="docs" in chosen
+            )  # change F, points 18 to 24: the answers become flags
             if answers is not None:
                 start_specs, service_docs, go_module, services_folder, equals = answers
                 typer.echo(f"The command these answers equal: {equals}")
@@ -634,7 +636,7 @@ def _init(
         to_start = [step for step in steps if not step.exists]
         listed, listed_after = _start_listed(path, listed, steps)
         if to_start:  # before any branch or starter: what `init` would refuse once they exist (review P12-F02)
-            _check_started(path, steps, listed_after or [])
+            _check_started(path, steps, listed_after, service_docs, resolve_components(components, skipped))
         options: dict[str, Any] = {
             "only": components,
             "skip": skipped,
@@ -847,7 +849,9 @@ def _ask_service(path: Path, folder: str, number: int, taken: list[str]) -> tupl
         return target, stack
 
 
-def _start_menu(path: Path) -> tuple[list[str], bool | None, str | None, str | None, str] | None:
+def _start_menu(
+    path: Path, asks_docs: bool = True
+) -> tuple[list[str], bool | None, str | None, str | None, str] | None:
     """Point 19: what to start, as `--start` values, the service-docs answer, the Go module (asked once without
     `origin`), the services folder, and the command they equal (point 24). None for "nothing yet"."""
     root = path.resolve()
@@ -871,7 +875,7 @@ def _start_menu(path: Path) -> tuple[list[str], bool | None, str | None, str | N
         while (service := _ask_service(root, folder, len(services) + 1, [t for t, _ in services])) is not None:
             services.append(service)
         specs = [f"{target}={stack}" for target, stack in services]
-        if services:
+        if services and asks_docs:  # only with the docs component, whose files it changes (review P12-F08)
             docs = typer.confirm("Give each service its own ADRs and spec?", default=True)
     go_module = None
     if any(spec.rpartition("=")[2] == "go" for spec in specs) and github.repository(root) is None:
@@ -900,21 +904,47 @@ def _plan_starts(path: Path, specs: list[str] | None, go_module: str | None, com
         raise UsageError(str(error)) from error
 
 
-def _check_started(path: Path, steps: list, listed_after: list[str]) -> None:
-    """The listed projects once the starters have run, checked as `init` will check them: job names, and a Cargo
-    workspace a start joins that would have all its members listed beside itself (review P12-D24, P12-F02)."""
+def _check_started(
+    path: Path, steps: list, listed_after: list[str] | None, service_docs: bool | None, components: list[str]
+) -> None:
+    """The listed projects once the starters have run, checked as `init` will check them, before any branch or
+    starter: `--service-docs` (review P12-F08), job names (P12-F09), and a Cargo workspace a start joins that would
+    have all its members listed beside itself (review P12-D24, P12-F02)."""
+    root = path.resolve()
+    if service_docs is not None and "docs" not in components:  # as make_plan says it, once they exist
+        flag = "--service-docs" if service_docs else "--no-service-docs"
+        raise UsageError(f"{flag} changes each listed project's ADRs and spec: it needs the docs component")
+    if listed_after is None:  # no --projects and no started folder: what's recorded
+        try:
+            state = State.load(root)
+        except StateError:
+            state = None
+        listed_after = [p for p in (state.projects_listed if state else []) if (root / p).is_dir()]
+    if service_docs and not listed_after:
+        raise UsageError("--service-docs gives listed projects their own ADRs and spec: list them with --projects")
+    files = detect(root).files
     try:
-        starting.check_jobs(listed_after)
+        starting.check_jobs(listed_after, root_has_jobs=_root_has_jobs(root, steps, listed_after, files))
     except starting.StartError as error:
         raise UsageError(f"--start: {error}") from error
-    files = detect(path.resolve()).files
     for step in steps:
         join = step.join
         if join is None or join.kind != "cargo" or join.folder not in listed_after:
             continue
-        if not ci.cargo_has_own_work(path.resolve(), join.folder, listed_after, files):
+        if not ci.cargo_has_own_work(root, join.folder, listed_after, files):
             raise UsageError(f"--start {step.start.spec}: {join.folder} is a Cargo workspace whose members would all "
                              f"be listed, so they cover it: leave {join.folder} out of --projects")  # fmt: skip
+
+
+def _root_has_jobs(root: Path, steps: list, listed: list[str], files) -> bool:
+    """Whether the root will have jobs of its own once the starters run, as `init` gives them: a start there, a
+    Python project CI installs, a go.mod, or a Cargo.toml with work of its own (its macOS job is then `test-macos`,
+    and a listed project's has none; review P12-F09)."""
+    if any(step.start.folder == "." for step in steps) or (root / "go.mod").is_file():
+        return True
+    if ci.install_command(root)[0] is not None and ci.python_versions(detect(root))[0]:
+        return True
+    return (root / "Cargo.toml").is_file() and ci.cargo_has_own_work(root, ".", listed, files)
 
 
 def _start_listed(path: Path, listed: list[str] | None, steps: list) -> tuple[list[str] | None, list[str] | None]:
@@ -1488,7 +1518,8 @@ def add_service(
         stack = (lang or _ask_language()).strip().lower()
         if stack not in starting.STACKS:
             raise UsageError(f"--lang {lang}: one of {', '.join(starting.STACKS)}")
-        if service_docs is None and state.service_docs_recorded is None and interactive and not dry_run:
+        asks = "docs" in state.components and service_docs is None and state.service_docs_recorded is None
+        if asks and interactive and not dry_run:  # only with docs, whose files it changes (review P12-F08)
             service_docs = typer.confirm("Give each service its own ADRs and spec?", default=True)  # P12-D18.2
         default = _default_branch(path)
         protected = branches.protected_branches(default, _recorded_protected(path))

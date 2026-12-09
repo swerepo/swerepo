@@ -11,15 +11,15 @@ from test_phase12_dependencies import CRATE, GO_MOD, _append, _branch_with, _pr,
 from test_phase12_start import staged  # noqa: F401 (the fixture)
 from typer.testing import CliRunner
 
-from swerepo import start
+from swerepo import cli, prrules, start
 from swerepo.cli import app
 from swerepo.init import NOTE, make_plan
 
 FULL = ["--yes", "--no-seamspec", "--code-owner", "none", "--no-copilot-review", "--editors", "none"]
 
 
-def _init(root: Path, *args: str):
-    return CliRunner().invoke(app, ["init", "--path", str(root), *args])
+def _init(root: Path, *args: str, input: str | None = None):
+    return CliRunner().invoke(app, ["init", "--path", str(root), *args], input=input)
 
 
 def _committed(root: Path, files: dict[str, str]) -> Path:
@@ -62,7 +62,8 @@ def test_a_go_or_rust_repository_requires_ci_ok_from_the_first_run(tmp_path, fil
         (["macos=go"], "test-macos, which swerepo-ci.yml already uses"),
         (["a~b=go"], "name the folder with letters"),
         (["my service=rust"], "name the folder with letters"),
-        (["services/a-b=go", "services/a_b=go"], "would both have the jobs lint-services-a-b"),
+        (["services/a-b=go", "services/a_b=go"], "would both have a job named lint-services-a-b"),
+        (["api=go", "macos-api=go"], "api and macos-api would both have a job named test-macos-api"),  # P12-F09
     ],
 )
 def test_a_start_init_would_refuse_changes_nothing(tmp_path, specs, says, monkeypatch):
@@ -225,3 +226,100 @@ def test_a_uv_workspace_locks_from_the_cache_before_the_network(tmp_path, monkey
     monkeypatch.setattr(start, "_run", run)
     assert start._settle(root, step) is None
     assert ran == calls
+
+
+# --- code round 2 ---------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "args, says",
+    [
+        (["--start", "go", "--service-docs", "--only", "docs,ci"], "list them with --projects"),
+        (["--start", "services/api=go", "--service-docs", "--only", "ci"], "it needs the docs component"),
+        (["--start", "services/api=go", "--no-service-docs", "--only", "ci"], "it needs the docs component"),
+    ],
+)
+def test_a_service_docs_flag_init_would_refuse_changes_nothing(tmp_path, monkeypatch, args, says):  # P12-F08
+    root = _committed(tmp_path / "repo", {"README.md": "# Repo\n"})
+    monkeypatch.setattr(start, "starter_tool", lambda stack: f"/usr/bin/{start.TOOLS[stack]}")
+    monkeypatch.setattr(start, "_stage", lambda *a: pytest.fail("a starter ran"))
+    done = _init(root, *args, "--go-module", "example.com/a", "--yes")
+    assert done.exit_code == 2 and says in done.output, done.output
+    status = subprocess.run(["git", "-C", str(root), "status", "--porcelain"], capture_output=True, text=True)
+    branch = subprocess.run(["git", "-C", str(root), "branch", "--show-current"], capture_output=True, text=True)
+    assert status.stdout == "" and branch.stdout.strip() == "main"
+
+
+def test_the_menu_without_docs_never_asks_about_service_docs(tmp_path, staged, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    root = tmp_path / "shop"
+    root.mkdir()
+    answers = "\n".join(["2", "", "orders", "", "pay", "go", "", "", "y"]) + "\n"
+    done = _init(root, "--only", "agents,ci", "--editors", "none", input=answers)
+    assert done.exit_code == 0, done.output
+    assert "Give each service its own ADRs and spec?" not in done.output
+    assert (root / "services/pay/main_test.go").is_file()
+
+
+def test_add_service_without_docs_never_asks_about_service_docs(tmp_path, staged, monkeypatch):  # noqa: F811
+    root = make(git_init(tmp_path / "repo"), {"services/api/go.mod": GO_MOD})
+    assert _init(root, "--projects", "services/api", "--only", "agents,ci", "--yes", "--editors", "none").exit_code == 0
+    commit(root, "set up")
+    monkeypatch.setattr(cli, "_interactive", lambda: True)  # a terminal: what isn't given is asked, then Apply?
+    args = ["add", "service", "billing", "--lang", "rust", "--path", str(root)]
+    done = CliRunner().invoke(app, args, input="\ny\ny\n")  # the folder, the branch, Apply?
+    assert done.exit_code == 0, done.output
+    assert "Give each service its own ADRs and spec?" not in done.output and (root / "services/billing").is_dir()
+
+
+def test_a_root_with_jobs_leaves_macos_names_free(tmp_path, staged):  # noqa: F811 (P12-F09)
+    root = _committed(tmp_path / "repo", {"README.md": "# Repo\n"})
+    done = _init(root, "--start", "go", "--start", "api=go", "--start", "macos-api=go", "--go-module", "example.com/a",
+                 "--only", "ci", "--yes")  # fmt: skip
+    assert done.exit_code == 0, done.output
+
+
+def test_a_listed_crate_leaving_its_workspace_resolves_the_base_from_the_base(tmp_path):  # P12-F10
+    workspace = (
+        '[workspace]\nmembers = ["crates/*"]\n\n[workspace.dependencies]\n'
+        'http = { package = "reqwest", version = "0.12" }\ncommon = { path = "crates/common" }\n'
+    )
+    api = CRATE.format(name="api") + "\n[dependencies]\nhttp.workspace = true\ncommon.workspace = true\n"
+    files = {"Cargo.toml": workspace, "crates/common/Cargo.toml": CRATE.format(name="common"),
+             "crates/api/Cargo.toml": api}  # fmt: skip
+    root = _branch_with(tmp_path, files, projects=["crates/api"], service_docs=True)
+    (root / "Cargo.toml").write_text(workspace.replace('members = ["crates/*"]', 'members = ["crates/common"]'))
+    detached = CRATE.format(name="api") + '\n[dependencies]\nreqwest = "0.12"\ncommon = { path = "../common" }\n'
+    (root / "crates/api/Cargo.toml").write_text(detached)
+    commit(root, "Detach the api crate")
+    found = _pr(root)
+    assert "pr.dependencies.crates/api" not in found and "pr.dependencies" not in found, found
+
+
+def test_a_workspace_s_own_manifest_is_never_its_member():  # P12-F10
+    files = ["cli/Cargo.toml", "cli/a/Cargo.toml", "cli/b/Cargo.toml"]
+    assert prrules._cargo_members_at({"members": ["**"]}, "cli", files) == ["cli/a", "cli/b"]
+
+
+def test_the_path_as_given_is_kept_out_of_a_tool_s_error(tmp_path, monkeypatch):  # P12-F11
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    seen: list[tuple[Path, ...]] = []
+    monkeypatch.setattr(start, "starter_tool", lambda stack: f"/usr/bin/{start.TOOLS[stack]}")
+
+    def stage(repository: Path, step: start.Step, staging: Path) -> None:
+        seen.append(start._GIVEN.get())
+        raise start.StartError("stop")
+
+    monkeypatch.setattr(start, "_stage", stage)
+    step = start.plan_starts(link, start.parse(["rust"]), None)[0]
+    with pytest.raises(start.StartError):
+        start.run(link, step)
+    assert seen == [(link.absolute(),)] and start._GIVEN.get() == ()
+    token = start._GIVEN.set((Path("/opt/link-to-repo"),))
+    try:
+        assert start._scrub("error: /opt/link-to-repo/Cargo.toml") == "error: <folder>/Cargo.toml"
+    finally:
+        start._GIVEN.reset(token)

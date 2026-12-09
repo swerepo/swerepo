@@ -17,7 +17,7 @@ from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
-from swerepo import ci, standard
+from swerepo import standard
 from swerepo.check import MISSING, NOT_CHOSEN, OK, UNKNOWN, Finding, UsageError
 from swerepo.detect import _paths as detect_paths
 from swerepo.fingerprint import fingerprint
@@ -267,11 +267,33 @@ def _cargo_members_at(table: dict, folder: str, files: list[str]) -> list[str]:
         if not name.endswith("/Cargo.toml") or not name.startswith(prefix):
             continue
         member = name[len(prefix) :].rpartition("/")[0]
+        if not member:  # the workspace's own manifest, which `**` would match (review P12-F10)
+            continue
         inside = any(Glob(g).matches(member) for g in members)
         out = any(member == e or member.startswith(e + "/") or Glob(e).matches(member) for e in excluded)
         if inside and not out:
             found.append(prefix + member)
     return found
+
+
+def _cargo_workspace_at(read, folder: str) -> str | None:
+    """The folder of the Cargo workspace that has the crate in `folder` as a member at one revision ("" for the
+    root), as `detect.cargo_workspace` finds it on disk: the nearest folder above with `[workspace]`, when its
+    `members` take the crate and its `exclude` doesn't (review P12-F10)."""
+    if folder in ("", ".") or "workspace" in (_toml(read(_join(folder, "Cargo.toml"))) or {}):
+        return None
+    path = PurePosixPath(folder)
+    for parent in path.parents:
+        where = "" if str(parent) == "." else parent.as_posix()
+        table = (_toml(read(_join(where, "Cargo.toml"))) or {}).get("workspace")
+        if not isinstance(table, dict):
+            continue
+        member = path.relative_to(parent).as_posix()
+        inside = any(Glob(g).matches(member) for g in detect_paths(table, "members"))
+        out = any(member == e or member.startswith(e + "/") or Glob(e).matches(member)
+                  for e in detect_paths(table, "exclude"))  # fmt: skip
+        return where if inside and not out else None
+    return None
 
 
 def _cargo_names(
@@ -286,7 +308,7 @@ def _cargo_names(
     manifest = _toml(read(path))
     if manifest is None:
         return set(), [f"{path} isn't valid TOML"]
-    workspace = ci.cargo_workspace(ctx.root, folder or ".")
+    workspace = _cargo_workspace_at(read, folder)  # at this revision, never the working tree's (review P12-F10)
     if workspace is not None:
         shared = _toml(read(_join(workspace, "Cargo.toml"))) or {}
         table = shared.get("workspace", {}).get("dependencies") if isinstance(shared.get("workspace"), dict) else None
@@ -303,7 +325,7 @@ def _cargo_names(
             found = _toml(read(_join(member, "Cargo.toml")))
             if found is None:
                 bad.append(f"{member}/Cargo.toml isn't valid TOML")
-            else:
+            elif "workspace" not in found:  # a workspace of its own inside the globs is never this one's member
                 names |= _cargo_dependencies(found, table)
     return names, bad
 
