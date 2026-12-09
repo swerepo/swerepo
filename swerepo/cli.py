@@ -622,7 +622,8 @@ def _init(
     setup: _Setup | None = None
     try:
         components, skipped = _selection(only, extra)
-        listed = [p.strip() for p in projects.split(",") if p.strip()] if projects is not None else None
+        # each as `init._listed_projects` reads it: `core/` is `core` (review P12-F12)
+        listed = [p.strip().strip("/") for p in projects.split(",") if p.strip()] if projects is not None else None
         chosen = resolve_components(components, skipped)
         if menu and interactive and not dry_run and not start_specs and not listed and _menu_applies(path, chosen):
             answers = _start_menu(

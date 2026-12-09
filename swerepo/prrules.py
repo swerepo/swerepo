@@ -320,12 +320,13 @@ def _cargo_names(
     bad: list[str] = []
     if isinstance(own, dict):
         for member in _cargo_members_at(own, folder, list(ctx.detection.files) if files is None else files):
-            if member in listed:
+            # a crate is its nearest workspace's only, never an outer one's whose globs span a nested one (P12-F13)
+            if member in listed or _cargo_workspace_at(read, member) != (folder if folder not in ("", ".") else ""):
                 continue
             found = _toml(read(_join(member, "Cargo.toml")))
             if found is None:
                 bad.append(f"{member}/Cargo.toml isn't valid TOML")
-            elif "workspace" not in found:  # a workspace of its own inside the globs is never this one's member
+            else:
                 names |= _cargo_dependencies(found, table)
     return names, bad
 

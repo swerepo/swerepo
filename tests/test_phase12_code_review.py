@@ -323,3 +323,38 @@ def test_the_path_as_given_is_kept_out_of_a_tool_s_error(tmp_path, monkeypatch):
         assert start._scrub("error: /opt/link-to-repo/Cargo.toml") == "error: <folder>/Cargo.toml"
     finally:
         start._GIVEN.reset(token)
+
+
+# --- code round 3 ---------------------------------------------------------------------------------------------------
+
+
+def test_a_trailing_slash_on_projects_reads_as_init_reads_it(tmp_path, monkeypatch):  # P12-F12
+    files = {"Cargo.toml": '[workspace]\nmembers = ["*"]\n', "core/Cargo.toml": CRATE.format(name="core"),
+             "core/src/lib.rs": "\n"}  # fmt: skip
+    root = _committed(tmp_path / "repo", files)
+    monkeypatch.setattr(start, "starter_tool", lambda stack: f"/usr/bin/{start.TOOLS[stack]}")
+    monkeypatch.setattr(start, "_stage", lambda *a: pytest.fail("a starter ran"))
+    done = _init(root, "--projects", "core/", "--start", "api=rust", "--start", "macos-api=rust", "--only", "ci",
+                 "--yes")  # fmt: skip
+    assert done.exit_code == 2 and "would both have a job named test-macos-api" in done.output, done.output
+    status = subprocess.run(["git", "-C", str(root), "status", "--porcelain"], capture_output=True, text=True)
+    assert status.stdout == ""
+
+
+def test_a_trailing_slash_on_a_started_folder_listed_too_is_one_project(tmp_path, staged):  # noqa: F811 (P12-F12)
+    root = _committed(tmp_path / "repo", {"services/api/go.mod": GO_MOD})
+    done = _init(root, "--projects", "services/api/", "--start", "services/api=go", "--start", "services/pay=go",
+                 "--go-module", "example.com/a", "--only", "ci", "--yes")  # fmt: skip
+    assert done.exit_code == 0, done.output
+    workflow = (root / ".github/workflows/swerepo-ci.yml").read_text()
+    assert workflow.count("  test-services-api:\n") == 1 and "  test-services-pay:\n" in workflow
+
+
+def test_a_nested_workspace_s_member_is_never_the_outer_workspace_s(tmp_path):  # P12-F13
+    outer = '[workspace]\nmembers = ["crates/*", "examples/**"]\n'
+    inner = CRATE.format(name="inner")
+    files = {"Cargo.toml": outer, "examples/subws/Cargo.toml": '[workspace]\nmembers = ["inner"]\n',
+             "examples/subws/inner/Cargo.toml": inner}  # fmt: skip
+    root = _branch_with(tmp_path, files)
+    _append(root, "examples/subws/inner/Cargo.toml", '\n[dependencies]\nserde = "1"\n')
+    assert "pr.dependencies" not in _pr(root)  # the nested workspace's crate, not the root's

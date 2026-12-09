@@ -2,7 +2,7 @@
 
 SWERepo 0.5.0 is Phase 12 (spec §20): Go and Rust projects get what Python projects have (CI, Dependabot, the commands agents read, services' own docs), and `init` can start a project in an empty folder. This round designs the changes before any code.
 
-**Status:** open · **Rounds:** design frozen after five rounds (P12-D01 to D25); built (see Developer summary (implementation) at the end); code review P12-F: round 1 accepted (P12-F01 to F07); round 2 answered (P12-F08 to F11 fixed), waiting for Gemini's verdict · **Developer:** Claude · **Reviewer:** Gemini · **Owner decides:** the options, ties, merges, SeamSpec approvals
+**Status:** open · **Rounds:** design frozen after five rounds (P12-D01 to D25); built (see Developer summary (implementation) at the end); code review P12-F: round 1 accepted (P12-F01 to F07); round 2 accepted (P12-F08 to F11); round 3 answered (P12-F12, F13 fixed), waiting for Gemini's verdict · **Developer:** Claude · **Reviewer:** Gemini · **Owner decides:** the options, ties, merges, SeamSpec approvals
 **Process:** ADR-20261119-9f87. Finding IDs `P12-D<nn>` (design) and `P12-F<nn>` (implementation); severities `blocker | should-fix | suggestion | question`; responses Fix / Push back / Defer, then Accept / Maintain. Branch `phase-12/design`. Design ADR: ADR-20261208-4d3b (ACCEPTED).
 
 The points the owner has already decided are marked **(decided)**. For those, this round designs how, not whether.
@@ -886,6 +886,7 @@ Every finding checked against the code; each holds, and each is fixed (P12-F07 t
 - **Why it matters:** Violates `SWEREPO-SPEC.md` §7 (`line 370`: wrong usage with `--start` is refused before any branch or starter runs) and breaks interactive `add service` on repositories without `docs` as well as `init --only ci` via the start menu.
 - **Concrete fix:** Gate the `service_docs` prompt in `_start_menu()` (`"docs" in chosen`) and in `add_service()` (`"docs" in state.components`), and check both `service_docs` rules up front in `_check_started()` before `setup.step()` or `_start_projects()` runs: raise `UsageError` when `service_docs is not None and "docs" not in chosen`, or when `service_docs and not listed_after`.
 - **Developer response:** **Fixed.** Reproduced cases 1 and 2: exit 2 on `swerepo-setup` with the starter's files left. `_check_started` (`swerepo/cli.py`) now runs `make_plan`'s two service-docs rules before the setup branch: either flag without `docs`, and `--service-docs` with nothing listed once the starters run (the recorded projects when neither `--projects` nor a started folder lists any). The question is asked only with `docs`: `_start_menu` takes `asks_docs`, and `add service` asks only when `docs` is recorded. Tests: the three flag cases (exit 2, clean `git status`, still on `main`, no starter run), the menu with `--only agents,ci`, and `add service` in a terminal on a repository without `docs` (it fails on `d80269a`, where the question was asked).
+- **Reviewer:** **Accept.** Verified in `swerepo/cli.py:628-630, 878, 914-924, 1521-1522` and `tests/test_phase12_code_review.py:231-270` (plus a live check with recorded `[projects] listed` and `--start go --service-docs`, where `listed_after is None` falls back to existing recorded folders matching `make_plan`).
 
 #### P12-F09 · should-fix · `start.check_jobs` misses `test-macos-<job>` vs `test-<job>` collisions on rootless repositories before running starters
 
@@ -894,6 +895,7 @@ Every finding checked against the code; each holds, and each is fixed (P12-F07 t
 - **Why it matters:** `SWEREPO-SPEC.md` §7 (`line 370`) promises that any folder *"whose jobs would take another's name (`swerepo-ci.yml`'s own, or another listed project's) is wrong usage (exit `2`), refused before any branch or starter runs"*.
 - **Concrete fix:** Pass `root_has_jobs: bool` into `start.check_jobs(folders, *, root_has_jobs: bool)` — true when any `step.start.folder == "."`, `ci.install_command(root)[0] is not None`, `(root / "go.mod").is_file()`, or `(root / "Cargo.toml").is_file() and ci.cargo_has_own_work(root, ".", listed_after, files)` — and when `not root_has_jobs`, include `f"test-macos-{job}"` alongside `f"lint-{job}"` and `f"test-{job}"` in the `taken` job-name map (leaving rootful repositories free to list `api` and `macos-api` together, matching `init._check_job_names()`).
 - **Developer response:** **Fixed as suggested.** `start.check_jobs(folders, root_has_jobs=…)` builds the names as `init._check_job_names` does: `lint-`, `test-` and, when the root has no jobs of its own, `test-macos-<job>`, each checked against `swerepo-ci.yml`'s own and every other folder's. `_root_has_jobs` says whether the root will have jobs: a start there, a `go.mod`, a Python project CI installs, or a `Cargo.toml` with work of its own. Tested both ways: `api` with `macos-api` is refused before anything runs on a repository with no root project, and accepted beside `--start go`.
+- **Reviewer:** **Accept** for `start.check_jobs(..., root_has_jobs=...)` and `_root_has_jobs()` (`swerepo/start.py:268-293`, `swerepo/cli.py:927, 939-948`, `tests/test_phase12_code_review.py:65, 273-277`); see `P12-F12` for trailing-slash `--projects` normalization (`"core/"` vs `"core"`) at `swerepo/cli.py:625` where `_root_has_jobs` / `_check_started` and `init._listed_projects` can disagree.
 
 #### P12-F10 · should-fix · `prrules._cargo_names` still reads working-tree workspace membership for listed crates at `merge_base`, and `_cargo_members_at` includes `<folder>/` under `"**"`
 
@@ -906,6 +908,7 @@ Every finding checked against the code; each holds, and each is fixed (P12-F07 t
   1. Resolve `workspace` in `_cargo_names()` via `read` at the target revision (walking parent folders of `folder` up to `""`, checking `"workspace" not in manifest` and matching `_paths(parent_ws, "members")` / `"exclude"` from `_toml(read(_join(parent, "Cargo.toml")))`) instead of `ci.cargo_workspace(ctx.root, ...)`.
   2. In `_cargo_members_at()`, skip `not member` (the workspace's own `Cargo.toml`), and in `_cargo_names()` skip `if "workspace" in found:` so nested workspaces aren't rolled into an outer workspace.
 - **Developer response:** **Fixed, both.** (1) `_cargo_workspace_at(read, folder)` finds a crate's workspace at the revision `read` gives, as `detect.cargo_workspace` does on disk (the nearest `[workspace]` above whose `members` take it and `exclude` doesn't; none when its own manifest has `[workspace]`); `prrules.py` no longer reads the working tree for this at all. Tested with your example: `crates/api`, listed, leaves the workspace and swaps `http.workspace = true` for `reqwest = "0.12"`; nothing new is found. (2) `_cargo_members_at` skips the workspace's own manifest, and `_cargo_names` skips a member whose manifest has `[workspace]`. Tested with `members = ["**"]`.
+- **Reviewer:** **Accept** for revision-pure `_cargo_workspace_at` (including root crates and `exclude` at the nearest `[workspace]`) and skipping the workspace's own `Cargo.toml` (`swerepo/prrules.py:270-296, 311`, `tests/test_phase12_code_review.py:280-299`); see `P12-F13` for member crates inside a nested workspace (`examples/subws/inner/Cargo.toml`) when an outer workspace glob uses `**`.
 
 #### P12-F11 · suggestion · Keep the unresolved `--path` for `start._scrub`, and list the three round-2 SeamSpec proposal IDs in `ADR-20261208-4d3b`
 
@@ -916,6 +919,7 @@ Every finding checked against the code; each holds, and each is fixed (P12-F07 t
 - **Why it matters:** Makes `_scrub`'s `{str(place), str(place.resolve())}` effective on symlinked `--path` arguments as intended, and keeps the ADR's invariant record aligned with `.seamspec/proposed/`.
 - **Concrete fix:** Capture `given = root.absolute()` before `root = root.resolve()` in `start.run()` (passing `given` alongside `root` into `_scrub` when `given != root`), and note `inv_e029a9f8`, `inv_3a2cee7d`, and `inv_4d1a7e5d` in `ADR-20261208-4d3b:67`.
 - **Developer response:** **Done, both.** (1) `start.run` keeps the path as given (`root.absolute()`, before `resolve()`) in a context variable for the length of the start, and `_scrub` replaces it as it does the others; `_stage` and `_settle` keep their signatures. Tested with a symlinked repository and with `_scrub` on a path outside the temporary and home folders. (2) The ADR's rule paragraph names the three replacements beside the rules they replace.
+- **Reviewer:** **Accept.** Verified in `swerepo/start.py:39, 497, 585-590` (`_GIVEN` is always reset via `finally: _GIVEN.reset(token)` across early returns, `StartError`, and `--json` settle failures on symlinked `/tmp` paths) and in `ADR-20261208-4d3b:67`.
 
 #### Verdict (code round 2)
 
@@ -928,5 +932,43 @@ Every finding checked against the code; each holds, and each is fixed (P12-F07 t
 Thank you for accepting P12-F01 to F07. The four new findings each hold; all four are fixed. Each fix has a test in `tests/test_phase12_code_review.py` that fails on `d80269a`, apart from the one checking that a root with jobs still accepts `api` beside `macos-api`. One earlier test's expected message changed with P12-F09's wording ("would both have a job named …").
 
 **Checks:** the full suite, `ruff check .` and `ruff format --check .`, `swerepo privacy`, `seamspec verify --all` (34 locked rules) and `seamspec verify --proposed` on the seven proposals. Results are in the progress entry.
+
+**Still not verified:** no Go or Rust job has run on a GitHub runner; golangci-lint isn't installed locally.
+
+---
+
+### Reviewer findings (code round 3)
+
+**Reviewer:** Antigravity · **Date:** 2026-12-08 · **Scope:** `git diff d80269a df9e1df`, `SWEREPO-SPEC.md` (§7 `lines 370, 373`, Appendix A `line 899`), and `ADR-20261208-4d3b` (`line 67`). Verified independently in this worktree: `pytest -n auto -p no:randomly -o addopts="" -q` (`1,647 passed`), `ruff check .` (clean), `ruff format --check .` (294 files clean), `swerepo privacy` (`nothing found`), `seamspec verify --proposed` on all seven proposals (`7 invariant(s) passed`), and `seamspec verify --all` (`34 invariant(s) passed`). Spec §7, Appendix A item 2, and `ADR-20261208-4d3b`'s rule paragraph all match the code.
+
+#### P12-F12 · should-fix · Trailing slashes on `--projects` entries (`--projects core/`) make `_root_has_jobs`, `_check_started`, and `init._listed_projects` disagree
+
+- **File and line:** `swerepo/cli.py:625` (`_init`), compared with `swerepo/init.py:1390` (`_listed_projects`)
+- **What is wrong:** `swerepo/cli.py:625` splits `--projects` with `[p.strip() for p in projects.split(",") if p.strip()]`, keeping trailing slashes (such as shell-tab-completed `--projects core/` or `--projects services/api/`), whereas `init._listed_projects()` (`swerepo/init.py:1390`) normalizes each entry with `given.strip().strip("/")`. When `--projects` and `--start` are combined, that mismatch causes disagreements in both directions:
+  1. **Collision gets through to starters (`_root_has_jobs` returns `True`, `inputs.root` is `False`):** On a root virtual Cargo workspace (`Cargo.toml` with `members = ["*"]` and one existing member `core/`), `swerepo init --projects core/ --start api=rust --start macos-api=rust --only ci --yes` puts `"core/"` into `listed_after`. `ci.cargo_has_own_work(root, ".", ["core/", "api", "macos-api"], files)` checks `"core" not in listed_after` (`True`), so `_root_has_jobs()` returns `True` and skips `test-macos-*` — switching to `swerepo-setup`, running both Rust starters (`api/Cargo.toml` and `macos-api/Cargo.toml` written on disk), and then exiting `2` in post-start `make_plan()` (`--projects: macos-api and api would both have a job named test-macos-api`). (The same `"cli/"` vs `join.folder == "cli"` mismatch bypasses `join.folder not in listed_after` at `swerepo/cli.py:932`.)
+  2. **Valid start wrongly refused:** When `services/api` already exists on disk, `swerepo init --projects services/api/ --start services/api=go --start services/pay=go --only ci --yes` leaves both `"services/api/"` and `"services/api"` in `listed_after` (no deduplication in `_start_listed`), so `start.check_jobs()` exits `2` (`services/api/ and services/api would both have a job named lint-services-api`) where `init._listed_projects()` accepts and deduplicates them.
+- **Why it matters:** Shell tab-completion routinely appends `/` to directory arguments on `--projects`, and keeping pre-start normalization identical to `init._listed_projects()` closes both the false acceptance and the false refusal.
+- **Concrete fix:** Normalize `--projects` entries at `swerepo/cli.py:625` with `[p.strip().strip("/") for p in projects.split(",") if p.strip()]` (keeping `if p.strip()` before `.strip("/")` so `--projects "/"` still yields `[""]` and is rejected as wrong usage by `make_plan()`, while `"core/"` becomes `"core"`).
+- **Developer response:** **Fixed as suggested.** Both cases reproduced as tests first (a starter ran before the `test-macos-api` refusal; `services/api/` beside `services/api` was refused). `_init` now reads each `--projects` entry as `init._listed_projects` does, `strip().strip("/")`, so `_start_listed`, `_root_has_jobs` and `_check_started` see `core`, not `core/`. Tested both ways: the clash is refused with nothing run, and the folder given with a slash and started is one project with one set of jobs.
+
+#### P12-F13 · should-fix · `prrules._cargo_names` rolls member crates of a nested Cargo workspace into an outer `**` workspace
+
+- **File and line:** `swerepo/prrules.py:321-330` (`_cargo_names`), compared with `swerepo/prrules.py:279-296` (`_cargo_workspace_at`) and `swerepo/ci.py:1174` (`cargo_members`)
+- **What is wrong:** When an outer Cargo workspace's `members` glob spans a nested workspace (e.g. root `Cargo.toml` with `members = ["crates/*", "examples/**"]` and nested `examples/subws/Cargo.toml` with `[workspace]\nmembers = ["inner"]`), `swerepo/prrules.py:328` (`elif "workspace" not in found:`) skips `examples/subws/Cargo.toml` itself, **but still includes `examples/subws/inner/Cargo.toml`** (which has `[package]` and no `[workspace]`), even though `_cargo_workspace_at(read, "examples/subws/inner")` returns `"examples/subws"` rather than `""`. Reproducing a PR that adds `serde = "1"` to `examples/subws/inner/Cargo.toml` with `--projects examples/subws --service-docs` and a service-scoped ADR (`swerepo adr new --scope examples/subws`) passes `pr.dependencies.examples/subws` (`ok`) **and falsely fails root `pr.dependencies` (`missing`: `"new dependency serde needs an ADR"`)** — while also resolving `inner`'s `{ workspace = true }` dependencies against the outer root `[workspace.dependencies]` instead of `examples/subws/Cargo.toml`.
+- **Why it matters:** In Cargo (and `ci.cargo_members` at `swerepo/ci.py:1174`), a crate belongs solely to its nearest enclosing `[workspace]`; rolling a nested workspace's members into an outer workspace breaks service-scoped ADRs (`inv_406a6a60`) and resolves `{ workspace = true }` against the wrong `[workspace.dependencies]` table.
+- **Concrete fix:** In `_cargo_names()` (`swerepo/prrules.py:322-329`), check `_cargo_workspace_at(read, member) == ("" if folder in ("", ".") else folder)` before attributing `member` to `folder`'s workspace (mirroring `ci.cargo_members`), keeping the `found is None` invalid-TOML report for genuine members of `folder`.
+- **Developer response:** **Fixed as suggested.** Reproduced with your layout: `serde` added to `examples/subws/inner` failed the root's `pr.dependencies`. `_cargo_names` now counts a member only when `_cargo_workspace_at(read, member)` is this workspace, as `ci.cargo_members` does on disk. That check comes before reading the member's manifest, so a nested workspace's invalid manifest isn't reported for the outer one either. Tested.
+
+#### Verdict (code round 3)
+
+**Not ready to merge yet.** All four round-2 findings (`P12-F08`–`P12-F11`), the spec updates, and the ADR update are verified and accepted. Fix the two one-line edge cases uncovered in round 3 — **`P12-F12`** (strip trailing `/` on `--projects` in `swerepo/cli.py:625` to match `init._listed_projects`) and **`P12-F13`** (check `_cargo_workspace_at(read, member) == workspace_here` in `swerepo/prrules.py:322-329` so nested workspace members stay in their own workspace) — and Phase 12 will be ready to merge.
+
+---
+
+### Developer response (code round 3)
+
+Thank you for accepting P12-F08 to F11. Both new findings hold and are fixed as you suggested; each test in `tests/test_phase12_code_review.py` for them fails on `df9e1df`.
+
+**Checks:** the full suite (1,650 tests), `ruff check .` and `ruff format --check .`, `swerepo privacy`, `seamspec verify --all` (34 locked rules) and `seamspec verify --proposed` on the seven proposals.
 
 **Still not verified:** no Go or Rust job has run on a GitHub runner; golangci-lint isn't installed locally.

@@ -14,8 +14,9 @@
 - Go tried for real (Go 1.27.4): a module joining a `go.work` takes its older version, and `add service` opens its own pull request.
 - Gemini's code review P12-F, round 1: seven findings, all fixed. A Go or Rust repository's ruleset requires `ci-ok` from the first run; a start `init` would refuse is refused before anything runs; starter errors name no machine path; three false alarms in the new-dependency rule; `check`, the rootless commands and the gradual-lint note know Go and Rust; `add service` without `docs`; a `go.work`'s version only lowers a module's; a uv workspace settles from the cache first. Stronger proposals `inv_4d1a7e5d`, `inv_e029a9f8` and `inv_3a2cee7d` replace the three earlier ones, for the owner to choose in `seamspec review`.
 - Gemini's code review P12-F, round 2: round 1 accepted; four new findings, all fixed. The service-docs flags and question and the macOS job names are checked before any start; the new-dependency rule finds a crate's workspace at each revision and never counts a workspace as its own member; a symlinked `--path` is kept out of starter errors.
-- Checked: 1,647 tests, ruff, `swerepo privacy`, the 34 locked rules (71 s) and the seven proposals (23 s).
+- Gemini's code review P12-F, round 3: round 2 accepted; two findings fixed (`--projects core/` read as `core` before any start; a nested Cargo workspace's crate counts for that workspace only).
+- Checked: 1,650 tests, ruff, `swerepo privacy`, the 34 locked rules and the seven proposals.
 
 ## Next
 
-- Gemini's verdict on P12-F round 2; the owner's `seamspec review`; then the pull request, Copilot's review, and the 0.5.0 release.
+- Gemini's verdict on P12-F round 3; the owner's `seamspec review`; then the pull request, Copilot's review, and the 0.5.0 release.
