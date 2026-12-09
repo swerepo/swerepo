@@ -358,3 +358,75 @@ def test_a_nested_workspace_s_member_is_never_the_outer_workspace_s(tmp_path):  
     root = _branch_with(tmp_path, files)
     _append(root, "examples/subws/inner/Cargo.toml", '\n[dependencies]\nserde = "1"\n')
     assert "pr.dependencies" not in _pr(root)  # the nested workspace's crate, not the root's
+
+
+# --- Copilot on PR #51 ----------------------------------------------------------------------------------------------
+
+IMPLICIT = {
+    "Cargo.toml": '[workspace]\nmembers = ["api"]\nexclude = ["tools"]\n',
+    "api/Cargo.toml": CRATE.format(name="api") + '\n[dependencies]\ncore = { path = "../core" }\n'
+    'tool = { path = "../tools/tool" }\n',
+    "api/src/main.rs": "fn main() {}\n",
+    "core/Cargo.toml": CRATE.format(name="core") + '\n[dependencies]\nbase = { path = "../base" }\n',
+    "core/src/lib.rs": "\n",
+    "base/Cargo.toml": CRATE.format(name="base"),
+    "base/src/lib.rs": "\n",
+    "tools/tool/Cargo.toml": CRATE.format(name="tool"),
+    "tools/tool/src/lib.rs": "\n",
+}
+
+
+def test_a_member_s_path_dependencies_inside_the_workspace_are_members_too(tmp_path):
+    """Cargo makes every path dependency inside the workspace's folder a member, through members' own path
+    dependencies too, unless `exclude` names it: listing `api` alone leaves the root's jobs for `core` and `base`."""
+    from swerepo import ci
+    from swerepo.detect import detect
+
+    root = _committed(tmp_path / "repo", IMPLICIT)
+    files = detect(root).files
+    assert ci.cargo_members(root, ".", files) == ["api", "base", "core"]
+    assert ci.cargo_workspace(root, "core") == "." and ci.cargo_workspace(root, "tools/tool") is None
+    assert ci.cargo_has_own_work(root, ".", ["api"], files)
+    done = _init(root, "--projects", "api", "--only", "ci", "--yes")
+    assert done.exit_code == 0, done.output
+    workflow = (root / ".github/workflows/swerepo-ci.yml").read_text()
+    assert "cargo test --workspace --exclude api" in workflow, workflow
+
+
+def test_a_new_dependency_of_an_implicit_member_needs_an_adr(tmp_path):
+    root = _branch_with(tmp_path, IMPLICIT, projects=["api"], service_docs=True)
+    _append(root, "core/Cargo.toml", 'serde = "1"\n')
+    assert "pr.dependencies" in _pr(root)  # core is the root workspace's, through api's path dependency
+
+
+def test_a_member_in_a_non_ascii_folder_adds_no_dependency(tmp_path):
+    files = {"Cargo.toml": '[workspace]\nmembers = ["crates/*"]\n',
+             "crates/é/Cargo.toml": CRATE.format(name="e") + '\n[dependencies]\nserde = "1"\n'}  # fmt: skip
+    root = _branch_with(tmp_path, files)
+    _append(root, "README.md", "More.\n")
+    assert "pr.dependencies" not in _pr(root)  # git's file list read as git writes it, unquoted
+
+
+def _privacy_2_in(copy: Path) -> list[str]:
+    """`hygiene/privacy@2`'s scan in a copy of the staged tree (no `.git`), as SeamSpec's commit check runs it."""
+    import importlib.util
+
+    from swerepo import seamspec_component as ssc
+    from swerepo.render import TemplateStore
+
+    code = TemplateStore().get(ssc.HYGIENE["privacy"].template).render({})
+    make(copy, {".seamspec/config.toml": 'mode = "enforced"\n', ".seamspec/tests/test_privacy.py": code})
+    spec = importlib.util.spec_from_file_location("privacy_2", copy / ".seamspec/tests/test_privacy.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module._findings()
+
+
+def test_privacy_2_scans_a_staged_target_folder_and_skips_cargo_s_build_output(tmp_path):
+    at = "@"
+    make(tmp_path / "copy", {"target/notes.txt": "alice" + at + "mail.test.com\n"})
+    assert _privacy_2_in(tmp_path / "copy") == ["target/notes.txt:1: email address"]
+    built = {"target/CACHEDIR.TAG": "Signature: 8a477f597d28d172789f06886806bc55\n",
+             "target/debug/app.d": "/" + "Users/alice/.cargo/registry/src/lib.rs\n"}  # fmt: skip
+    make(tmp_path / "built", built)
+    assert _privacy_2_in(tmp_path / "built") == []  # Cargo's own build folder, made by a rule run in the copy

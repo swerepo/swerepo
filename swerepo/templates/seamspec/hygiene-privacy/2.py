@@ -28,7 +28,7 @@ HOME = re.compile(r"(?:/Users/|/home/|[A-Za-z]:\\+Users\\+)([A-Za-z0-9_][A-Za-z0
 PLACEHOLDER_USERS = {"me", "user", "you", "username", "name", "runner", "runneradmin", "Shared"}
 POLICY_PATHS = {"security.md", ".github/security.md", "docs/security.md"}  # where GitHub reads a security policy
 MAX_BYTES = 2_000_000  # larger files are data, not text a person wrote
-SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache", ".ruff_cache", "target"}
+SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache", ".ruff_cache"}
 
 
 def _parts(glob: str) -> list[str]:
@@ -92,11 +92,22 @@ def _tracked_files() -> list[Path]:
     files = []
     for path in ROOT.rglob("*"):
         parts = path.relative_to(ROOT).parts
-        if SKIP_DIRS.intersection(parts) or parts[:2] == (".seamspec", ".local"):
+        if SKIP_DIRS.intersection(parts) or parts[:2] == (".seamspec", ".local") or _cargo_build(path):
             continue
         if path.is_file() and not path.is_symlink():
             files.append(path)
     return files
+
+
+def _cargo_build(path: Path) -> bool:
+    """Whether `path` is inside Cargo's build folder: a `target` folder holding Cargo's `CACHEDIR.TAG`, which a rule
+    run in the copy can make. A staged `target/` without it is scanned like any other folder."""
+    folder = path.parent
+    while folder != ROOT and ROOT in folder.parents:
+        if folder.name == "target" and (folder / "CACHEDIR.TAG").is_file():
+            return True
+        folder = folder.parent
+    return False
 
 
 def _text(path: Path) -> str | None:
