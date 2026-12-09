@@ -234,6 +234,8 @@ def _commands(step: Step, module: str) -> list[str]:
             runs.append(f"uv lock in {join.folder}")
     elif stack == "go":
         runs = [f"go mod init {step.module}", "main.go and main_test.go"]
+        if join is not None and join.kind == "go.work":
+            runs.insert(1, f"go mod edit -go=<{join.file}'s go version>")
     else:
         runs = [f"cargo init --vcs none --name {name}", "a test in src/main.rs"]
         if join is None:
@@ -472,6 +474,21 @@ def _python_version(root: Path) -> str | None:
     return first[0].strip() if first and re.fullmatch(r"[\w.+-]+", first[0].strip()) else None
 
 
+_GO_LINE = re.compile(r"^go[ \t]+([0-9][0-9A-Za-z.]*)[ \t]*(?://.*)?$", re.MULTILINE)
+
+
+def _go_work_version(root: Path, join: Join | None) -> str | None:
+    """The `go` version of the go.work a Go start joins, or None (not joining one, or it names none)."""
+    if join is None or join.kind != "go.work":
+        return None
+    try:
+        text = (root / join.file).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    found = _GO_LINE.search(text)
+    return found.group(1) if found else None
+
+
 def _stage(root: Path, step: Step, staging: Path) -> None:
     """Every step of the starter, in `staging` (outside the repository)."""
     stack, name, module = step.start.stack, step.name, _module_name(step.name)
@@ -489,6 +506,9 @@ def _stage(root: Path, step: Step, staging: Path) -> None:
                 (staging / own).unlink(missing_ok=True)
     elif stack == "go":
         _run(["go", "mod", "init", str(step.module)], staging, "go mod init")
+        version = _go_work_version(root, step.join)
+        if version:  # a module may not need a newer Go than its go.work, so it takes the workspace's
+            _run(["go", "mod", "edit", f"-go={version}"], staging, "go mod edit")
         (staging / "main.go").write_text(GO_MAIN.format(name=name), encoding="utf-8")
         (staging / "main_test.go").write_text(GO_TEST, encoding="utf-8")
     else:

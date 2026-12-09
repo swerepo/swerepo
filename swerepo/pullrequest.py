@@ -35,6 +35,8 @@ class Summary:
     seamspec: bool = False
     github_applied: list[str] = field(default_factory=list)
     github_left: list[str] = field(default_factory=list)
+    lead: str | None = None  # `add service`: what the change is, instead of setting the repository up
+    decisions: str = "None beyond adopting the SWERepo standard."
 
     def sentences(self) -> str:
         """The description's first two sentences, as shown before the ready command."""
@@ -43,6 +45,8 @@ class Summary:
         else:
             parts = self.components[0] if self.components else "nothing"
         where = f"on the branch {self.branch}" if self.branch else "on a branch of its own"
+        if self.lead:
+            return f"{self.lead}, {where}. SWERepo's {parts} files take it in."
         return f"This sets the repository up to the SWERepo standard with one swerepo init, {where}. It adds {parts}."
 
     def what_changed(self) -> str:
@@ -97,7 +101,7 @@ def body(root: Path, summary: Summary, template: str | None, managed: bool) -> s
     if text and managed and "## What changed" in text and "## Decisions and spec" in text:
         head, rest = text.split("## What changed", 1)
         changed, after = rest.split("## Decisions and spec", 1)
-        decisions = "None beyond adopting the SWERepo standard."
+        decisions = summary.decisions
         return head + "## What changed" + _fill(changed, summary.what_changed()) + "## Decisions and spec" + _fill(
             after, decisions)  # fmt: skip
     section = f"## What SWERepo set up\n\n{summary.what_changed()}\n"

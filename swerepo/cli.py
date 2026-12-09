@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -612,9 +613,10 @@ def _init(
     menu: bool = True,
     services_folder: str | None = None,
     command: str = "init",
+    service: _Service | None = None,
 ) -> None:
-    """`init`, and `add service` with its own branch (`branch`, offered only from `only_from`) and the lines it
-    prints after the summary (`after`)."""
+    """`init`, and `add service` with its own branch (`branch`, offered only from `only_from`), its own pull request
+    and records (`service`); `after`: lines printed after the summary."""
     interactive = _interactive() and not as_json and not yes
     acting = (interactive or yes) and not dry_run  # files may be written in this run
     setup: _Setup | None = None
@@ -729,9 +731,10 @@ def _init(
     finally:
         if setup is not None:
             setup.leave()
-    pull = _pull_request(plan, path)
+    pull = _pull_request(plan, path, service)
     reminder = _reminder(plan, path, setup, interactive=interactive, declined=declined_github,
-                         pr_command=pull["command"] if pull else None)  # fmt: skip
+                         pr_command=pull["command"] if pull else None,
+                         record=service.record() if service else None)  # fmt: skip
     if as_json:
         result = {
             **plan.to_dict(applied=True),
@@ -1123,7 +1126,18 @@ def _update_command(plan, path: Path) -> str | None:
                                body=pullrequest.update_body(standard.STANDARD))  # fmt: skip
 
 
-def _pull_request(plan, path: Path) -> dict[str, Any] | None:
+@dataclass(frozen=True)
+class _Service:
+    """What `add service` changes, for its pull request and its records (found trying Go on 2026-12-08)."""
+
+    title: str  # the pull request's, the ADR's and the progress entry's: "Add the billing service"
+    lead: str  # the description's first sentence
+
+    def record(self) -> list[str]:
+        return [f'swerepo adr new "{self.title}"', f'swerepo progress new "{self.title}"']
+
+
+def _pull_request(plan, path: Path, service: _Service | None = None) -> dict[str, Any] | None:
     """Change 7 (review P8-R, option C; P8-R11): after `init` wrote files in a repository with commits and a GitHub
     remote, the pull request's description is written into git's own folder and one ready command opens it, so `gh`
     asks nothing. SWERepo never commits, pushes or opens it itself (ADR-20261201-8142)."""
@@ -1157,19 +1171,29 @@ def _pull_request(plan, path: Path) -> dict[str, Any] | None:
         github_left=[
             labels[n] for n in labels if n not in plan.github_done and (n in plan.github_left or n in plan.github_apply)
         ],  # fmt: skip
+        lead=service.lead if service else None,
+        decisions=f"Its ADR: `{service.record()[0]}`." if service else "None beyond adopting the SWERepo standard.",
     )
     template = pullrequest.template_path(root)
     written = pullrequest.write_body(root, pullrequest.body(root, summary, template, template in recorded))
     body_file = pullrequest.body_path(root) if written else None
+    title = service.title if service else pullrequest.TITLE
     ready = pullrequest.command(slug=slug, default_branch=plan.integration_branch or plan.default_branch,
-                                branch=on_branch, body_file=body_file,
-                                folder=_elsewhere(path))  # fmt: skip
-    return {"title": pullrequest.TITLE, "summary": summary.sentences(), "body_file": body_file, "command": ready,
+                                branch=on_branch, body_file=body_file, folder=_elsewhere(path),
+                                title=title)  # fmt: skip
+    return {"title": title, "summary": summary.sentences(), "body_file": body_file, "command": ready,
             "template": template}  # fmt: skip
 
 
 def _reminder(
-    plan, path: Path, setup: _Setup | None, *, interactive: bool, declined: bool, pr_command: str | None = None
+    plan,
+    path: Path,
+    setup: _Setup | None,
+    *,
+    interactive: bool,
+    declined: bool,
+    pr_command: str | None = None,
+    record: list[str] | None = None,
 ) -> reminders.Reminder:
     """What's left, before and after merging (review P8-S, change 3)."""
     root = path.resolve()
@@ -1208,6 +1232,7 @@ def _reminder(
         else None,
         verify=plan.verify if {"ci", "agents"} & set(plan.components) else None,  # trials after PR #41, finding 10
         dependency_review="ci" in plan.components and (root / standard.CI_WORKFLOW).is_file(),  # finding 8
+        record=record,
     )
     return reminder
 
@@ -1447,16 +1472,15 @@ def add_service(
     except StateError as error:
         raise _fail(error, 1, "add service") from error
     slug = re.sub(r"[^a-z0-9-]+", "-", name.lower()).strip("-") or "service"
-    title = f"Add the {name} service"
-    after = ["Next for this service", f'  swerepo adr new "{title}"', f'  swerepo progress new "{title}"',
-             "  then commit, push and open the pull request"]  # fmt: skip
+    lead = f"This adds the {name} service ({starting.NAMES[stack]}) in {target}"
+    service = _Service(title=f"Add the {name} service", lead=lead)
     _init(
         [], only=",".join(state.components), projects=None, start_specs=[f"{target}={stack}"], go_module=go_module,
         with_governance=False, mode=None, code_owner=None, copilot_review=None, copilot_review_on_push=None,
         copilot_advisory=None, service_docs=service_docs, typecheck=None, typecheck_enforce=False,
         changelog_fragments=None, protected_branches=None, adopt=None, editors=None, apply_github=False,
         dry_run=dry_run, yes=yes, as_json=as_json, path=path, branch=f"add-service-{slug}", only_from=protected,
-        after=after, menu=False, services_folder=recorded_folder, command="add service",
+        menu=False, services_folder=recorded_folder, command="add service", service=service,
     )  # fmt: skip
 
 

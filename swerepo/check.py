@@ -583,7 +583,8 @@ def _stack_tools(ctx: Context, record: Record) -> list[Finding]:
         missing = [tool for tool in _STACK_TOOLS[stack] if stack in stacks and shutil.which(tool) is None]
         if missing:
             name = {"go": "Go", "rust": "Rust"}[stack]
-            message = f"{' and '.join(missing)} not on this machine's PATH: AGENTS.md's {name} commands need them"
+            them = "them" if len(missing) > 1 else "it"
+            message = f"{' and '.join(missing)} not on this machine's PATH: AGENTS.md's {name} commands need {them}"
             fix = "install Go and golangci-lint" if stack == "go" else "install Rust with rustup"
             found.append(_missing("ci", f"ci.tools.{stack}", message, blocking=False, fix=fix))
     return found

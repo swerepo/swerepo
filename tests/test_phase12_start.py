@@ -4,6 +4,7 @@ P12-D20, P12-D21, P12-D22)."""
 
 import json
 import shutil
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -199,6 +200,25 @@ def test_a_rust_start_with_cargo_itself(tmp_path):
     assert sorted(done.files) == ["services/billing/Cargo.lock", "services/billing/Cargo.toml",
                                   "services/billing/src/main.rs"]  # fmt: skip
     assert tomllib.loads((root / "services/billing/Cargo.toml").read_text())["package"]["name"] == "billing"
+
+
+@pytest.mark.skipif(shutil.which("go") is None, reason="go isn't installed")
+def test_a_go_start_with_go_itself_passes_its_own_test_and_joins_a_go_work(tmp_path):
+    root = make(git_init(tmp_path / "repo"), {"api/go.mod": "module example.com/api\n\ngo 1.24\n"})
+    (step,) = start.plan_starts(root, start.parse(["services/pay=go"]), go_module="example.com/shop")
+    done = start.run(root, step)
+    assert sorted(done.files) == ["services/pay/go.mod", "services/pay/main.go", "services/pay/main_test.go"]
+    assert (root / "services/pay/go.mod").read_text().startswith("module example.com/shop/services/pay\n")
+    for command in (["go", "test", "./..."], ["go", "vet", "./..."], ["gofmt", "-l", "."]):
+        ran = subprocess.run(command, cwd=root / "services/pay", capture_output=True, text=True, check=False)
+        assert ran.returncode == 0 and (command[0] != "gofmt" or ran.stdout == ""), (command, ran.stdout, ran.stderr)
+    work = "go 1.24\n\nuse ./api\n"
+    make(root, {"go.work": work})
+    (step,) = start.plan_starts(root, start.parse(["jobs=go"]), go_module="example.com/shop")
+    start.run(root, step)
+    assert (root / "go.work").read_text() == work + "use ./jobs\n"
+    ran = subprocess.run(["go", "test", "./..."], cwd=root / "jobs", capture_output=True, text=True, check=False)
+    assert ran.returncode == 0, ran.stderr
 
 
 # --- init --start ----------------------------------------------------------------------------------------------------

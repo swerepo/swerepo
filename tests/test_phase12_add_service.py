@@ -1,6 +1,7 @@
 """Phase 12's questions in a terminal and `swerepo add service` (ADR-20261208-4d3b, change F points 18 to 24 and
 change I; review P12-D18 to P12-D21)."""
 
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -126,3 +127,16 @@ def test_add_service_folder_is_the_whole_path(tmp_path, staged):  # noqa: F811
     assert done.exit_code == 0, done.output
     assert (root / "apps/billing/go.mod").read_text().startswith("module example.com/shop/apps/billing\n")
     assert "services_folder" not in _state(root)["projects"]  # --folder records no services folder
+
+
+def test_add_service_opens_its_own_pull_request_and_records_before_the_commit(tmp_path, staged):  # noqa: F811
+    root = _set_up(tmp_path / "repo")
+    subprocess.run(["git", "-C", str(root), "remote", "add", "origin", "git@github.com:acme/shop.git"], check=True)
+    done = CliRunner().invoke(app, ["add", "service", "billing", "--lang", "rust", "--path", str(root), "--yes"])
+    assert done.exit_code == 0, done.output
+    assert "Title: Add the billing service" in done.output
+    assert "This adds the billing service (Rust) in services/billing, on the branch add-service-billing." in done.output
+    assert "--title 'Add the billing service'" in done.output and "SWERepo standard" not in done.output
+    record = done.output.index('swerepo adr new "Add the billing service"')
+    assert record < done.output.index('swerepo progress new "Add the billing service"') < done.output.index(
+        "review and commit on add-service-billing")  # fmt: skip
