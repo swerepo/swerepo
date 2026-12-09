@@ -46,9 +46,12 @@ monorepos without a root project too; that wasn't checked.
    1. onto `swerepo-setup`, when the repository has commits and isn't already on it (`init` always writes there, and
       carries on when it's checked out): `git switch swerepo-setup` when it exists, else `git switch -c swerepo-setup`
       from the integration branch (`origin/<it>` when the clone has it), never from the branch checked out (review
-      P12-T03);
+      P12-T03). On a branch of the person's own with uncommitted work (`add service`'s), git would carry that work
+      onto `swerepo-setup`, so the steps wait until the branch is merged and start with `git switch <integration
+      branch> && git pull` (Copilot on PR #52);
    2. uncomment the `[runners.pytest]` table in `.seamspec/config.toml`;
-   3. `uv venv` and `uv pip install pytest==<pin> pytest-xdist==<pin>`, unless SeamSpec would already find `pytest`;
+   3. `uv venv` and `uv pip install pytest==<pin> pytest-xdist==<pin>`, unless SeamSpec would already find `pytest`
+      (looking past `.venv` while another virtualenv is activated, as SeamSpec does);
    4. `swerepo init --only seamspec`, in a terminal: it reruns `seamspec init` whenever `[runners.pytest]` names
       `.seamspec/pytest.ini` and the file isn't there (only `seamspec init` writes it; review P12-T01), then proposes
       the rules.

@@ -312,8 +312,8 @@ def pytest_ini_missing(root: Path) -> bool:
     table = runners.get("pytest") if isinstance(runners, dict) else None
     if not isinstance(table, dict):
         return False
-    named = [*(table.get("cmd") or []), *(table.get("config_files") or [])]
-    return PYTEST_INI in [str(item) for item in named] and not (root / PYTEST_INI).is_file()
+    named = [item for key in ("cmd", "config_files") if isinstance(table.get(key), list) for item in table[key]]
+    return PYTEST_INI in named and not (root / PYTEST_INI).is_file()  # a field not a list: SeamSpec says why (PR #52)
 
 
 def python_at_root(root: Path) -> bool:
@@ -332,8 +332,11 @@ def runner_left_out(root: Path) -> bool:
 
 def pytest_reachable(root: Path) -> bool:
     """Whether the preset's `pytest` would be found once `[runners.pytest]` is on, as SeamSpec looks for it: the
-    project's tool folders, then PATH (`runner_found` for a runner not configured yet)."""
-    local = [str(root / rel) for rel in RUNNER_DIRS if (root / rel).is_dir()]
+    project's tool folders (`.venv` and `venv` left out while a virtualenv is activated, as `runner_found` does), then
+    PATH (`runner_found` for a runner not configured yet; Copilot on PR #52)."""
+    activated = bool(os.environ.get("VIRTUAL_ENV"))
+    local = [str(root / rel) for rel in RUNNER_DIRS
+             if not (activated and rel.split("/")[0] in (".venv", "venv")) and (root / rel).is_dir()]  # fmt: skip
     return shutil.which("pytest", path=os.pathsep.join([*local, os.environ.get("PATH", "")])) is not None
 
 

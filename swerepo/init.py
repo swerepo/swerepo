@@ -4035,7 +4035,8 @@ def apply_seamspec(plan: Plan, root: Path, store: TemplateStore | None = None) -
     if plan.seamspec_propose and ssc.runner_left_out(root):
         # SeamSpec would refuse each one (the trial of 2026-12-09): said once, with the way to add them
         names = ", ".join(f"hygiene/{name}" for name in plan.seamspec_propose)
-        return [*lines, f"Not proposed ({names}): {ssc.NO_RUNNER}. To add them: {joined(runner_steps(root))}"], []
+        steps = joined(runner_steps(root))
+        return [*lines, f"Not proposed ({names}): {ssc.NO_RUNNER}. {runner_note(root)}: {steps}"], []
     for name in plan.seamspec_propose:
         rule = ssc.HYGIENE[name]
         harness = store.get(rule.template).render({})
@@ -4105,22 +4106,45 @@ def install_runner(root: Path) -> list[str]:
     return ["uv sync"]
 
 
-def _setup_switch(root: Path) -> list[str]:
-    """The step onto `swerepo-setup` as `init` would make it, read without fetching (review P12-T03): none when it is
-    checked out; `git switch` when it exists; else cut from the integration branch (`origin/<it>` when the clone has
-    that ref), never from the branch checked out."""
-    setup = branches.SETUP_BRANCH
-    if branches.current_branch(root) == setup:
-        return []
-    if branches.branch_exists(root, setup):
-        return [f"git switch {setup}"]
+def _integration(root: Path) -> tuple[str, list[str]]:
+    """The integration branch, and every branch that takes no commit of its own (the default branch and
+    `protected_branches`), as `.swerepo.toml` records them, else the clone's default branch. Reads only."""
     try:
         state = State.load(root)
     except StateError:
         state = None
     recorded = state.values.get("default_branch") if state else None
     protected = [str(name) for name in (state.github.get("protected_branches") or [])] if state else []
-    integration = branches.integration_branch(branches.default_branch(root, recorded).name, protected)
+    default = branches.default_branch(root, recorded).name
+    return branches.integration_branch(default, protected), branches.protected_branches(default, protected)
+
+
+def runner_waits(root: Path) -> str | None:
+    """The branch of the person's own with uncommitted work on it (`add service`'s, or `update` run on one), when the
+    runner's steps must wait for it to merge: they switch to `swerepo-setup`, and git would carry those files across
+    (Copilot on PR #52). None on `swerepo-setup`, on a protected branch, with nothing uncommitted (the switch is safe
+    then), or in a new repository."""
+    here = branches.current_branch(root)
+    if not _has_commits(root) or here is None or here == branches.SETUP_BRANCH or here in _integration(root)[1]:
+        return None
+    status = subprocess.run(["git", "status", "--porcelain"], cwd=root, capture_output=True, text=True, check=False)
+    return here if status.returncode != 0 or status.stdout.strip() else None
+
+
+def _setup_switch(root: Path) -> list[str]:
+    """The step onto `swerepo-setup` as `init` would make it, read without fetching (review P12-T03): none when it is
+    checked out; `git switch` when it exists; else cut from the integration branch (`origin/<it>` when the clone has
+    that ref), never from the branch checked out. On a branch of the person's own (`runner_waits`), the steps start
+    once it is merged: back to the integration branch, up to date, then `swerepo-setup` from there."""
+    setup = branches.SETUP_BRANCH
+    if branches.current_branch(root) == setup:
+        return []
+    integration = _integration(root)[0]
+    if runner_waits(root):
+        back = f"git switch {shlex.quote(integration)} && git pull"
+        return [back, f"git switch {setup}" if branches.branch_exists(root, setup) else f"git switch -c {setup}"]
+    if branches.branch_exists(root, setup):
+        return [f"git switch {setup}"]
     remote = f"origin/{integration}"
     known = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"refs/remotes/{remote}^{{commit}}"], cwd=root,
                            capture_output=True, check=False).returncode == 0  # fmt: skip
@@ -4132,11 +4156,18 @@ def runner_steps(root: Path) -> list[str]:
     proposes the hygiene rules, one step a line (the trial of 2026-12-09). `init` writes on `swerepo-setup` in a
     repository with commits and carries on there, so the edit is made on that branch first; a new repository
     writes where it is. `seamspec init`, which `init --only seamspec` reruns in a terminal, then adds
-    `.seamspec/pytest.ini`, and `seamspec review` asks the person to approve the runner."""
+    `.seamspec/pytest.ini`, and `seamspec review` asks the person to approve the runner. On a branch of the person's
+    own, they start once it is merged (`runner_waits`)."""
     switch = [] if not _has_commits(root) else _setup_switch(root)
     edit = f"in {ssc.CONFIG}, uncomment the {ssc.RUNNER_TABLE} table (remove the '# ' at the start of its lines)"
     install = [] if ssc.pytest_reachable(root) else install_runner(root)
     return [*switch, edit, *install, "swerepo init --only seamspec (in a terminal)"]
+
+
+def runner_note(root: Path) -> str:
+    """How `init` and `check` introduce the runner's steps: at once, or once the branch checked out is merged."""
+    waits = runner_waits(root)
+    return f"Once {waits} is merged, to add them" if waits else "To add them"
 
 
 def seamspec_steps(root: Path) -> list[str]:

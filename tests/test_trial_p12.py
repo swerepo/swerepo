@@ -143,6 +143,40 @@ class TestNoRunner:
         pytest_bin.write_text("#!/bin/sh\n")
         pytest_bin.chmod(0o755)
         assert not any(step.startswith("uv ") for step in runner_steps(root))
+        other = tmp_path / "elsewhere-venv"
+        other.mkdir()
+        monkeypatch.setenv("VIRTUAL_ENV", str(other))  # another environment activated: SeamSpec skips .venv then
+        assert not ssc.pytest_reachable(root)
+        assert any(step.startswith("uv ") for step in runner_steps(root))  # so the install stays (Copilot on PR #52)
+
+    def test_add_service_on_its_own_branch_leaves_the_runner_until_it_merges(self, tmp_path: Path, monkeypatch, staged):  # noqa: F811
+        """Copilot on PR #52: the steps switched to swerepo-setup over add service's uncommitted files."""
+        FakeSeamspec(tmp_path / "fake-seamspec", monkeypatch)
+        root = services_only(tmp_path / "mono")
+        done = run("init", "--path", str(root), "--only", "docs,ci,seamspec", "--projects", "services/api",
+                   monkeypatch=monkeypatch, given="y\ny\n" + "n\n" * 10)  # fmt: skip
+        assert done.exit_code == 0, done.output
+        merged = (["merge", "-q", "swerepo-setup"], ["branch", "-q", "-d", "swerepo-setup"])
+        for args in (["add", "-A"], ["commit", "-qm", "setup"], ["switch", "-q", "main"], *merged):
+            subprocess.run(["git", *args], cwd=root, check=True)
+        done = run(
+            "add", "service", "billing", "--lang", "python", "--path", str(root), "--yes", monkeypatch=monkeypatch
+        )
+        assert done.exit_code == 0, done.output
+        said = next(line for line in done.output.splitlines() if line.startswith("Not proposed ("))
+        assert (
+            "Once add-service-billing is merged, to add them: git switch main && git pull && "
+            "git switch -c swerepo-setup," in said
+        )
+        before, after = done.output.split("What's left", 1)[1].split("After merging", 1)
+        assert "give SeamSpec its pytest runner" not in before and "git switch swerepo-setup" not in before
+        assert "give SeamSpec its pytest runner, then propose its hygiene rules:" in after
+        assert "git switch main && git pull" in after and "git switch -c swerepo-setup" in after
+        found = findings(root)["seamspec.runner"]["message"]
+        assert "need, once add-service-billing is merged: git switch main && git pull" in found
+        subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+        subprocess.run(["git", "commit", "-qm", "billing"], cwd=root, check=True)
+        assert runner_steps(root)[0] == "git switch -c swerepo-setup main"  # committed: safe to switch at once
 
     def test_a_root_python_project_still_proposes(self, tmp_path: Path, monkeypatch):
         fake = FakeSeamspec(tmp_path / "fake-seamspec", monkeypatch)
@@ -221,6 +255,12 @@ class TestSeamspecsReason:
         assert ssc.runner_configured(tmp_path)
         config.write_text("mode = \n")
         assert ssc.runner_configured(tmp_path)  # unreadable: SeamSpec says so itself
+
+    @pytest.mark.parametrize("field", ["cmd = 42", "config_files = 42", 'cmd = "pytest -c .seamspec/pytest.ini"'])
+    def test_a_field_that_isnt_a_list_is_left_to_seamspec(self, tmp_path: Path, field: str):
+        """Copilot on PR #52: `cmd = 42` raised TypeError while init planned, before SeamSpec could say why."""
+        make(tmp_path, {ssc.CONFIG: f'mode = "enforced"\n[runners.pytest]\n{field}\n'})
+        assert ssc.pytest_ini_missing(tmp_path) is False
 
 
 @pytest.mark.skipif(shutil.which("seamspec") is None, reason="needs the real seamspec on PATH")

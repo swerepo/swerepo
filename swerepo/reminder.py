@@ -123,6 +123,7 @@ def build(
     ask_copilot_release: bool = False,
     approve: list[str] | None = None,
     runner: list[str] | None = None,
+    runner_after: bool = False,
     verify: list[str] | None = None,
     dependency_review: bool = False,
     record: list[str] | None = None,
@@ -137,7 +138,8 @@ def build(
     release branches, in order; `ask_copilot_release`: Copilot is required and no active rule asks for it on the
     first release branch yet, so its first pull request needs the review asked by hand (review P10-D, change B.3).
     `approve`: SeamSpec's steps for the rules it still holds as proposed; `runner`: the steps that give SeamSpec its
-    pytest runner and then propose the hygiene rules, when it has none (no Python project at the root); `verify`: the
+    pytest runner and then propose the hygiene rules, when it has none (no Python project at the root), after the
+    pull request merges when `runner_after` (a branch of the person's own); `verify`: the
     commands that check the setup, `swerepo check` added last; `dependency_review`: CI runs dependency-review, which
     needs GitHub's dependency graph, on before the pull request's first run; `record`: the change's own ADR and
     progress entry (`add service`).
@@ -151,7 +153,7 @@ def build(
     prep = list(dict.fromkeys(before_merge))  # what to add first: the tools CI runs, a first test (finding 2)
     if record and wrote_files:
         prep.append(commands("record the change: its ADR and its progress entry", record))
-    if runner:  # the trial of 2026-12-09: SeamSpec sets a runner up only for a Python project at the root
+    if runner and not runner_after:  # the trial of 2026-12-09: SeamSpec sets a runner up only for a root Python project
         prep.append(commands("give SeamSpec its pytest runner, then propose its hygiene rules", [*runner]))
     if approve:
         prep.append(commands("approve SeamSpec's rules, then refresh the earned spec", [*approve]))
@@ -240,6 +242,9 @@ def build(
         else:
             reminder.after.append(f"{GITHUB_STEP}: {back}{how}")
     reminder.after += [f"by hand: {step}" for step in dict.fromkeys(by_hand)]
+    if runner and runner_after:  # its steps switch branches: after this branch merges (Copilot on PR #52)
+        reminder.after.append(commands("give SeamSpec its pytest runner, then propose its hygiene rules", [*runner]))
+        reminder.after_merge = True
     return reminder
 
 

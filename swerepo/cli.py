@@ -56,6 +56,7 @@ from swerepo.init import (
     repository_private,
     resolve_components,
     runner_steps,
+    runner_waits,
     seamspec_steps,
     write_earned_spec,
 )
@@ -1305,6 +1306,7 @@ def _reminder(
         runner=runner_steps(root)  # SeamSpec set up without a pytest runner: no rule proposed (the trial of 2026-12-09)
         if plan.seamspec_propose and ssc.runner_left_out(root)
         else None,
+        runner_after=runner_waits(root) is not None,  # on a branch of the person's own: once it merges (PR #52)
         verify=plan.verify if {"ci", "agents"} & set(plan.components) else None,  # trials after PR #41, finding 10
         dependency_review="ci" in plan.components and (root / standard.CI_WORKFLOW).is_file(),  # finding 8
         record=record,

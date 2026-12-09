@@ -1787,10 +1787,12 @@ def _seamspec_rules(ctx: Context) -> list[Finding]:
             message = f"{label}: not proposed yet (swerepo init --only seamspec)"
             found.append(_missing(c, item, message, blocking=False))
     if no_runner and any(f.message.endswith("not proposed: SeamSpec has no pytest runner") for f in found):
-        from swerepo.init import joined, runner_steps  # init imports check
+        from swerepo.init import joined, runner_steps, runner_waits  # init imports check
 
         steps = joined(runner_steps(ctx.root))
-        message = f"{ssc.NO_RUNNER}, which SWERepo's hygiene rules need: {steps}"
+        waits = runner_waits(ctx.root)
+        later = f", once {waits} is merged" if waits else ""
+        message = f"{ssc.NO_RUNNER}, which SWERepo's hygiene rules need{later}: {steps}"
         found.append(_missing(c, "seamspec.runner", message, blocking=False, fix=steps))
     waiting = ledger.waiting()
     if waiting:
