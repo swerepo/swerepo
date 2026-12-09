@@ -4013,6 +4013,10 @@ def apply_seamspec(plan: Plan, root: Path, store: TemplateStore | None = None) -
     store = store or TemplateStore()
     state = State.load(root)
     adr_dir = str((state.adopted.get("adr_dir") if state else None) or "docs/adr")
+    if plan.seamspec_propose and ssc.runner_left_out(root):
+        # SeamSpec would refuse each one (the trial of 2026-12-09): said once, with the way to add them
+        names = ", ".join(f"hygiene/{name}" for name in plan.seamspec_propose)
+        return [*lines, f"Not proposed ({names}): {ssc.NO_RUNNER}. To add them: {joined(runner_steps(root))}"], []
     for name in plan.seamspec_propose:
         rule = ssc.HYGIENE[name]
         harness = store.get(rule.template).render({})
@@ -4023,7 +4027,8 @@ def apply_seamspec(plan: Plan, root: Path, store: TemplateStore | None = None) -
         except ValueError:
             rule_id = None
         if not isinstance(rule_id, str):
-            lines.append(f"hygiene/{name}: not proposed (seamspec propose failed)")
+            why = ssc.refused(done.stdout, done.stderr) if done is not None else "SeamSpec didn't run"
+            lines.append(f"hygiene/{name}: not proposed (seamspec propose failed{': ' + why if why else ''})")
             continue
         ids.append(rule_id)
         lines.append(f"hygiene/{name}: proposed as {rule_id}")
@@ -4079,6 +4084,20 @@ def install_runner(root: Path) -> list[str]:
     if ci.missing_tools(root, ".", ["pytest"]):
         return [ci.tools_fix(root, ".", ["pytest"]), *groups, "uv sync"]
     return ["uv sync"]
+
+
+def runner_steps(root: Path) -> list[str]:
+    """What gives SeamSpec its pytest runner when `seamspec init` set none up (no Python project at the root), then
+    proposes the hygiene rules, one step a line (the trial of 2026-12-09). `init` writes on `swerepo-setup` in a
+    repository with commits and carries on there, so the edit is made on that branch first; a new repository
+    writes where it is. `seamspec init`, which `init --only seamspec` reruns in a terminal, then adds
+    `.seamspec/pytest.ini`, and `seamspec review` asks the person to approve the runner."""
+    here = branches.current_branch(root)
+    switch = [] if not _has_commits(root) or here == branches.SETUP_BRANCH else [
+        f"git switch -c {branches.SETUP_BRANCH}"]  # fmt: skip
+    edit = f"in {ssc.CONFIG}, uncomment the {ssc.RUNNER_TABLE} table (remove the '# ' at the start of its lines)"
+    install = [] if ssc.pytest_reachable(root) else install_runner(root)
+    return [*switch, edit, *install, "swerepo init --only seamspec (in a terminal)"]
 
 
 def seamspec_steps(root: Path) -> list[str]:

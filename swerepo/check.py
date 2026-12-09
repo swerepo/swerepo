@@ -1754,6 +1754,7 @@ def _seamspec_rules(ctx: Context) -> list[Finding]:
     adopted = ctx.state.seamspec_adopted if ctx.state else {}
     found = []
     adr_dir = str(ctx.adopted.get("adr_dir") or "docs/adr")
+    no_runner = ssc.runner_left_out(ctx.root)  # the trial of 2026-12-09
     for rule in ssc.HYGIENE.values():
         status, rule_id = ledger.hygiene(rule.name, adopted)
         services = (ssc.indexed_services(ctx.root, list(ctx.state.service_adr_dirs().values()),
@@ -1780,9 +1781,17 @@ def _seamspec_rules(ctx: Context) -> list[Finding]:
         elif status == "adopted-not-locked":
             message = f"{label}: [seamspec.adopted] names {rule_id}, which isn't locked here"
             found.append(_missing(c, item, message, fix="name a locked rule under [seamspec.adopted]"))
+        elif no_runner:  # `init --only seamspec` would fail again: the steps are in seamspec.runner, said once
+            found.append(_missing(c, item, f"{label}: not proposed: SeamSpec has no pytest runner", blocking=False))
         else:
             message = f"{label}: not proposed yet (swerepo init --only seamspec)"
             found.append(_missing(c, item, message, blocking=False))
+    if no_runner and any(f.message.endswith("not proposed: SeamSpec has no pytest runner") for f in found):
+        from swerepo.init import joined, runner_steps  # init imports check
+
+        steps = joined(runner_steps(ctx.root))
+        message = f"{ssc.NO_RUNNER}, which SWERepo's hygiene rules need: {steps}"
+        found.append(_missing(c, "seamspec.runner", message, blocking=False, fix=steps))
     waiting = ledger.waiting()
     if waiting:
         # the earned spec is refreshed after the review, or CI's spec check fails (review P8-T, change 2)

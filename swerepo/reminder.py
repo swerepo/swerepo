@@ -118,6 +118,7 @@ def build(
     release: list[str] | None = None,
     ask_copilot_release: bool = False,
     approve: list[str] | None = None,
+    runner: list[str] | None = None,
     verify: list[str] | None = None,
     dependency_review: bool = False,
     record: list[str] | None = None,
@@ -131,9 +132,11 @@ def build(
     `slug` and `folder`: the repository on GitHub and where to `cd` first, for the merge commands; `release`: the
     release branches, in order; `ask_copilot_release`: Copilot is required and no active rule asks for it on the
     first release branch yet, so its first pull request needs the review asked by hand (review P10-D, change B.3).
-    `approve`: SeamSpec's steps for the rules it still holds as proposed; `verify`: the commands that check the
-    setup, `swerepo check` added last; `dependency_review`: CI runs dependency-review, which needs GitHub's dependency
-    graph, on before the pull request's first run; `record`: the change's own ADR and progress entry (`add service`).
+    `approve`: SeamSpec's steps for the rules it still holds as proposed; `runner`: the steps that give SeamSpec its
+    pytest runner and then propose the hygiene rules, when it has none (no Python project at the root); `verify`: the
+    commands that check the setup, `swerepo check` added last; `dependency_review`: CI runs dependency-review, which
+    needs GitHub's dependency graph, on before the pull request's first run; `record`: the change's own ADR and
+    progress entry (`add service`).
     In order (the trials after PR #41): what to add (the tools CI runs), the change's records, SeamSpec's rules, the
     check, then the commit, push and pull request."""
     kept = protected or [default_branch]
@@ -144,6 +147,8 @@ def build(
     prep = list(dict.fromkeys(before_merge))  # what to add first: the tools CI runs, a first test (finding 2)
     if record and wrote_files:
         prep.append(commands("record the change: its ADR and its progress entry", record))
+    if runner:  # the trial of 2026-12-09: SeamSpec sets a runner up only for a Python project at the root
+        prep.append(commands("give SeamSpec its pytest runner, then propose its hygiene rules", [*runner]))
     if approve:
         prep.append(commands("approve SeamSpec's rules, then refresh the earned spec", [*approve]))
     if verify and wrote_files:
