@@ -36,6 +36,8 @@ class Summary:
     github_applied: list[str] = field(default_factory=list)
     github_left: list[str] = field(default_factory=list)
     lead: str | None = None  # `add service`: what the change is, instead of setting the repository up
+    started: int = 0  # `add service`: the files that start the service, beside SWERepo's own (the first trial, 4)
+    rewritten: int = 0  # `add service`: SWERepo's files rewritten to take the service in (CI, Dependabot)
     decisions: str = "None beyond adopting the SWERepo standard."
 
     def sentences(self) -> str:
@@ -50,6 +52,16 @@ class Summary:
         return f"This sets the repository up to the SWERepo standard with one swerepo init, {where}. It adds {parts}."
 
     def what_changed(self) -> str:
+        if self.lead:  # `add service`: the service's own files, then SWERepo's; editors and SeamSpec were already set
+            lines = [self.sentences(), ""]
+            if self.started:
+                lines.append(f"- The service: {self.started} file(s) that start it, with a first test.")
+            counts = [(self.created, "created"), (self.rewritten, "rewritten"), (self.blocks, "block(s) added")]
+            done = [f"{n} {what}" for n, what in counts if n]
+            if done:
+                lines.append(f"- SWERepo's files: {', '.join(done)}.")
+            lines.append("- Merge it with **Squash and merge**.")
+            return "\n".join(lines)
         lines = [self.sentences(), "", f"- {self.created} file(s) created and {self.blocks} block(s) added."]
         if self.editors:
             lines.append(f"- Editors: {', '.join(self.editors)}.")
@@ -104,7 +116,10 @@ def body(root: Path, summary: Summary, template: str | None, managed: bool) -> s
         decisions = summary.decisions
         return head + "## What changed" + _fill(changed, summary.what_changed()) + "## Decisions and spec" + _fill(
             after, decisions)  # fmt: skip
-    section = f"## What SWERepo set up\n\n{summary.what_changed()}\n"
+    if summary.lead:  # `add service`: the service's change and its ADR, without SWERepo's template too (P12-T05)
+        section = f"## What changed\n\n{summary.what_changed()}\n\n## Decisions and spec\n\n{summary.decisions}\n"
+    else:
+        section = f"## What SWERepo set up\n\n{summary.what_changed()}\n"
     return (text.rstrip("\n") + "\n\n" + section) if text else section
 
 

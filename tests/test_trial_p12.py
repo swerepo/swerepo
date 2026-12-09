@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 from fake_seamspec import FakeSeamspec
 from repo_helpers import commit, git_init, make
+from test_phase12_start import staged  # noqa: F401 (the fixture: starters without uv, go or cargo; review P12-T02)
 from typer.testing import CliRunner
 
 from swerepo import cli as cli_module
@@ -100,9 +101,14 @@ class TestNoRunner:
         root = services_only(tmp_path / "mono")
         run("init", "--path", str(root), "--only", "docs,seamspec", monkeypatch=monkeypatch, given="y\ny\n" + "n\n" * 4)
         config = root / ssc.CONFIG
-        config.write_text(config.read_text() + '\n[runners.pytest]\nharness_dir = ".seamspec/tests"\n')
+        assert not (root / ssc.PYTEST_INI).exists()  # SeamSpec wrote none without the runner
+        preset = '\n[runners.pytest]\nharness_dir = ".seamspec/tests"\nconfig_files = [".seamspec/pytest.ini"]\n'
+        config.write_text(config.read_text() + preset)  # the person uncomments SeamSpec's preset
+        assert ssc.pytest_ini_missing(root)
         done = run("init", "--path", str(root), "--only", "seamspec", monkeypatch=monkeypatch, given="y\n" + "n\n" * 6)
         assert done.exit_code == 0, done.output
+        assert len(fake.ran("init")) == 2, done.output  # rerun, so SeamSpec writes its pytest.ini (review P12-T01)
+        assert (root / ssc.PYTEST_INI).is_file() and not ssc.pytest_ini_missing(root)
         assert len(fake.ran("propose")) == 2, done.output  # adr-index and changelog
         assert "Not proposed (" not in done.output and "has no pytest runner" not in done.output
         assert "seamspec.runner" not in findings(root)
@@ -111,11 +117,21 @@ class TestNoRunner:
         only_git(monkeypatch)
         root = services_only(tmp_path / "mono")
         steps = runner_steps(root)
-        assert steps[0] == "git switch -c swerepo-setup" and EDIT in steps[1]
+        assert steps[0] == "git switch -c swerepo-setup main" and EDIT in steps[1]  # from main, not HEAD (P12-T03)
         assert steps[2] == "uv venv" and steps[3].startswith("uv pip install pytest==")
         assert steps[-1] == "swerepo init --only seamspec (in a terminal)"
         subprocess.run(["git", "switch", "-q", "-c", "swerepo-setup"], cwd=root, check=True)
         assert not runner_steps(root)[0].startswith("git switch")  # init carries on there
+        subprocess.run(["git", "switch", "-q", "main"], cwd=root, check=True)
+        assert runner_steps(root)[0] == "git switch swerepo-setup"  # it exists: never -c again (review P12-T03)
+        subprocess.run(["git", "branch", "-q", "-D", "swerepo-setup"], cwd=root, check=True)
+        subprocess.run(["git", "switch", "-q", "-c", "my-work"], cwd=root, check=True)
+        assert runner_steps(root)[0] == "git switch -c swerepo-setup main"  # never from my-work
+        origin = root / ".git/refs/remotes/origin/main"
+        origin.parent.mkdir(parents=True)
+        origin.write_text(subprocess.run(["git", "rev-parse", "main"], cwd=root, capture_output=True, text=True,
+                                         check=True).stdout)  # fmt: skip
+        assert runner_steps(root)[0] == "git switch -c swerepo-setup origin/main"  # as init cuts it, fetched
         fresh = git_init(tmp_path / "fresh")  # no commits: init writes where it is
         assert EDIT in runner_steps(fresh)[0]
 
@@ -178,6 +194,22 @@ class TestSeamspecsReason:
     def test_the_reason_is_one_line(self, stdout: str, stderr: str, said: str):
         assert ssc.refused(stdout, stderr) == said
 
+    def test_the_reason_prefers_seamspecs_own_line_and_names_no_path(self, tmp_path: Path):
+        """Review P12-T06: a config error ends in pydantic's details and a link, and SeamSpec's lines may hold paths."""
+        stderr = (f"seamspec: invalid .seamspec/config.toml at {tmp_path}/.seamspec/config.toml: 1 validation error\n"
+                  "runners.pytest.cmd\n  Field required\n"
+                  "    For further information visit https://errors.pydantic.dev/2/v/missing\n")  # fmt: skip
+        said = ssc.refused("", stderr, tmp_path)
+        assert said.startswith("invalid .seamspec/config.toml at <folder>/.seamspec/config.toml")
+        assert str(tmp_path) not in said and str(Path.home()) not in said
+        assert len(ssc.refused(json.dumps({"message": "x" * 500}), "")) == 200
+
+    def test_a_folder_named_requirements_txt_is_no_python_project(self, tmp_path: Path):
+        (tmp_path / "requirements.txt").mkdir()
+        assert not ssc.python_at_root(tmp_path)
+        (tmp_path / "requirements-dev.txt").write_text("pytest\n")
+        assert ssc.python_at_root(tmp_path)
+
     def test_runner_configured_reads_only_the_table(self, tmp_path: Path):
         config = tmp_path / ssc.CONFIG
         assert ssc.runner_configured(tmp_path)  # no file: SeamSpec says so itself
@@ -217,3 +249,136 @@ class TestTheRealSeamspec:
         commit(root, "start")
         self.seamspec_init(root, tmp_path / "home")
         assert ssc.runner_configured(root)
+        assert (root / ssc.PYTEST_INI).is_file() and not ssc.pytest_ini_missing(root)
+
+    def test_uncommenting_the_preset_needs_seamspec_init_again_for_its_pytest_ini(self, tmp_path: Path):
+        """Review P12-T01, against the real SeamSpec: the preset names `.seamspec/pytest.ini`, which only
+        `seamspec init` writes, so `swerepo init --only seamspec` reruns it."""
+        root = services_only(tmp_path / "mono")
+        self.seamspec_init(root, tmp_path / "home")
+        config = root / ssc.CONFIG
+        text = config.read_text()
+        start = text.index("# [runners.pytest]")
+        end = text.index("\n#\n", start)
+        block = "\n".join(line[2:] if line.startswith("# ") else line for line in text[start:end].splitlines())
+        config.write_text(text[:start] + block + text[end:])
+        assert ssc.runner_configured(root) and ssc.pytest_ini_missing(root)
+        self.seamspec_init(root, tmp_path / "home")
+        assert not ssc.pytest_ini_missing(root)
+
+
+class TestAddServicePullRequest:
+    def test_the_decisions_section_names_the_adr_as_a_step_still_to_take(self, tmp_path: Path, monkeypatch, staged):  # noqa: F811
+        """The first trial, finding 4: with SWERepo's pull-request template, `add service`'s description said
+        "Its ADR: `swerepo adr new …`", a command where a record belongs, written before the ADR exists."""
+        from fake_gh import FakeGh
+        from fake_seamspec import no_seamspec
+
+        no_seamspec(monkeypatch)
+        FakeGh(tmp_path / "fake-gh", monkeypatch)  # never the real gh, nor the network
+        monkeypatch.setattr(cli_module, "_interactive", lambda: False)
+        root = git_init(tmp_path / "shop")
+        make(root, {"services/api/pyproject.toml": SERVICE})
+        subprocess.run(["git", "-C", str(root), "remote", "add", "origin", "git@github.com:acme/shop.git"], check=True)
+        args = ["--projects", "services/api", "--only", "docs,agents,ci,github", "--editors", "none", "--yes"]
+        done = CliRunner().invoke(app, ["init", "--path", str(root), *args])
+        assert done.exit_code == 0, done.output
+        assert (root / ".github/pull_request_template.md").is_file()
+        commit(root, "set up")
+        done = CliRunner().invoke(app, ["add", "service", "billing", "--lang", "python", "--path", str(root), "--yes"])
+        assert done.exit_code == 0, done.output
+        body = (root / ".git/swerepo/pr-body.md").read_text()
+        decisions = body.split("## Decisions and spec", 1)[1]
+        assert 'Its ADR, still to write before merging: `swerepo adr new "Add the billing service"`' in decisions
+        assert "Editors:" not in body and "SeamSpec set up" not in body
+
+
+class TestOwnBranch:
+    def test_init_from_a_branch_of_ones_own_says_that_branch_is_left_behind(self, tmp_path: Path, monkeypatch):
+        """The second trial, finding 10: `init` always cuts swerepo-setup from the default branch, so an edit committed
+        on the branch checked out was silently left out."""
+        from fake_seamspec import no_seamspec
+
+        no_seamspec(monkeypatch)
+        root = git_init(tmp_path / "app")
+        make(root, {"pyproject.toml": ROOT_PROJECT})
+        commit(root, "start")
+        subprocess.run(["git", "-C", str(root), "switch", "-q", "-c", "my-work"], check=True)
+        make(root, {"notes.md": "mine\n"})
+        commit(root, "my edit")
+        done = run("init", "--path", str(root), "--only", "docs", monkeypatch=monkeypatch, given="y\ny\n" + "n\n" * 4)
+        assert done.exit_code == 0, done.output
+        assert ("You're on my-work: swerepo-setup is cut from main, never from my-work, so what is committed only on "
+                "my-work won't be in it.") in done.output  # fmt: skip
+        here = subprocess.run(["git", "-C", str(root), "branch", "--show-current"], capture_output=True, text=True)
+        assert here.stdout.strip() == "swerepo-setup" and not (root / "notes.md").exists()  # as it says: from main
+
+    def test_from_the_default_branch_it_says_nothing_more(self, tmp_path: Path, monkeypatch):
+        from fake_seamspec import no_seamspec
+
+        no_seamspec(monkeypatch)
+        root = git_init(tmp_path / "app")
+        make(root, {"pyproject.toml": ROOT_PROJECT})
+        commit(root, "start")
+        done = run("init", "--path", str(root), "--only", "docs", monkeypatch=monkeypatch, given="y\n" + "n\n" * 4)
+        assert done.exit_code == 0, done.output
+        assert "You're on" not in done.output
+
+
+class TestWording:
+    def test_a_login_for_the_security_contact_is_told_github_is_the_word(self):
+        """The first trial, finding 1: a GitHub login was refused without saying `github` is the answer for GitHub's
+        private reporting."""
+        from swerepo.init import contact_problem
+
+        said = contact_problem("@octocat", False)
+        assert said is not None and said.startswith("'@octocat' isn't one of the answers.")
+        assert "Give 'github' for GitHub's private vulnerability reporting (the word itself, not a login)" in said
+        assert contact_problem("github", False) is None and contact_problem("placeholder", False) is None
+
+    def test_a_private_repository_is_never_told_to_give_github(self):
+        """Review P12-T04: on a private repository the refusal suggested 'github', which the next answer refused."""
+        from swerepo.init import PRIVATE_GITHUB, contact_problem
+
+        said = contact_problem("@octocat", True)
+        assert said is not None and "Give 'github'" not in said
+        assert "Give an email address, a link (https://…) or 'placeholder' ('github' is only for public" in said
+        assert contact_problem("github", True) == PRIVATE_GITHUB
+
+    def test_the_two_words_in_any_case(self, tmp_path: Path, monkeypatch):
+        """Review P12-T04: `GitHub` was refused as not one of the answers."""
+        from swerepo.init import contact_problem, contact_word
+
+        assert contact_word("GitHub") == "github" and contact_word("Placeholder") == "placeholder"
+        assert contact_word("Security@Example.com") == "Security@Example.com"
+        assert contact_problem("GitHub", False) is None and contact_problem("PLACEHOLDER", True) is None
+        monkeypatch.setattr(cli_module, "repository_private", lambda root: False)
+        monkeypatch.setattr(cli_module.typer, "prompt", lambda *args, **kwargs: "GitHub")
+        assert cli_module._ask_contact(git_init(tmp_path / "app")) == "github"  # taken at once, as SECURITY.md reads it
+
+
+class TestNewRepository:
+    def build(self, **given):
+        from swerepo import reminder
+
+        values = {"command": "init", "default_branch": "main", "branch": "main", "has_commits": False,
+                  "github_remote": False, "gh_ready": True, "github_waits": True, "interactive": True,
+                  "before_merge": [], "by_hand": [], "asides": []}  # fmt: skip
+        return "\n".join(reminder.build(**{**values, **given}).render())
+
+    def test_the_create_command_runs_as_given(self):
+        """The first trial, finding 3: `gh repo create --source . --push` has no visibility, which gh requires once
+        it's given flags, so the step failed as written."""
+        lines = self.build()
+        assert "gh repo create --source . --remote origin --private --push" in lines
+        assert "gh repo create --source . --push" not in lines and "--public instead of --private" in lines
+
+    def test_github_s_settings_right_after_the_push_before_dependabot_s_first_pull_requests(self):
+        """The second trial, finding 9: Dependabot opened four pull requests about a minute after the first push, and
+        each failed dependency-review until `init --only github` turned Dependabot alerts (and the graph) on."""
+        lines = self.build(dependency_review=True)
+        step = "right after the push, before Dependabot's first pull requests run CI: swerepo init --only github"
+        assert step in lines
+        assert "if Dependabot opened pull requests before that, their dependency-review failed: re-run" in lines
+        assert lines.index("gh repo create") < lines.index("right after the push")
+        assert "Dependabot's first pull requests" not in self.build()  # no dependency-review in CI: as before

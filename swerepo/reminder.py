@@ -16,6 +16,10 @@ from dataclasses import dataclass, field
 from typing import Any
 
 GITHUB_STEP = "apply GitHub's settings (rulesets, merge settings, Dependabot and the security settings)"
+# a new repository on GitHub, as `gh` takes it from a script: --source needs a visibility (the first trial, finding 3)
+NEW_REPOSITORY = "gh repo create --source . --remote origin --private --push"
+PUBLIC_ON_FREE = "--public instead of --private on GitHub Free, where rulesets need a public repository"
+RERUN = "re-run their failed jobs (each pull request's Checks tab, or gh run rerun <run-id> --failed)"
 # what each GitHub change is called in a step, in the order they're applied (review P8-R05; Phase 9)
 GITHUB_NAMES = {"ruleset": "the ruleset", "ruleset-release": "the release ruleset", "settings": "merge settings",
                 "alerts": "Dependabot alerts", "security_updates": "Dependabot security updates",
@@ -165,7 +169,8 @@ def build(
         if github_remote or has_origin:  # an empty repository already set as origin (review P8-S05)
             reminder.before.append(f"push it: git push -u origin {shlex.quote(default_branch)}")
         else:
-            reminder.before.append("create the repository and push: gh repo create --source . --push")
+            # gh needs a visibility once --source is given (the first trial, finding 3)
+            reminder.before.append(f"create the repository and push it ({PUBLIC_ON_FREE}): {NEW_REPOSITORY}")
     else:
         reminder.before += prep
         if branch is None or branch in kept:
@@ -225,6 +230,13 @@ def build(
         if github_remote and not gh_ready:
             reminder.after.append(f"{GITHUB_STEP}, with gh installed and logged in (gh auth login): "
                                   "swerepo init --only github")  # fmt: skip
+        elif reminder.new_repository and dependency_review:
+            # Dependabot's first pull requests open within minutes of the first push, and their dependency-review
+            # fails until Dependabot alerts turn the dependency graph on (the second trial, finding 9)
+            reminder.after.append(f"{GITHUB_STEP}, right after the push, before Dependabot's first pull requests run "
+                                  f"CI: {how}")  # fmt: skip
+            reminder.after.append(f"if Dependabot opened pull requests before that, their dependency-review failed: "
+                                  f"{RERUN}")  # fmt: skip
         else:
             reminder.after.append(f"{GITHUB_STEP}: {back}{how}")
     reminder.after += [f"by hand: {step}" for step in dict.fromkeys(by_hand)]
@@ -242,8 +254,7 @@ def _first_push(default_branch: str, integration: str, push: str, target: str,
         runs.append(f"git push -u origin {target}")
     runs.append(f"git push -u origin {push}")
     runs = [inside(run) for run in runs]
-    label = (f"put it on GitHub, {default_branch} first so it stays the default branch (--public instead of --private "
-             "on GitHub Free, where rulesets need a public repository)")  # fmt: skip
+    label = f"put it on GitHub, {default_branch} first so it stays the default branch ({PUBLIC_ON_FREE})"
     return [commands(label, runs)]
 
 

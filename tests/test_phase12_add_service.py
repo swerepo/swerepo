@@ -33,7 +33,10 @@ def test_the_menu_starts_a_monorepo_and_prints_the_command_it_equals(tmp_path, s
     done = CliRunner().invoke(app, ["init", "--path", str(root), *ONLY], input=answers)
     assert done.exit_code == 0, done.output
     equals = "swerepo init --start services/orders=python --start services/pay=go --go-module shop --service-docs"
-    assert f"The command these answers equal: {equals}" in done.output
+    assert "usually the repository's address without https://, such as github.com/<owner>/<repository>" in done.output
+    assert f"The start menu's answers as flags: {equals}" in done.output
+    last = done.output.rstrip().splitlines()[-1]  # said again at the end, as only the menu's answers (first trial, 2)
+    assert last == f"The start menu's answers as flags (later questions are asked each time): {equals}"
     state = _state(root)
     assert state["projects"]["listed"] == ["services/orders", "services/pay"]
     assert state["projects"]["service_docs"] is True and state["projects"]["services_folder"] == "services"
@@ -48,7 +51,7 @@ def test_the_menu_asks_again_and_refuses_a_missing_tool(tmp_path, staged, termin
     done = CliRunner().invoke(app, ["init", "--path", str(root), *ONLY], input=answers)
     assert done.exit_code == 0, done.output
     assert "1, 2 or 3" in done.output and "go (not installed)" in done.output and "go isn't installed" in done.output
-    assert "The command these answers equal: swerepo init --start rust" in done.output
+    assert "The start menu's answers as flags: swerepo init --start rust" in done.output
     assert (root / "Cargo.toml").is_file()
 
 
@@ -137,6 +140,12 @@ def test_add_service_opens_its_own_pull_request_and_records_before_the_commit(tm
     assert "Title: Add the billing service" in done.output
     assert "This adds the billing service (Rust) in services/billing, on the branch add-service-billing." in done.output
     assert "--title 'Add the billing service'" in done.output and "SWERepo standard" not in done.output
+    body = (root / ".git/swerepo/pr-body.md").read_text()  # its own, not init's (the first trial, finding 4)
+    assert "- The service: " in body and "file(s) that start it, with a first test." in body
+    assert "- SWERepo's files: 3 rewritten." in body and "Editors:" not in body and "SeamSpec set up" not in body
+    # no SWERepo template here: still its own headings and its ADR step (review P12-T05)
+    assert body.startswith("## What changed\n") and "## What SWERepo set up" not in body
+    assert 'Its ADR, still to write before merging: `swerepo adr new "Add the billing service"`' in body
     record = done.output.index('swerepo adr new "Add the billing service"')
     assert record < done.output.index('swerepo progress new "Add the billing service"') < done.output.index(
         "review and commit on add-service-billing")  # fmt: skip

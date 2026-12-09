@@ -43,15 +43,19 @@ monorepos without a root project too; that wasn't checked.
    then propose its hygiene rules".
 3. **The steps**, checked by hand in a copy of the trial repository (the four rules then proposed, and their 22 tests
    passed with no root project):
-   1. `git switch -c swerepo-setup`, when the repository has commits and isn't already on it (`init` always writes
-      there, and carries on when it's checked out);
+   1. onto `swerepo-setup`, when the repository has commits and isn't already on it (`init` always writes there, and
+      carries on when it's checked out): `git switch swerepo-setup` when it exists, else `git switch -c swerepo-setup`
+      from the integration branch (`origin/<it>` when the clone has it), never from the branch checked out (review
+      P12-T03);
    2. uncomment the `[runners.pytest]` table in `.seamspec/config.toml`;
    3. `uv venv` and `uv pip install pytest==<pin> pytest-xdist==<pin>`, unless SeamSpec would already find `pytest`;
-   4. `swerepo init --only seamspec`, in a terminal: it reruns `seamspec init`, which adds `.seamspec/pytest.ini` once
-      the runner is on, then proposes the rules.
+   4. `swerepo init --only seamspec`, in a terminal: it reruns `seamspec init` whenever `[runners.pytest]` names
+      `.seamspec/pytest.ini` and the file isn't there (only `seamspec init` writes it; review P12-T01), then proposes
+      the rules.
 4. **`check`** says "not proposed: SeamSpec has no pytest runner" for each hygiene rule, and gives the steps once, in
    a new warning `seamspec.runner`. It no longer suggests `swerepo init --only seamspec` while there's no runner.
-5. **Any refused proposal shows SeamSpec's own reason** (the `message` of its JSON answer, else its last line):
+5. **Any refused proposal shows SeamSpec's own reason** (the `message` of its JSON answer, else its last
+   `seamspec:` line, else its last line; no machine path, at most 200 characters; review P12-T06):
    `not proposed (seamspec propose failed: <reason>)`.
 6. **A root Python project without the runner** is someone's own edit of the config, not SeamSpec's gap: SWERepo
    proposes as before, and SeamSpec's refusal says why (point 5). Two locked rules (`inv_c45b7540`, `inv_022998a0`)

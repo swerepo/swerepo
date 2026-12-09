@@ -9,8 +9,10 @@
 - The steps were checked by hand in a copy of the trial repository: on `swerepo-setup`, with the runner uncommented and a root `.venv` with pytest, `init --only seamspec` proposed the four rules, and their 22 tests passed.
 - The tests' fake `seamspec` now sets the runner up only for a Python project at the root and refuses proposals without it, as SeamSpec does; two tests run the real `seamspec init` to keep the fake honest. 13 new tests in `tests/test_trial_p12.py`.
 - `SWEREPO-SPEC.md` §6.8 and §13 no longer promise the rules simply run without a root Python project; revision 0.28 gains item 3.
+- The other trial findings (ADR-20261209-a596): the security contact's refusal names `github`; the menu's answers are labelled as only the menu's; a new repository's `gh repo create` has a visibility and GitHub's settings come right after the push, before Dependabot's first pull requests; `add service`'s description counts its own files and names its ADR as a step; the Go module question explains a module path; `init` from a branch of your own says that branch is left out. Tests in `tests/test_trial_p12.py` and the existing ones they changed.
 
 ## Next
 
-- The other findings from both trials (wording and "What's left"), in this pull request or the next, before the 0.5.0 release.
+- Push this branch and open its pull request, then the 0.5.0 release.
+- Not done: a warning for template text left in a new ADR, progress entry or spec (offered, not decided); path-filtered CI per service (0.6).
 - SeamSpec: a runner without a root project (`seamspec init --runner pytest`, or detecting Python projects below the root), in the owner's monorepo work; then `init` passes it and the manual steps go away.

@@ -297,11 +297,30 @@ def runner_configured(root: Path) -> bool:
     return isinstance(runners, dict) and isinstance(runners.get("pytest"), dict)
 
 
+PYTEST_INI = ".seamspec/pytest.ini"
+
+
+def pytest_ini_missing(root: Path) -> bool:
+    """Whether `[runners.pytest]` names SeamSpec's own `.seamspec/pytest.ini` (in its command or its config files)
+    and the file isn't there: the runner was turned on by hand after `seamspec init` ran without it, and only
+    `seamspec init` writes the file (review P12-T01). False when the config can't be read."""
+    try:
+        config = tomllib.loads((root / CONFIG).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return False
+    runners = config.get("runners")
+    table = runners.get("pytest") if isinstance(runners, dict) else None
+    if not isinstance(table, dict):
+        return False
+    named = [*(table.get("cmd") or []), *(table.get("config_files") or [])]
+    return PYTEST_INI in [str(item) for item in named] and not (root / PYTEST_INI).is_file()
+
+
 def python_at_root(root: Path) -> bool:
     """Whether SeamSpec 0.1's `init` sees a Python project at the root, the one case it sets its pytest runner up for
     (`runners.detect`: a `pyproject.toml`, `setup.py`, `setup.cfg` or `requirements*.txt`)."""
     names = ("pyproject.toml", "setup.py", "setup.cfg")
-    return any((root / name).is_file() for name in names) or any(root.glob("requirements*.txt"))
+    return any((root / name).is_file() for name in names) or any(p.is_file() for p in root.glob("requirements*.txt"))
 
 
 def runner_left_out(root: Path) -> bool:
@@ -318,17 +337,24 @@ def pytest_reachable(root: Path) -> bool:
     return shutil.which("pytest", path=os.pathsep.join([*local, os.environ.get("PATH", "")])) is not None
 
 
-def refused(stdout: str, stderr: str) -> str:
-    """SeamSpec's own reason for refusing a command, in one line: the `message` of its JSON answer, else the last line
-    it wrote (`seamspec: ...`), else empty."""
+def refused(stdout: str, stderr: str, root: Path | None = None) -> str:
+    """SeamSpec's own reason for refusing a command, in one line of at most 200 characters, with no machine path in
+    it: the `message` of its JSON answer, else its last `seamspec: ` line (a config error ends in pydantic's details
+    and a link), else the last line it wrote, else empty (review P12-T06)."""
+    from swerepo.start import _scrub  # the same scrub as the starters' errors (review P12-F03)
+
     try:
         data = json.loads(stdout)
     except ValueError:
         data = None
     if isinstance(data, dict) and isinstance(data.get("message"), str) and data["message"].strip():
-        return " ".join(data["message"].split())
-    said = [line.strip() for line in (stderr + "\n" + stdout).splitlines() if line.strip()]
-    return said[-1].removeprefix("seamspec: ") if said else ""
+        said = " ".join(data["message"].split())
+    else:
+        lines = [line.strip() for line in (stderr + "\n" + stdout).splitlines() if line.strip()]
+        own = [line for line in lines if line.startswith("seamspec: ")]
+        said = (own or lines or [""])[-1].removeprefix("seamspec: ")
+    said = _scrub(said, root)
+    return said if len(said) <= 200 else said[:199] + "…"
 
 
 # where SeamSpec 0.1.2 looks for a runner's command before PATH, in its order (`verifier.LOCAL_BIN_DIRS`)

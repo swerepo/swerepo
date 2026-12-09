@@ -11,6 +11,12 @@ All notable changes to this project are documented here. The format is based on 
 - **`swerepo add service [NAME] --lang …`** adds a service to a repository already set up, on a branch of its own.
 - **SeamSpec without a Python project:** the locked rules run in a root `.venv`; `hygiene/ci-tests@3` accepts `go test` and `cargo test`, and `hygiene/privacy@2` allows `Cargo.toml`'s authors. SeamSpec 0.1 sets up no pytest runner there, so `init` proposes no hygiene rule and says why, and `init` and `check` give the four steps that turn the runner on. A proposal SeamSpec refuses now shows SeamSpec's reason.
 
+### Fixed
+
+- A new repository's "What's left" gave `gh repo create --source . --push`, which `gh` refuses without a visibility: it now gives `gh repo create --source . --remote origin --private --push` (`--public` on GitHub Free), and says to apply GitHub's settings right after the push, before Dependabot's first pull requests fail `dependency-review`.
+- `swerepo add service`'s pull request description no longer reads like `init`'s: it counts the service's own files and SWERepo's, leaves out the editors and SeamSpec, and names its ADR as a step still to take.
+- Clearer questions and messages: the security contact's refusal says `github` is the word for GitHub's private reporting; the Go module question says what a module path is; the start menu's answers are labelled as only the menu's; and `init` run from a branch of your own says that branch's commits won't be in `swerepo-setup`.
+
 ### Changed
 
 - `.gitignore`'s block (`security/gitignore@3`) adds `target/`, `*.test` and `coverage.out` where a Go or Rust project exists; a Python repository keeps `@2`.

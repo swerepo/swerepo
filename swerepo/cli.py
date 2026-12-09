@@ -48,6 +48,7 @@ from swerepo.init import (
     code_owner_refusal,
     contact_default,
     contact_problem,
+    contact_word,
     git_init,
     joined,
     make_plan,
@@ -221,13 +222,18 @@ def _ask_contact(root: Path) -> str:
     default = contact_default(root, private)
     typer.echo(CONTACT_HELP)
     while True:
-        answer = typer.prompt("Security contact", default=default).strip()
+        answer = contact_word(typer.prompt("Security contact", default=default).strip())  # GitHub: github (P12-T04)
         problem = contact_problem(answer, private)
         if problem is None:
             return answer
         typer.echo(problem)
 
 
+GO_MODULE_ASK = (
+    "Go names a module by where its code lives: usually the repository's address without https://, "
+    "such as github.com/<owner>/<repository>. With no GitHub remote yet, the default is this folder's "
+    "name, which builds and tests the same but can't be fetched by others; change it in go.mod later."
+)
 PROTECTED_HELP = ("github: the branch pull requests merge into, then release branches, comma-separated "
                   "(develop,release), or none for the default branch alone; each is protected once swerepo-ci.yml "
                   "is on it.")  # fmt: skip
@@ -632,8 +638,10 @@ def _init(
             )  # change F, points 18 to 24: the answers become flags
             if answers is not None:
                 start_specs, service_docs, go_module, services_folder, equals = answers
-                typer.echo(f"The command these answers equal: {equals}")
-                after = [*(after or []), f"The command these answers equal: {equals}"]
+                typer.echo(f"The start menu's answers as flags: {equals}")
+                # said again at the end, as what it is: only the menu's answers (the first trial, finding 2)
+                after = [*(after or []), f"The start menu's answers as flags (later questions are asked each time): "
+                                         f"{equals}"]  # fmt: skip
         steps = _plan_starts(path, start_specs, go_module, resolve_components(components, skipped))
         to_start = [step for step in steps if not step.exists]
         listed, listed_after = _start_listed(path, listed, steps)
@@ -737,7 +745,7 @@ def _init(
     finally:
         if setup is not None:
             setup.leave()
-    pull = _pull_request(plan, path, service)
+    pull = _pull_request(plan, path, service, started=sum(len(done.files) for done in started))
     reminder = _reminder(plan, path, setup, interactive=interactive, declined=declined_github,
                          pr_command=pull["command"] if pull else None,
                          record=service.record() if service and "docs" in plan.components else None)  # fmt: skip
@@ -882,6 +890,7 @@ def _start_menu(
     go_module = None
     if any(spec.rpartition("=")[2] == "go" for spec in specs) and github.repository(root) is None:
         label = "Go module path" if choice == "1" else "Go module prefix (each service's is <prefix>/<folder>)"
+        typer.echo(GO_MODULE_ASK)  # the second trial, finding 8: what to type, and what the default means
         while go_module is None:
             answer = typer.prompt(label, default=starting.default_module_prefix(root)).strip().rstrip("/")
             go_module = answer if starting.valid_module(answer) else None
@@ -1102,6 +1111,10 @@ class _Setup:
         integration = branches.integration_branch(self.default)
         where = f"origin/{integration}" if branches.has_remote(self.root) else integration
         question = f"Create {self.branch} from {where} and switch to it?"
+        here = branches.current_branch(self.root)
+        if here and here not in (integration, self.default, self.branch):  # the second trial, finding 10
+            typer.echo(f"You're on {here}: {self.branch} is cut from {where}, never from {here}, so what is committed "
+                       f"only on {here} won't be in it.", err=self.as_json)  # fmt: skip
         if self.interactive and not typer.confirm(question, default=True):
             return False
         cut_from = branches.base(self.root, integration, named=self.named)
@@ -1188,7 +1201,7 @@ class _Service:
         return [f'swerepo adr new "{self.title}"', f'swerepo progress new "{self.title}"']
 
 
-def _pull_request(plan, path: Path, service: _Service | None = None) -> dict[str, Any] | None:
+def _pull_request(plan, path: Path, service: _Service | None = None, started: int = 0) -> dict[str, Any] | None:
     """Change 7 (review P8-R, option C; P8-R11): after `init` wrote files in a repository with commits and a GitHub
     remote, the pull request's description is written into git's own folder and one ready command opens it, so `gh`
     asks nothing. SWERepo never commits, pushes or opens it itself (ADR-20261201-8142)."""
@@ -1223,8 +1236,10 @@ def _pull_request(plan, path: Path, service: _Service | None = None) -> dict[str
             labels[n] for n in labels if n not in plan.github_done and (n in plan.github_left or n in plan.github_apply)
         ],  # fmt: skip
         lead=service.lead if service else None,
-        decisions=(
-            f"Its ADR: `{service.record()[0]}`."
+        started=started if service else 0,
+        rewritten=sum(1 for a in plan.changes if a.verb in ("rewrite", "merge")) if service else 0,  # P12-T05
+        decisions=(  # written before the ADR is: a step, never a command posing as the record (the first trial, 4)
+            f"Its ADR, still to write before merging: `{service.record()[0]}`, then name it here."
             if service and "docs" in plan.components  # review P12-F06
             else "None recorded here."
             if service

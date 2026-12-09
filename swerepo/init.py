@@ -20,6 +20,7 @@ import datetime
 import difflib
 import json
 import re
+import shlex
 import subprocess
 import tomllib
 from collections.abc import Callable
@@ -1789,12 +1790,26 @@ def contact_text(contact: str) -> str:
 
 def contact_problem(contact: str, private: bool | None) -> str | None:
     """Why an answer to the security contact question can't be used, or None: it must be `github`, `placeholder`, an
-    email address or an https link, and `github` only where GitHub's private reporting exists (a public repository)."""
+    email address or an https link, and `github` only where GitHub's private reporting exists (a public repository).
+    The two words are taken in any case (`contact_word`)."""
+    contact = contact_word(contact)
     if contact == "github":
         return PRIVATE_GITHUB if private is True else None
     if contact == "placeholder" or _CONTACT_EMAIL.fullmatch(contact) or _CONTACT_LINK.fullmatch(contact):
         return None
-    return "give 'github', an email address, a link (https://…) or 'placeholder'"
+    if private is True:  # never suggest the answer the next line refuses (review P12-T04)
+        return (f"'{contact}' isn't one of the answers. Give an email address, a link (https://…) or 'placeholder' "
+                "('github' is only for public repositories)")  # fmt: skip
+    login = " (the word itself, not a login)" if contact.lstrip("@") and " " not in contact else ""
+    return (
+        f"'{contact}' isn't one of the answers. Give 'github' for GitHub's private vulnerability reporting{login}, "
+        "an email address, a link (https://…) or 'placeholder'"
+    )  # the first trial (2026-12-09), finding 1
+
+
+def contact_word(contact: str) -> str:
+    """`github` and `placeholder` in any case (`GitHub`), as SECURITY.md takes them; anything else unchanged."""
+    return contact.lower() if contact.lower() in ("github", "placeholder") else contact
 
 
 def repository_private(root: Path) -> bool | None:
@@ -2989,6 +3004,10 @@ def _seamspec(
     elif ctx.state is not None and set(ssc.own_hosts(hosts)) - set(_seamspec_basis(ctx)):
         # an editor SeamSpec hasn't set up yet (--editors): it sets it up too (P8-A01, P8-A08, PR #23 review)
         run_args = ssc.init_args(first=False, ci="ci" in chosen, hosts=hosts)
+    elif ssc.pytest_ini_missing(ctx.root):
+        # the runner turned on by hand (ADR-20261208-445f's steps): only `seamspec init` writes the pytest.ini its
+        # command reads (review P12-T01)
+        run_args = ssc.init_args(first=False, ci="ci" in chosen, hosts=hosts)
     if run_args is not None:
         plan.seamspec_hosts = ssc.own_hosts(hosts)
         shown = " ".join(["seamspec", *run_args])
@@ -4027,7 +4046,7 @@ def apply_seamspec(plan: Plan, root: Path, store: TemplateStore | None = None) -
         except ValueError:
             rule_id = None
         if not isinstance(rule_id, str):
-            why = ssc.refused(done.stdout, done.stderr) if done is not None else "SeamSpec didn't run"
+            why = ssc.refused(done.stdout, done.stderr, root) if done is not None else "SeamSpec didn't run"
             lines.append(f"hygiene/{name}: not proposed (seamspec propose failed{': ' + why if why else ''})")
             continue
         ids.append(rule_id)
@@ -4086,15 +4105,35 @@ def install_runner(root: Path) -> list[str]:
     return ["uv sync"]
 
 
+def _setup_switch(root: Path) -> list[str]:
+    """The step onto `swerepo-setup` as `init` would make it, read without fetching (review P12-T03): none when it is
+    checked out; `git switch` when it exists; else cut from the integration branch (`origin/<it>` when the clone has
+    that ref), never from the branch checked out."""
+    setup = branches.SETUP_BRANCH
+    if branches.current_branch(root) == setup:
+        return []
+    if branches.branch_exists(root, setup):
+        return [f"git switch {setup}"]
+    try:
+        state = State.load(root)
+    except StateError:
+        state = None
+    recorded = state.values.get("default_branch") if state else None
+    protected = [str(name) for name in (state.github.get("protected_branches") or [])] if state else []
+    integration = branches.integration_branch(branches.default_branch(root, recorded).name, protected)
+    remote = f"origin/{integration}"
+    known = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"refs/remotes/{remote}^{{commit}}"], cwd=root,
+                           capture_output=True, check=False).returncode == 0  # fmt: skip
+    return [f"git switch -c {setup} {shlex.quote(remote if known else integration)}"]
+
+
 def runner_steps(root: Path) -> list[str]:
     """What gives SeamSpec its pytest runner when `seamspec init` set none up (no Python project at the root), then
     proposes the hygiene rules, one step a line (the trial of 2026-12-09). `init` writes on `swerepo-setup` in a
     repository with commits and carries on there, so the edit is made on that branch first; a new repository
     writes where it is. `seamspec init`, which `init --only seamspec` reruns in a terminal, then adds
     `.seamspec/pytest.ini`, and `seamspec review` asks the person to approve the runner."""
-    here = branches.current_branch(root)
-    switch = [] if not _has_commits(root) or here == branches.SETUP_BRANCH else [
-        f"git switch -c {branches.SETUP_BRANCH}"]  # fmt: skip
+    switch = [] if not _has_commits(root) else _setup_switch(root)
     edit = f"in {ssc.CONFIG}, uncomment the {ssc.RUNNER_TABLE} table (remove the '# ' at the start of its lines)"
     install = [] if ssc.pytest_reachable(root) else install_runner(root)
     return [*switch, edit, *install, "swerepo init --only seamspec (in a terminal)"]
