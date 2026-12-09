@@ -16,7 +16,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from swerepo import __version__, branches, ci, github, merge, privacy, rebuild, standard
+from swerepo import __version__, branches, ci, github, merge, privacy, rebuild, reminder, standard
 from swerepo import seamspec_component as ssc
 from swerepo import spec as specs
 from swerepo.blocks import file_fingerprint, inside
@@ -1354,6 +1354,9 @@ def _github_live(ctx: Context) -> list[Finding]:
             default = shlex.quote(_protected(ctx)[0])
             fix = (f"create the GitHub repository, its default branch first (gh repo create --source . --remote origin "
                    f"--private && git push -u origin {default})")  # fmt: skip
+            if branches.never_committed(ctx.root):  # nothing to push yet: commit first (trial 3, d)
+                fix = (f"commit on {default} first (git add -A && git commit), then create the GitHub repository and "
+                       f"push it ({reminder.PUBLIC_ON_FREE}): {reminder.NEW_REPOSITORY}")  # fmt: skip
             return [_missing(c, "github.live", "ruleset not applied (no GitHub repository yet)", fix=fix)]
         return [Finding(c, "github.live", UNKNOWN, ctx.cant_tell("ruleset, merge settings and code owner on GitHub"))]
     found: list[Finding] = []
