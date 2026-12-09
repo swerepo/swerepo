@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format is based on 
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-09
+
 ### Fixed
 
 - **The first push of a new repository:** where GitHub's empty repository reported its organisation's default name (`master`) while the repository was made on `main`, What's left said to commit on `master` and push `master`, which failed, and `swerepo-ci.yml` would have checked pushes to `master`. Before the first commit, SWERepo now uses the branch checked out, which the first push makes GitHub's default, and says when GitHub's name differs.

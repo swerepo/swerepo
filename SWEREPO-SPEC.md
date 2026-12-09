@@ -1,6 +1,6 @@
 # SWERepo — Specification
 
-**Status:** released as `swerepo 0.5.0` (Alpha); v0.6 (Phase 13, production-ready services and DDD) next; the owner reviews each change · **Version:** 0.29 · **Date:** 2026-12-09
+**Status:** released as `swerepo 0.5.1` (Alpha); v0.6 (Phase 13, production-ready services and DDD) next; the owner reviews each change · **Version:** 0.29 · **Date:** 2026-12-09
 **Name:** SWERepo, command `swerepo`, at `github.com/swerepo/swerepo` (renamed from Golden Repo in v0.6, ADR-20261120-1a27)
 **What changed:** Appendix A. **How the BLUEPRINT's ideas were handled:** Appendix B.
 
