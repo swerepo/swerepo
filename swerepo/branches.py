@@ -71,7 +71,7 @@ def default_branch(root: Path, recorded: object = None, github_name: object = No
     as `master`, for a branch that doesn't exist: the work repository trial, 2026-12-09); else `recorded` (`[values]
     default_branch`), noting GitHub's when it differs; else GitHub's (`repo()["default_branch"]`) when it is a plain
     name; else the clone's."""
-    here = current_branch(root) if not has_commits(root) else None
+    here = current_branch(root) if never_committed(root) else None
     if plain(here):
         start = f"this repository has no commit yet, on {here}: SWERepo uses {here}"
         note = ""
@@ -183,6 +183,12 @@ def wording(default: str, protected: list[str] | tuple[str, ...] = ()) -> dict[s
 
 def has_commits(root: Path) -> bool:
     return _out(root, "rev-parse", "--verify", "--quiet", "HEAD") is not None
+
+
+def never_committed(root: Path) -> bool:
+    """No commit on any branch, tag or remote branch, not only HEAD: an orphan branch (`git switch --orphan docs`) in a
+    repository with commits elsewhere isn't a new repository (Copilot on PR #54)."""
+    return _out(root, "rev-list", "-n", "1", "--all") == ""
 
 
 def current_branch(root: Path) -> str | None:

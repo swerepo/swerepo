@@ -1354,7 +1354,7 @@ def _github_live(ctx: Context) -> list[Finding]:
             default = shlex.quote(_protected(ctx)[0])
             fix = (f"create the GitHub repository, its default branch first (gh repo create --source . --remote origin "
                    f"--private && git push -u origin {default})")  # fmt: skip
-            if not branches.has_commits(ctx.root):  # nothing to push yet: commit first (trial 3, d)
+            if branches.never_committed(ctx.root):  # nothing to push yet: commit first (trial 3, d)
                 fix = (f"commit on {default} first (git add -A && git commit), then create the GitHub repository and "
                        f"push it ({reminder.PUBLIC_ON_FREE}): {reminder.NEW_REPOSITORY}")  # fmt: skip
             return [_missing(c, "github.live", "ruleset not applied (no GitHub repository yet)", fix=fix)]

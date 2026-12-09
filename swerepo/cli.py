@@ -1060,7 +1060,7 @@ def _default_branch(path: Path) -> str:
     except StateError:
         state = None
     recorded = state.values.get("default_branch") if state else None
-    if branches.plain(recorded) and branches.has_commits(path.resolve()):  # no commit yet: the branch it's on wins
+    if branches.plain(recorded) and not branches.never_committed(path.resolve()):  # none yet: the branch it's on
         return str(recorded)
     hub = github.GitHub.connect(path.resolve())
     name = None

@@ -73,6 +73,15 @@ class TestTheResolver:
         assert branches.default_branch(root, None, "master").name == "master"  # then GitHub's
         assert branches.default_branch(root, None, None).name == "main"  # then the clone's
 
+    def test_an_orphan_branch_beside_commits_is_not_a_new_repository(self, tmp_path: Path):
+        """Copilot on PR #54: HEAD alone has no commit on an orphan branch, though `main` has; the default stays."""
+        root = project(tmp_path / "app")
+        commit(root, "start")
+        git(root, "switch", "-q", "--orphan", "docs")
+        assert not branches.has_commits(root) and not branches.never_committed(root)
+        assert branches.default_branch(root, "main", "main") == branches.DefaultBranch("main", "recorded")
+        assert branches.default_branch(root, None, "main").name == "main"  # GitHub's, not docs
+
 
 class TestInitOnAnEmptyRepository:
     def test_master_on_github_main_here(self, tmp_path: Path, monkeypatch):
