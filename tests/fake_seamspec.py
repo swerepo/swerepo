@@ -2,8 +2,13 @@
 repository it runs in, from a JSON file of settings, without running anyone's tests.
 
 - `--version`: prints the version set (default 0.1.2).
-- `init ...`: writes `.seamspec/config.toml` (mode from `--mode`, else enforced), unless `init_fails` is set.
-- `propose --json -`: writes a PROPOSED rule to `.seamspec/invariants/` and prints `{"id": ...}`.
+- `init ...`: writes `.seamspec/config.toml` (mode from `--mode`, else enforced), unless `init_fails` is set, with a
+  `[runners.pytest]` table only when the root holds a Python project, as SeamSpec 0.1.3 detects one (a
+  `pyproject.toml`, `setup.py`, `setup.cfg` or `requirements*.txt`; the trial of 2026-12-09), naming
+  `.seamspec/pytest.ini`, which every `init` writes once the runner is on (review P12-T01).
+- `propose --json -`: writes a PROPOSED rule to `.seamspec/invariants/` and prints `{"id": ...}`; with a config that
+  has no runner of the rule's name, refuses as SeamSpec does (`{"error": "invalid", "message": "unknown runner ..."}`,
+  exit 1). With `propose_says` set, refuses every proposal with that message.
 - `verify ...`: exits with `verify_exit` (0), printing `verify_says`.
 - `spec --out PATH` writes PATH; `spec --check PATH` exits `spec_check_exit` (0).
 - `doctor --json`: prints `doctor` (no findings by default). `review`: logs only.
@@ -34,9 +39,33 @@ elif args[:1] == ["init"]:
     config = root / ".seamspec" / "config.toml"
     if not config.exists():
         config.parent.mkdir(parents=True, exist_ok=True)
-        config.write_text('mode = "' + mode + '"\\n')
+        python = any((root / m).is_file() for m in ("pyproject.toml", "setup.py", "setup.cfg"))
+        python = python or any(root.glob("requirements*.txt"))
+        runner = '\\n[runners.pytest]\\nharness_dir = ".seamspec/tests"\\nconfig_files = [".seamspec/pytest.ini"]\\n'
+        config.write_text('mode = "' + mode + '"\\n' + (runner if python else ""))
+    import tomllib
+    try:
+        active = tomllib.loads(config.read_text()).get("runners") or {{}}
+    except (OSError, ValueError):
+        active = {{}}
+    if "pytest" in active:  # SeamSpec writes its pytest.ini on every init once the runner is on
+        (root / ".seamspec" / "pytest.ini").write_text("[pytest]\\n")
 elif args[:1] == ["propose"]:
     data = json.loads(body)
+    import tomllib
+    try:
+        runners = tomllib.loads((root / ".seamspec" / "config.toml").read_text()).get("runners") or {{}}
+    except (OSError, ValueError):
+        runners = None
+    if settings.get("propose_says"):
+        print(json.dumps({{"error": "invalid", "message": settings["propose_says"]}}))
+        sys.exit(1)
+    wanted = data.get("runner", "pytest")
+    if runners is not None and wanted not in runners:
+        configured = ", ".join(sorted(runners)) or "none"
+        said = "unknown runner " + repr(wanted) + "; configured: " + configured
+        print(json.dumps({{"error": "invalid", "message": said}}))
+        sys.exit(1)
     rule_id = "inv_" + hashlib.sha256(data["title"].encode()).hexdigest()[:8]
     folder_ = root / ".seamspec" / "invariants"
     folder_.mkdir(parents=True, exist_ok=True)

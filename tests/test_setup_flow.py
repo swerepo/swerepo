@@ -760,7 +760,7 @@ class TestTheReminder:
 
     def test_a_new_repository_and_an_empty_github_one(self):
         lines = "\n".join(self.build(has_commits=False, github_remote=False).render())
-        assert "  First" in lines and "gh repo create --source . --push" in lines
+        assert "  First" in lines and "gh repo create --source . --remote origin --private --push" in lines
         lines = "\n".join(self.build(has_commits=False).render())
         assert "push it: git push -u origin main" in lines and "gh pr create" not in lines
 

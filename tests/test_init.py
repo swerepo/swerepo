@@ -26,6 +26,7 @@ from swerepo.init import (
     apply,
     make_plan,
 )
+from swerepo.reminder import NEW_REPOSITORY
 from swerepo.render import TemplateStore
 from swerepo.state import FILE_NAME, Record, State
 
@@ -279,7 +280,7 @@ class TestCommandLine:
         assert result.exit_code == 0, result.output
         assert "Applied:" in result.output
         # no GitHub repository yet: the next steps start with a commit, then the repository, then its settings
-        assert "gh repo create --source . --push" in result.output and "swerepo init --only github" in result.output
+        assert NEW_REPOSITORY in result.output and "swerepo init --only github" in result.output
         assert (new_project / FILE_NAME).is_file()
 
     def test_dry_run_and_no_terminal_write_nothing(self, new_project: Path):

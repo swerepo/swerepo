@@ -279,6 +279,87 @@ def safe_target(root: Path, path: str) -> bool:
     return inside(root, target) and not target.is_symlink()
 
 
+# why SeamSpec has no pytest runner (the trial of 2026-12-09): `seamspec init` sets one up only for what it finds at the
+# root (a pyproject.toml, setup.py, setup.cfg or requirements*.txt), and has no option to ask for one
+NO_RUNNER = "SeamSpec has no pytest runner (it sets one up only for a Python project at the repository's root)"
+RUNNER_TABLE = "[runners.pytest]"
+
+
+def runner_configured(root: Path) -> bool:
+    """Whether `.seamspec/config.toml` has a `[runners.pytest]` table, which every hygiene rule needs: without it
+    `seamspec propose` refuses them ("unknown runner 'pytest'"). True when the file can't be read, as SeamSpec then
+    says so itself. Only looks."""
+    try:
+        config = tomllib.loads((root / CONFIG).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return True
+    runners = config.get("runners")
+    return isinstance(runners, dict) and isinstance(runners.get("pytest"), dict)
+
+
+PYTEST_INI = ".seamspec/pytest.ini"
+
+
+def pytest_ini_missing(root: Path) -> bool:
+    """Whether `[runners.pytest]` names SeamSpec's own `.seamspec/pytest.ini` (in its command or its config files)
+    and the file isn't there: the runner was turned on by hand after `seamspec init` ran without it, and only
+    `seamspec init` writes the file (review P12-T01). False when the config can't be read."""
+    try:
+        config = tomllib.loads((root / CONFIG).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return False
+    runners = config.get("runners")
+    table = runners.get("pytest") if isinstance(runners, dict) else None
+    if not isinstance(table, dict):
+        return False
+    named = [item for key in ("cmd", "config_files") if isinstance(table.get(key), list) for item in table[key]]
+    return PYTEST_INI in named and not (root / PYTEST_INI).is_file()  # a field not a list: SeamSpec says why (PR #52)
+
+
+def python_at_root(root: Path) -> bool:
+    """Whether SeamSpec 0.1's `init` sees a Python project at the root, the one case it sets its pytest runner up for
+    (`runners.detect`: a `pyproject.toml`, `setup.py`, `setup.cfg` or `requirements*.txt`)."""
+    names = ("pyproject.toml", "setup.py", "setup.cfg")
+    return any((root / name).is_file() for name in names) or any(p.is_file() for p in root.glob("requirements*.txt"))
+
+
+def runner_left_out(root: Path) -> bool:
+    """Whether SeamSpec is set up without the pytest runner because `seamspec init` saw no Python project at the
+    root (the trial of 2026-12-09): `.seamspec/config.toml` exists, has no `[runners.pytest]`, and the root has no
+    Python project. Elsewhere a missing runner is the person's own edit, and SeamSpec's refusal says so."""
+    return (root / CONFIG).is_file() and not runner_configured(root) and not python_at_root(root)
+
+
+def pytest_reachable(root: Path) -> bool:
+    """Whether the preset's `pytest` would be found once `[runners.pytest]` is on, as SeamSpec looks for it: the
+    project's tool folders (`.venv` and `venv` left out while a virtualenv is activated, as `runner_found` does), then
+    PATH (`runner_found` for a runner not configured yet; Copilot on PR #52)."""
+    activated = bool(os.environ.get("VIRTUAL_ENV"))
+    local = [str(root / rel) for rel in RUNNER_DIRS
+             if not (activated and rel.split("/")[0] in (".venv", "venv")) and (root / rel).is_dir()]  # fmt: skip
+    return shutil.which("pytest", path=os.pathsep.join([*local, os.environ.get("PATH", "")])) is not None
+
+
+def refused(stdout: str, stderr: str, root: Path | None = None) -> str:
+    """SeamSpec's own reason for refusing a command, in one line of at most 200 characters, with no machine path in
+    it: the `message` of its JSON answer, else its last `seamspec: ` line (a config error ends in pydantic's details
+    and a link), else the last line it wrote, else empty (review P12-T06)."""
+    from swerepo.start import _scrub  # the same scrub as the starters' errors (review P12-F03)
+
+    try:
+        data = json.loads(stdout)
+    except ValueError:
+        data = None
+    if isinstance(data, dict) and isinstance(data.get("message"), str) and data["message"].strip():
+        said = " ".join(data["message"].split())
+    else:
+        lines = [line.strip() for line in (stderr + "\n" + stdout).splitlines() if line.strip()]
+        own = [line for line in lines if line.startswith("seamspec: ")]
+        said = (own or lines or [""])[-1].removeprefix("seamspec: ")
+    said = _scrub(said, root)
+    return said if len(said) <= 200 else said[:199] + "…"
+
+
 # where SeamSpec 0.1.2 looks for a runner's command before PATH, in its order (`verifier.LOCAL_BIN_DIRS`)
 RUNNER_DIRS = (".venv/bin", ".venv/Scripts", "venv/bin", "venv/Scripts", "node_modules/.bin")
 

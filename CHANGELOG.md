@@ -9,7 +9,13 @@ All notable changes to this project are documented here. The format is based on 
 - **Go and Rust projects,** at the root or listed with `--projects`: CI jobs with the same names and the same `ci-ok` (Go: `setup-go`, `gofmt`, `golangci-lint`, `go test`; Rust: `rustup`, `cargo fmt`, `clippy`, `cargo test` on the MSRV and stable, `--locked` when the repository has a `Cargo.lock` that git doesn't ignore), lint that only warns or checks what changed on a codebase never linted, Dependabot's `gomod` and `cargo`, their commands in `AGENTS.md` and `CONTRIBUTING.md`, the new-dependency rule on `go.mod` and `Cargo.toml`, and service docs. A Cargo workspace is one project, and any member can be listed as a service of its own.
 - **Starting a project:** `swerepo init --start python|go|rust` or `--start <folder>=<stack>`, or a menu in a terminal when the folder has no project, starts each project with a first test and its development tools, so the first pull request is green. Inside a workspace that already exists, the new project is added as one member.
 - **`swerepo add service [NAME] --lang …`** adds a service to a repository already set up, on a branch of its own.
-- **SeamSpec without a Python project:** the locked rules run in a root `.venv`; `hygiene/ci-tests@3` accepts `go test` and `cargo test`, and `hygiene/privacy@2` allows `Cargo.toml`'s authors.
+- **SeamSpec without a Python project:** the locked rules run in a root `.venv`; `hygiene/ci-tests@3` accepts `go test` and `cargo test`, and `hygiene/privacy@2` allows `Cargo.toml`'s authors. SeamSpec 0.1 sets up no pytest runner there, so `init` proposes no hygiene rule and says why, and `init` and `check` give the four steps that turn the runner on. A proposal SeamSpec refuses now shows SeamSpec's reason.
+
+### Fixed
+
+- A new repository's "What's left" gave `gh repo create --source . --push`, which `gh` refuses without a visibility: it now gives `gh repo create --source . --remote origin --private --push` (`--public` on GitHub Free), and says to apply GitHub's settings right after the push, before Dependabot's first pull requests fail `dependency-review`.
+- `swerepo add service`'s pull request description no longer reads like `init`'s: it counts the service's own files and SWERepo's, leaves out the editors and SeamSpec, and names its ADR as a step still to take.
+- Clearer questions and messages: the security contact's refusal says `github` is the word for GitHub's private reporting; the Go module question says what a module path is; the start menu's answers are labelled as only the menu's; and `init` run from a branch of your own says that branch's commits won't be in `swerepo-setup`.
 
 ### Changed
 

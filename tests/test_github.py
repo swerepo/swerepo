@@ -17,6 +17,7 @@ from swerepo import github
 from swerepo.check import MISSING, OK, run_check, workflow_jobs
 from swerepo.cli import app
 from swerepo.init import APPLY, CURRENT, KEEP, WAITING, apply, apply_github, make_plan
+from swerepo.reminder import NEW_REPOSITORY
 from swerepo.state import State
 
 TODAY = datetime.date(2026, 11, 23)
@@ -707,7 +708,7 @@ class TestCopilotReviewPR10:
         command = ["init", "--path", str(project), "--only", "github", "--yes", "--code-owner", "@dev"]
         result = CliRunner().invoke(app, command)
         assert result.exit_code == 0, result.output
-        assert "no GitHub repository yet" in result.output and "gh repo create --source . --push" in result.output
+        assert "no GitHub repository yet" in result.output and NEW_REPOSITORY in result.output
 
     def test_applied_is_kept_when_github_cant_be_read(self, project: Path, gh: FakeGh):
         settings = github.Settings("solo", "@dev")

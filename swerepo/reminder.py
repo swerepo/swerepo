@@ -16,6 +16,10 @@ from dataclasses import dataclass, field
 from typing import Any
 
 GITHUB_STEP = "apply GitHub's settings (rulesets, merge settings, Dependabot and the security settings)"
+# a new repository on GitHub, as `gh` takes it from a script: --source needs a visibility (the first trial, finding 3)
+NEW_REPOSITORY = "gh repo create --source . --remote origin --private --push"
+PUBLIC_ON_FREE = "--public instead of --private on GitHub Free, where rulesets need a public repository"
+RERUN = "re-run their failed jobs (each pull request's Checks tab, or gh run rerun <run-id> --failed)"
 # what each GitHub change is called in a step, in the order they're applied (review P8-R05; Phase 9)
 GITHUB_NAMES = {"ruleset": "the ruleset", "ruleset-release": "the release ruleset", "settings": "merge settings",
                 "alerts": "Dependabot alerts", "security_updates": "Dependabot security updates",
@@ -118,6 +122,8 @@ def build(
     release: list[str] | None = None,
     ask_copilot_release: bool = False,
     approve: list[str] | None = None,
+    runner: list[str] | None = None,
+    runner_after: bool = False,
     verify: list[str] | None = None,
     dependency_review: bool = False,
     record: list[str] | None = None,
@@ -131,9 +137,12 @@ def build(
     `slug` and `folder`: the repository on GitHub and where to `cd` first, for the merge commands; `release`: the
     release branches, in order; `ask_copilot_release`: Copilot is required and no active rule asks for it on the
     first release branch yet, so its first pull request needs the review asked by hand (review P10-D, change B.3).
-    `approve`: SeamSpec's steps for the rules it still holds as proposed; `verify`: the commands that check the
-    setup, `swerepo check` added last; `dependency_review`: CI runs dependency-review, which needs GitHub's dependency
-    graph, on before the pull request's first run; `record`: the change's own ADR and progress entry (`add service`).
+    `approve`: SeamSpec's steps for the rules it still holds as proposed; `runner`: the steps that give SeamSpec its
+    pytest runner and then propose the hygiene rules, when it has none (no Python project at the root), after the
+    pull request merges when `runner_after` (a branch of the person's own); `verify`: the
+    commands that check the setup, `swerepo check` added last; `dependency_review`: CI runs dependency-review, which
+    needs GitHub's dependency graph, on before the pull request's first run; `record`: the change's own ADR and
+    progress entry (`add service`).
     In order (the trials after PR #41): what to add (the tools CI runs), the change's records, SeamSpec's rules, the
     check, then the commit, push and pull request."""
     kept = protected or [default_branch]
@@ -144,6 +153,8 @@ def build(
     prep = list(dict.fromkeys(before_merge))  # what to add first: the tools CI runs, a first test (finding 2)
     if record and wrote_files:
         prep.append(commands("record the change: its ADR and its progress entry", record))
+    if runner and not runner_after:  # the trial of 2026-12-09: SeamSpec sets a runner up only for a root Python project
+        prep.append(commands("give SeamSpec its pytest runner, then propose its hygiene rules", [*runner]))
     if approve:
         prep.append(commands("approve SeamSpec's rules, then refresh the earned spec", [*approve]))
     if verify and wrote_files:
@@ -160,7 +171,8 @@ def build(
         if github_remote or has_origin:  # an empty repository already set as origin (review P8-S05)
             reminder.before.append(f"push it: git push -u origin {shlex.quote(default_branch)}")
         else:
-            reminder.before.append("create the repository and push: gh repo create --source . --push")
+            # gh needs a visibility once --source is given (the first trial, finding 3)
+            reminder.before.append(f"create the repository and push it ({PUBLIC_ON_FREE}): {NEW_REPOSITORY}")
     else:
         reminder.before += prep
         if branch is None or branch in kept:
@@ -220,9 +232,19 @@ def build(
         if github_remote and not gh_ready:
             reminder.after.append(f"{GITHUB_STEP}, with gh installed and logged in (gh auth login): "
                                   "swerepo init --only github")  # fmt: skip
+        elif reminder.new_repository and dependency_review:
+            # Dependabot's first pull requests open within minutes of the first push, and their dependency-review
+            # fails until Dependabot alerts turn the dependency graph on (the second trial, finding 9)
+            reminder.after.append(f"{GITHUB_STEP}, right after the push, before Dependabot's first pull requests run "
+                                  f"CI: {how}")  # fmt: skip
+            reminder.after.append(f"if Dependabot opened pull requests before that, their dependency-review failed: "
+                                  f"{RERUN}")  # fmt: skip
         else:
             reminder.after.append(f"{GITHUB_STEP}: {back}{how}")
     reminder.after += [f"by hand: {step}" for step in dict.fromkeys(by_hand)]
+    if runner and runner_after:  # its steps switch branches: after this branch merges (Copilot on PR #52)
+        reminder.after.append(commands("give SeamSpec its pytest runner, then propose its hygiene rules", [*runner]))
+        reminder.after_merge = True
     return reminder
 
 
@@ -237,8 +259,7 @@ def _first_push(default_branch: str, integration: str, push: str, target: str,
         runs.append(f"git push -u origin {target}")
     runs.append(f"git push -u origin {push}")
     runs = [inside(run) for run in runs]
-    label = (f"put it on GitHub, {default_branch} first so it stays the default branch (--public instead of --private "
-             "on GitHub Free, where rulesets need a public repository)")  # fmt: skip
+    label = f"put it on GitHub, {default_branch} first so it stays the default branch ({PUBLIC_ON_FREE})"
     return [commands(label, runs)]
 
 

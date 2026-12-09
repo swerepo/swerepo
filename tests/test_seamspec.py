@@ -62,8 +62,9 @@ def seamspec_actions(found):
 
 
 def set_up_seamspec(root: Path, rules: dict[str, dict] | None = None, mode: str = "enforced") -> None:
-    """SeamSpec as its own `init` leaves it, with these ledger entries."""
-    make(root, {".seamspec/config.toml": f'mode = "{mode}"\n'})
+    """SeamSpec as its own `init` leaves it for a Python project at the root (with its pytest runner), with these ledger
+    entries."""
+    make(root, {".seamspec/config.toml": f'mode = "{mode}"\n\n[runners.pytest]\nharness_dir = ".seamspec/tests"\n'})
     for rule_id, data in (rules or {}).items():
         make(root, {f".seamspec/invariants/{rule_id}.json": json.dumps({"id": rule_id, **data})})
 

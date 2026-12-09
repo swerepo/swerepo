@@ -465,8 +465,9 @@ def _locked_at_1(root: Path) -> None:
     """SeamSpec set up, with SWERepo's adr-index rule at @1 locked, as a repository set up before 0.3 has it."""
     old = {"id": "inv_0001aaaa", "status": "LOCKED", "title": "ADR index (1)",
            "origin": {"type": "manual", "text": "", "ref": "swerepo:hygiene/adr-index@1"}}  # fmt: skip
-    make(root, {".seamspec/config.toml": 'mode = "enforced"\n', ".seamspec/invariants/inv_0001aaaa.json":
-                json.dumps(old), ".seamspec/tests/test_inv_0001aaaa.py": "def test_x(): pass\n"})  # fmt: skip
+    make(root, {".seamspec/config.toml": 'mode = "enforced"\n[runners.pytest]\n',
+                ".seamspec/invariants/inv_0001aaaa.json": json.dumps(old),
+                ".seamspec/tests/test_inv_0001aaaa.py": "def test_x(): pass\n"})  # fmt: skip
 
 
 def _adr_index_finding(root: Path):
