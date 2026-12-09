@@ -12,7 +12,7 @@
     ],
     "tags": []
   },
-  "status": "PROPOSED",
+  "status": "LOCKED",
   "origin": {
     "type": "manual",
     "text": "Replaces inv_e029a9f8 (itself replacing inv_1817f049): SeamSpec's reviewer found the listed services' lint and macOS jobs untested, rustup unchecked there, root jobs checked by `test` alone, the Rust root's lint advisory, and \"committed\" wider than the code. Approve this one and reject inv_e029a9f8 and inv_1817f049.",
@@ -20,16 +20,16 @@
   },
   "verification": {
     "runner": "pytest",
-    "harness_path": ".seamspec/proposed/inv_bba29144/test_inv_bba29144.py",
-    "harness_sha256": null,
-    "assertion_sha256": null
+    "harness_path": ".seamspec/tests/test_inv_bba29144.py",
+    "harness_sha256": "51a699826dee505ba0784c45eb01c3d359ec433c6aa0a6aa80c37cd67d068bd4",
+    "assertion_sha256": "9d9a7aa6a554eec3a62f432056d3b814e2b51754a92f2e010cc784ccde9261fc"
   },
   "adr_id": null,
   "created_at": "2026-12-09T05:14:23.974824Z",
-  "approved_at": null,
-  "approved_by": null,
+  "approved_at": "2026-12-09T05:58:47.819237Z",
+  "approved_by": "Vamshidhar Pandrapagada <25401978+vamshidhar-pandrapagada@users.noreply.github.com>",
   "superseded_by": null,
   "status_reason": null,
-  "decided_via": null,
+  "decided_via": "terminal",
   "critical": false
 }

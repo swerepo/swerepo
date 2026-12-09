@@ -12,7 +12,7 @@
     ],
     "tags": []
   },
-  "status": "PROPOSED",
+  "status": "REJECTED",
   "origin": {
     "type": "manual",
     "text": "Phase 12's design names this rule beside inv_d60c0b08 (each stack's CI commands). Three cases: a Go root, a Rust root with and without a committed lock, and a Go and a Rust service listed with no root project. Against main (0.4) none of them has these jobs; on phase-12/design they pass.",
@@ -20,7 +20,7 @@
   },
   "verification": {
     "runner": "pytest",
-    "harness_path": ".seamspec/proposed/inv_1817f049/test_inv_1817f049.py",
+    "harness_path": ".seamspec/retired/inv_1817f049/test_inv_1817f049.py",
     "harness_sha256": null,
     "assertion_sha256": null
   },
@@ -29,7 +29,7 @@
   "approved_at": null,
   "approved_by": null,
   "superseded_by": null,
-  "status_reason": null,
-  "decided_via": null,
+  "status_reason": "Draft rule",
+  "decided_via": "terminal",
   "critical": false
 }

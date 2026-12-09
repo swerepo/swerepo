@@ -11,7 +11,7 @@
     ],
     "tags": []
   },
-  "status": "PROPOSED",
+  "status": "REJECTED",
   "origin": {
     "type": "manual",
     "text": "Phase 12's design names this rule: Dependabot's new ecosystems keep the cooldown (inv_abcc9759 covers the Python-only file, github/dependabot@2 and @3; this covers @4).",
@@ -19,7 +19,7 @@
   },
   "verification": {
     "runner": "pytest",
-    "harness_path": ".seamspec/proposed/inv_dd0b2cab/test_inv_dd0b2cab.py",
+    "harness_path": ".seamspec/retired/inv_dd0b2cab/test_inv_dd0b2cab.py",
     "harness_sha256": null,
     "assertion_sha256": null
   },
@@ -28,7 +28,7 @@
   "approved_at": null,
   "approved_by": null,
   "superseded_by": null,
-  "status_reason": null,
-  "decided_via": null,
+  "status_reason": "Draft rule",
+  "decided_via": "terminal",
   "critical": false
 }

@@ -13,7 +13,7 @@
     ],
     "tags": []
   },
-  "status": "LOCKED",
+  "status": "SUPERSEDED",
   "origin": {
     "type": "manual",
     "text": "Review P8-R, change 3 option A (the owner's decision, 2026-12-01; P8-R03, P8-R12): where SeamSpec is set up, init adds .seamspec to the project's own ruff extend-exclude, as one inserted line or array item, every other byte kept. Keeps every test of inv_8314036c unchanged and adds the ruff cases: LF and CRLF, an existing array, ruff.toml and .ruff.toml, four files it must leave alone, and none without SeamSpec. Against origin/main the five edit cases fail; on this branch all 14 pass. Re-proposed in place after Gemini's code review (P8-R13, P8-R14, P8-R17): no entry without ci in the run, and an edit after the plan stops init. 16 tests pass. Tightened after SeamSpec's reviewer: only the file ruff reads first, CRLF for the array item and ruff.toml, and SeamSpec set up in the same run (a fake seamspec, in a terminal). 19 tests pass.",
@@ -21,7 +21,7 @@
   },
   "verification": {
     "runner": "pytest",
-    "harness_path": ".seamspec/tests/test_inv_5201541f.py",
+    "harness_path": ".seamspec/retired/inv_5201541f/test_inv_5201541f.py",
     "harness_sha256": "bca46e1e6eee0fc1d38cf069090a716a849e1612caa5d32ee490ed0410f28445",
     "assertion_sha256": "05ce3ad48a7d69b2cfd0b9c5ad9d4db166b9c696e470f538435b7013e2b4e25b"
   },
@@ -29,8 +29,8 @@
   "created_at": "2026-12-02T03:02:01.239732Z",
   "approved_at": "2026-12-02T09:34:39.096053Z",
   "approved_by": "Vamshidhar Pandrapagada <25401978+vamshidhar-pandrapagada@users.noreply.github.com>",
-  "superseded_by": null,
-  "status_reason": null,
+  "superseded_by": "inv_9744d166",
+  "status_reason": "Phase 12 (ADR-20261208-4d3b, the owner's decision): init --start inside a workspace that existed before the run inserts one members item (or one go.work use line) and the lock only gains the new member's lines. The replacement keeps every test of inv_5201541f unchanged and adds that exception's cases, with CRLF and a real uv.lock checked without cargo (SeamSpec's reviewer). It replaces the earlier request's inv_c653e050.",
   "decided_via": "terminal",
   "critical": true
 }

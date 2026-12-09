@@ -11,7 +11,7 @@
     ],
     "tags": []
   },
-  "status": "PROPOSED",
+  "status": "LOCKED",
   "origin": {
     "type": "manual",
     "text": "Replaces inv_dd0b2cab, which tested a standalone Rust service, so a Dependabot entry per listed member (folders with no Cargo.lock) would still pass. Reject inv_dd0b2cab when approving this one.",
@@ -19,16 +19,16 @@
   },
   "verification": {
     "runner": "pytest",
-    "harness_path": ".seamspec/proposed/inv_3a2cee7d/test_inv_3a2cee7d.py",
-    "harness_sha256": null,
-    "assertion_sha256": null
+    "harness_path": ".seamspec/tests/test_inv_3a2cee7d.py",
+    "harness_sha256": "d81c6e52ea972707523262f42be363f0061deae5d1c86868dc693450d81f34a8",
+    "assertion_sha256": "8207a907908ae956052314d2fce8de9f4395f01d1128983a5667f4e5ea961221"
   },
   "adr_id": null,
   "created_at": "2026-12-09T01:11:01.827196Z",
-  "approved_at": null,
-  "approved_by": null,
+  "approved_at": "2026-12-09T05:57:58.196881Z",
+  "approved_by": "Vamshidhar Pandrapagada <25401978+vamshidhar-pandrapagada@users.noreply.github.com>",
   "superseded_by": null,
   "status_reason": null,
-  "decided_via": null,
+  "decided_via": "terminal",
   "critical": false
 }

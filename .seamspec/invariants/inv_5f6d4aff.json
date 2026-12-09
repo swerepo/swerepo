@@ -11,7 +11,7 @@
     ],
     "tags": []
   },
-  "status": "PROPOSED",
+  "status": "LOCKED",
   "origin": {
     "type": "manual",
     "text": "Replaces inv_4d1a7e5d (itself replacing inv_53a5d5ae): SeamSpec's reviewer found its two exit-2 cases passed on the exit code alone, which any usage error gives, and that only the first required-checks rule was read. Approve this one and reject inv_4d1a7e5d and inv_53a5d5ae.",
@@ -19,16 +19,16 @@
   },
   "verification": {
     "runner": "pytest",
-    "harness_path": ".seamspec/proposed/inv_5f6d4aff/test_inv_5f6d4aff.py",
-    "harness_sha256": null,
-    "assertion_sha256": null
+    "harness_path": ".seamspec/tests/test_inv_5f6d4aff.py",
+    "harness_sha256": "259b4a157be1b97fdbf4cea00cdcc3b635df03a30e61d5732b18c0ac3a458da4",
+    "assertion_sha256": "16b23b884ed5401c9e4d352e7b8c6cc215648c3ac1885c86dcdb0b494812e977"
   },
   "adr_id": null,
   "created_at": "2026-12-09T05:14:23.791563Z",
-  "approved_at": null,
-  "approved_by": null,
+  "approved_at": "2026-12-09T05:58:17.670671Z",
+  "approved_by": "Vamshidhar Pandrapagada <25401978+vamshidhar-pandrapagada@users.noreply.github.com>",
   "superseded_by": null,
   "status_reason": null,
-  "decided_via": null,
+  "decided_via": "terminal",
   "critical": false
 }

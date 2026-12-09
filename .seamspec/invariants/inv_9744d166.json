@@ -14,7 +14,7 @@
     ],
     "tags": []
   },
-  "status": "PROPOSED",
+  "status": "LOCKED",
   "origin": {
     "type": "manual",
     "text": "Replaces inv_c653e050 as inv_5201541f's replacement, with every test of it kept: SeamSpec's reviewer found its only CRLF and lock checks were the Cargo case, skipped without cargo; the uv lock was stood in for; and no lock had a dependency that could be upgraded. Approve this one as the supersede of inv_5201541f and reject inv_c653e050.",
@@ -22,16 +22,16 @@
   },
   "verification": {
     "runner": "pytest",
-    "harness_path": ".seamspec/proposed/inv_9744d166/test_inv_9744d166.py",
-    "harness_sha256": null,
-    "assertion_sha256": null
+    "harness_path": ".seamspec/tests/test_inv_9744d166.py",
+    "harness_sha256": "f381e068375c32f9e82238c3f2adb30b575e80d4c9fb1793d297f6f1b50a5155",
+    "assertion_sha256": "9e5283163e1bee8b53e93effe4b8348fd720a2b48c5d44e519c8cdadadfdf99e"
   },
   "adr_id": null,
   "created_at": "2026-12-09T05:14:23.587088Z",
-  "approved_at": null,
-  "approved_by": null,
+  "approved_at": "2026-12-09T05:51:15.597243Z",
+  "approved_by": "Vamshidhar Pandrapagada <25401978+vamshidhar-pandrapagada@users.noreply.github.com>",
   "superseded_by": null,
   "status_reason": null,
-  "decided_via": null,
+  "decided_via": "terminal",
   "critical": true
 }

@@ -14,7 +14,7 @@
     ],
     "tags": []
   },
-  "status": "PROPOSED",
+  "status": "REJECTED",
   "origin": {
     "type": "manual",
     "text": "Phase 12's design (review P12-D, the owner's decision on workspace members): a start inside a workspace that existed before the run inserts the one member and updates the lock without upgrading anything, so inv_5201541f is superseded to allow exactly that. Keeps every test of inv_5201541f unchanged and adds five: a real Cargo workspace with CRLF line endings and a lock (skipped where cargo isn't installed), a uv workspace and a go.work with the starters' files staged (no network), members that already cover the folder, and two manifests it refuses. The CRLF case found a bug (the manifest was read with universal newlines), fixed in swerepo/start.py before proposing. 24 tests pass.",
@@ -22,7 +22,7 @@
   },
   "verification": {
     "runner": "pytest",
-    "harness_path": ".seamspec/proposed/inv_c653e050/test_inv_c653e050.py",
+    "harness_path": ".seamspec/retired/inv_c653e050/test_inv_c653e050.py",
     "harness_sha256": null,
     "assertion_sha256": null
   },
@@ -31,7 +31,7 @@
   "approved_at": null,
   "approved_by": null,
   "superseded_by": null,
-  "status_reason": null,
-  "decided_via": null,
+  "status_reason": "Old rule Draft",
+  "decided_via": "terminal",
   "critical": true
 }

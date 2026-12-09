@@ -17,8 +17,9 @@
 - Gemini's code review P12-F, round 3: round 2 accepted; two findings fixed (`--projects core/` read as `core` before any start; a nested Cargo workspace's crate counts for that workspace only).
 - Gemini's verdict on round 3: no new findings, ready to merge; the code review is closed.
 - SeamSpec's reviewer explained the proposals; four were strengthened as it asked: `inv_9744d166` (the workspace exception, with CRLF and a real `uv.lock` checked without cargo; the supersede of `inv_5201541f` now names it), `inv_5f6d4aff` (refusals name their reason), `inv_bba29144` (the listed services' lint and macOS jobs, no root jobs, required lint, a lock git ignores). The Dependabot wording fix waits: SeamSpec's queue holds ten. The rules to approve add 18 s to the locked set's 71 s.
-- Checked: 1,650 tests, ruff, `swerepo privacy`, the 34 locked rules and the seven proposals.
+- The owner's `seamspec review`: `inv_9744d166` (critical), `inv_5f6d4aff`, `inv_bba29144` and `inv_3a2cee7d` are locked and `inv_5201541f` superseded by `inv_9744d166`; the six earlier proposals are rejected. 37 rules are locked; together they take 85 s. `docs/EARNED_SPEC.md` is regenerated.
+- Checked: 1,650 tests, ruff, `swerepo privacy` and the 37 locked rules.
 
 ## Next
 
-- The owner's `seamspec review`; then the pull request, Copilot's review, and the 0.5.0 release.
+- The pull request, Copilot's review, and the 0.5.0 release.

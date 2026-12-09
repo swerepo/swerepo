@@ -12,7 +12,7 @@
     ],
     "tags": []
   },
-  "status": "PROPOSED",
+  "status": "REJECTED",
   "origin": {
     "type": "manual",
     "text": "Replaces inv_1817f049, which tested standalone crates only, so breaking a listed workspace member's scoping (P12-D23) would still pass. Reject inv_1817f049 when approving this one.",
@@ -20,7 +20,7 @@
   },
   "verification": {
     "runner": "pytest",
-    "harness_path": ".seamspec/proposed/inv_e029a9f8/test_inv_e029a9f8.py",
+    "harness_path": ".seamspec/retired/inv_e029a9f8/test_inv_e029a9f8.py",
     "harness_sha256": null,
     "assertion_sha256": null
   },
@@ -29,7 +29,7 @@
   "approved_at": null,
   "approved_by": null,
   "superseded_by": null,
-  "status_reason": null,
-  "decided_via": null,
+  "status_reason": "Draft Rule",
+  "decided_via": "terminal",
   "critical": false
 }
