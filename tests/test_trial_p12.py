@@ -156,8 +156,9 @@ class TestNoRunner:
         done = run("init", "--path", str(root), "--only", "docs,ci,seamspec", "--projects", "services/api",
                    monkeypatch=monkeypatch, given="y\ny\n" + "n\n" * 10)  # fmt: skip
         assert done.exit_code == 0, done.output
-        merged = (["merge", "-q", "swerepo-setup"], ["branch", "-q", "-d", "swerepo-setup"])
-        for args in (["add", "-A"], ["commit", "-qm", "setup"], ["switch", "-q", "main"], *merged):
+        commit(root, "setup")  # with the tests' own identity: CI has none (PR #52's first run)
+        for args in (["switch", "-q", "main"], ["merge", "-q", "--ff-only", "swerepo-setup"], ["branch", "-q", "-d",
+                     "swerepo-setup"]):  # fmt: skip
             subprocess.run(["git", *args], cwd=root, check=True)
         done = run(
             "add", "service", "billing", "--lang", "python", "--path", str(root), "--yes", monkeypatch=monkeypatch
@@ -174,8 +175,7 @@ class TestNoRunner:
         assert "git switch main && git pull" in after and "git switch -c swerepo-setup" in after
         found = findings(root)["seamspec.runner"]["message"]
         assert "need, once add-service-billing is merged: git switch main && git pull" in found
-        subprocess.run(["git", "add", "-A"], cwd=root, check=True)
-        subprocess.run(["git", "commit", "-qm", "billing"], cwd=root, check=True)
+        commit(root, "billing")
         assert runner_steps(root)[0] == "git switch -c swerepo-setup main"  # committed: safe to switch at once
 
     def test_a_root_python_project_still_proposes(self, tmp_path: Path, monkeypatch):
