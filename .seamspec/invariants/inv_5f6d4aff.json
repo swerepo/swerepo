@@ -1,0 +1,34 @@
+{
+  "schema_version": "1",
+  "id": "inv_5f6d4aff",
+  "title": "init starts a project only when asked, never under --dry-run, its ruleset requires ci-ok, and a rerun does nothing",
+  "assertion": "In a git repository with no project and no commits: `swerepo init --dry-run --start services/billing=rust` exits 0, and `swerepo init --start rust` without a terminal and without `--yes` exits 2 saying \"nothing started: run it in a terminal to answer, or with --yes\", each leaving every file and folder unchanged (names, sizes, modification times and contents, `.git` included). `swerepo init --yes` exits 0, names `--start` in its output and creates no pyproject.toml, go.mod or Cargo.toml. `swerepo init --yes --start services/billing=rust` exits 0, creates services/billing/Cargo.toml records `[projects] listed = [\"services/billing\"]`, and writes `.github/swerepo/ruleset.json` with one rule of required status checks, holding exactly `ci-ok`. After that, `swerepo init --yes` and `swerepo init --yes --start services/billing=rust` each exit 0, say \"Nothing to do.\" and change nothing, and `swerepo init --yes --start services/billing=go` exits 2 saying \"services/billing holds a Rust project, not Go\" and changes nothing. Every run applies every component but SeamSpec (docs, agents, ci, security and github), with no code owner and no Copilot review; `gh` is stood in for by one that always fails, and the starters' tools are stood in for by the files they leave in the staging folder, so the test needs no network.",
+  "scope": {
+    "paths": [
+      "swerepo/start.py",
+      "swerepo/cli.py",
+      "swerepo/init.py"
+    ],
+    "tags": []
+  },
+  "status": "PROPOSED",
+  "origin": {
+    "type": "manual",
+    "text": "Replaces inv_4d1a7e5d (itself replacing inv_53a5d5ae): SeamSpec's reviewer found its two exit-2 cases passed on the exit code alone, which any usage error gives, and that only the first required-checks rule was read. Approve this one and reject inv_4d1a7e5d and inv_53a5d5ae.",
+    "ref": "CODE_REVIEW.md P12-F07; SeamSpec reviewer"
+  },
+  "verification": {
+    "runner": "pytest",
+    "harness_path": ".seamspec/proposed/inv_5f6d4aff/test_inv_5f6d4aff.py",
+    "harness_sha256": null,
+    "assertion_sha256": null
+  },
+  "adr_id": null,
+  "created_at": "2026-12-09T05:14:23.791563Z",
+  "approved_at": null,
+  "approved_by": null,
+  "superseded_by": null,
+  "status_reason": null,
+  "decided_via": null,
+  "critical": false
+}
