@@ -158,8 +158,8 @@ def test_without_service_docs_the_agents_files_read_as_before(monorepo: Path):
     # @7: rule 5 asks for a test with every change to behaviour; the rest reads as @6
     latest = store.get("agents/block@7").render(inputs)
     changed = [(a, b) for a, b in zip(sixth.splitlines(), latest.splitlines(), strict=True) if a != b]
-    assert len(changed) == 1 and changed[0][1].startswith("5. Every change to behaviour, bug fixes included, ")
-    assert changed[0][1].endswith(changed[0][0].removeprefix("5. "))  # running the full suite still stands
+    asks = "5. Every change to behaviour, bug fixes included, comes with a test that covers it. "
+    assert [b for _, b in changed] == [asks + changed[0][0].removeprefix("5. ")]  # running the full suite still stands
 
 
 def test_a_services_own_spec_and_adr_folder_are_followed(monorepo: Path):
