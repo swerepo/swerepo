@@ -1,6 +1,6 @@
 # SWERepo — Specification
 
-**Status:** released as `swerepo 0.5.1` (Alpha); v0.6 (Phase 13, production-ready services and DDD) next; the owner reviews each change · **Version:** 0.29 · **Date:** 2026-12-09
+**Status:** released as `swerepo 0.5.1` (Alpha); v0.6 (Phase 13, production-ready services and DDD) next; the owner reviews each change · **Version:** 0.30 · **Date:** 2026-12-13
 **Name:** SWERepo, command `swerepo`, at `github.com/swerepo/swerepo` (renamed from Golden Repo in v0.6, ADR-20261120-1a27)
 **What changed:** Appendix A. **How the BLUEPRINT's ideas were handled:** Appendix B.
 
@@ -259,7 +259,7 @@ Designed so that parallel branches don't collide: each PR adds its own files, an
   2. Never push to the default branch; one branch and one PR per piece of work. With protected branches, never to any of them, and work branches start from the integration branch (`agents/block@4`, `agents/prepare-pr@4`; the words are unchanged without them).
   3. Add one progress entry in `docs/progress/` in the same PR as the work (`Progress: none` trailer only for trivial changes). From `agents/block@6` (v0.4) it names `swerepo progress new "Title"`, and with changelog fragments on, says that a change people would notice adds a fragment (`swerepo changelog new`).
   4. Any change to the design, the process (CI workflows included), or the runtime dependencies gets an ADR (`swerepo adr new`).
-  5. Run the full test suite before saying tests pass, even for docs-only changes.
+  5. Every change to behaviour, bug fixes included, comes with a test that covers it (from `agents/block@7`, ADR-20261213-ee68). Run the full test suite before saying tests pass, even for docs-only changes.
   6. Before committing: no personal emails, home paths, keys or passwords in the change.
   7. Answer every review thread (fix it and reply with the commit, or reply why not) before asking for a merge; `swerepo threads <pr>` lists the open ones. (The block names `swerepo threads` from the template version that ships with it, Phase 5.)
   8. Never publish a package, approve a deployment or merge without the person's explicit go-ahead.
@@ -890,6 +890,10 @@ Each phase after v0.1 is closed by a peer review (ADR-20261124-2452).
 ---
 
 ## Appendix A: Revision history
+
+### 0.29 → 0.30
+
+1. **A test with every change to behaviour** (§6.6, ADR-20261213-ee68): rule 5 of the `AGENTS.md` block asks for a test that covers each change to behaviour, bug fixes included (`agents/block@7`). Until now the rules asked only to run the suite and never to weaken a test.
 
 ### 0.28 → 0.29
 

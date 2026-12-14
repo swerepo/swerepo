@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format is based on 
 
 ## [Unreleased]
 
+### Changed
+
+- **Working rules for agents:** rule 5 in `AGENTS.md` now asks for a test with every change to behaviour, bug fixes included, besides running the full suite. `swerepo update` brings it to a repository already set up (ADR-20261213-ee68).
+
 ## [0.5.1] - 2026-12-09
 
 ### Fixed
