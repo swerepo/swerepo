@@ -4,6 +4,17 @@ import pytest
 from fake_seamspec import no_seamspec
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _no_background_git_maintenance():
+    """A commit starts `git maintenance run --auto --detach`, whose `.git/objects/maintenance.lock` comes and goes while
+    a test lists the repository's files: `snapshot` then failed on macOS in CI. No test's git starts it."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("GIT_CONFIG_COUNT", "1")
+        patch.setenv("GIT_CONFIG_KEY_0", "maintenance.auto")
+        patch.setenv("GIT_CONFIG_VALUE_0", "false")
+        yield
+
+
 @pytest.fixture(autouse=True)
 def _no_real_seamspec(monkeypatch):
     """No test reaches a real `seamspec` on PATH (its answers depend on the machine); the SeamSpec tests use
