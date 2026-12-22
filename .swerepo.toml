@@ -1,6 +1,6 @@
 # Written by SWERepo (SWEREPO-SPEC §9). Commit this file. Settings may be edited; fingerprints may not.
 standard = 1
-swerepo = "0.5.0.dev0"
+swerepo = "0.6.0.dev0"
 components = ["docs", "agents", "ci", "security", "github", "seamspec"]
 mode = "solo"
 
@@ -27,9 +27,9 @@ hosts = ["claude", "antigravity"]
 enforce = true  # this repository has followed the PR rules from its first PR (ADR-20261121-d0f5)
 
 [blocks."AGENTS.md"]
-template = "agents/block@6"
-rendered = "de8c76bd685fab89002e781162a1397b1bfcea95caa4e849c051e0c29d1524b8"
-written = "de8c76bd685fab89002e781162a1397b1bfcea95caa4e849c051e0c29d1524b8"
+template = "agents/block@7"
+rendered = "44b3f066c4732bcc53ee880a5911ed8f3f0311387ead9eb5e3713111ba151857"
+written = "44b3f066c4732bcc53ee880a5911ed8f3f0311387ead9eb5e3713111ba151857"
 inputs = {adr_dir = "docs/adr", adr_where = "", branch_rule = "Never push to the default branch: one branch and one pull request per piece of work.", changelog_where = "", commands = "- Install: `uv sync`\n- Test: `uv run pytest`\n- Lint: `uv run ruff check .` and `uv run ruff format --check .`\n- Check the standard: `swerepo check`", progress_dir = "docs/progress", progress_where = "", project = "swerepo", read_where = "", spec = "SWEREPO-SPEC.md", spec_where = ""}
 
 [blocks."GEMINI.md"]
@@ -50,9 +50,9 @@ rendered = "c8d443fcda8addfb41b3d38099772f1c681a323736151b91c6bf471fefa4cfaa"
 written = "c8d443fcda8addfb41b3d38099772f1c681a323736151b91c6bf471fefa4cfaa"
 inputs = {adr_dir = "docs/adr", progress_dir = "docs/progress", spec = "SWEREPO-SPEC.md"}
 [files."docs/agents/prepare-pr.md"]
-template = "agents/prepare-pr@6"
-rendered = "7043076a62947cb9b636c7fd5b096d460f4b189843a0d80bce118294203a2e63"
-written = "7043076a62947cb9b636c7fd5b096d460f4b189843a0d80bce118294203a2e63"
+template = "agents/prepare-pr@7"
+rendered = "35357a4b12cd0d912924d24e81b5391ecf7b9dfbc48fc0e2aa4187ba17a7cc23"
+written = "35357a4b12cd0d912924d24e81b5391ecf7b9dfbc48fc0e2aa4187ba17a7cc23"
 inputs = {changelog_where = "", pr_base = "<default branch>", pr_branch = "never on the default branch", progress_dir = "docs/progress", progress_where = "", spec = "SWEREPO-SPEC.md", test_inline = "`uv run pytest`, `uv run ruff check .` and `uv run ruff format --check .`"}
 
 [files."docs/agents/address-review.md"]
