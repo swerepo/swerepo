@@ -36,7 +36,8 @@ nothing for a tool installed at an exact version, as the README's `seamspec==…
 2. Where SeamSpec is set up in the run, the plan's line ends ", and seamspec once it is set up". It stays out of
    `.swerepo.toml` until then, since its setup can be refused or fail.
 3. With listed projects, no Python project at the root and no linter found there, `ci.seamspec-excluded` is ✓. A
-   linter configured at the root is still checked, and a root Python project without one is still `?`.
+   linter configured at the root is still checked, and a root Python project without one is still `?`, also one CI
+   can't install, such as a `Pipfile`'s.
 4. When the doctor's error is its runner check and `.seamspec/pytest.ini` is missing, `check` reports
    `seamspec.pytest-ini`, blocking as the doctor's error was, with the command that writes the file. The doctor's other
    errors are still reported under `seamspec.doctor`.
@@ -44,7 +45,7 @@ nothing for a tool installed at an exact version, as the README's `seamspec==…
    repository isn't on GitHub yet: no remote, or a GitHub remote and no commit. Once it is pushed, that run hasn't
    looked at GitHub and says nothing; `check` does.
 6. "What's left" gives the lines to add to the root spec's Services list, each linked to the service's own spec where
-   it is. The spec stays the person's: SWERepo doesn't edit it.
+   it is, from the root spec's own folder (`../services/…` in `docs/SPEC.md`). The spec stays the person's: SWERepo doesn't edit it.
 7. The advice is `uv tool install seamspec@latest`, which upgrades a pinned install and an unpinned one (tried with
    uv 0.9.28).
 

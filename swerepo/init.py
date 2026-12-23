@@ -19,6 +19,7 @@ import dataclasses
 import datetime
 import difflib
 import json
+import posixpath
 import re
 import shlex
 import subprocess
@@ -965,16 +966,19 @@ def _service_docs(ctx: _Context, plan: Plan, listed: list[str]) -> tuple[list[Ac
     # a repository that grew services: its spec still describes what was one project (ADR-20261207-b1dd)
     root_spec = ctx.values.get("spec") or specs.DEFAULT
     text = ctx.read(root_spec) if ctx.exists(root_spec) else None
-    grown = [project for project in new_specs if text is not None and f"]({project}/" not in text]
+    start = posixpath.dirname(root_spec) or "."  # a link starts from the spec's own folder (Copilot on PR #63)
+    unlisted = [p for p in listed if f"]({posixpath.relpath(p, start)}/" not in (text or "")]
+    grown = [project for project in new_specs if text is not None and project in unlisted]
     listing = text is not None and re.search(r"^## Services\s*$", text, re.MULTILINE)
     if listing:
         # a spec that already lists its services (`docs/spec-system`): each newly listed one joins the list, its spec
         # made now or already its own (trials after #41; Copilot on PR #42)
         before = set(ctx.state.projects_listed) if ctx.state else set()
         newly = [p for p in listed if p not in before] if ctx.projects_changed else []
-        grown = [p for p in dict.fromkeys([*grown, *newly]) if f"]({p}/" not in (text or "")]
+        grown = [p for p in dict.fromkeys([*grown, *newly]) if p in unlisted]
     if grown and listing:
-        lines = [f"- [`{p}`]({p}/{_project_spec(ctx, p).path or specs.DEFAULT})" for p in grown]
+        targets = {p: f"{p}/{_project_spec(ctx, p).path or specs.DEFAULT}" for p in grown}
+        lines = [f"- [`{p}`]({posixpath.relpath(target, start)})" for p, target in targets.items()]
         plan.spec_list = (root_spec, lines)
         note = (f"{root_spec} is yours: add {', '.join(grown)} to its Services list, a line each such as {lines[0]}: "
                 "(what it does, in one line)")  # fmt: skip

@@ -1091,7 +1091,10 @@ def _seamspec_excluded(ctx: Context, linters: set[str]) -> Finding:
     if "ruff" not in linters:
         if not linters and not _covers_python(ctx):  # gofmt, golangci-lint, rustfmt and clippy never read .py files
             return _ok(c, item, "no project here is Python: no linter here reads .seamspec's Python tests")
-        if not linters and _root_stack(ctx) != "python" and ctx.state is not None and ctx.state.projects_listed:
+        listed = ctx.state.projects_listed if ctx.state else []
+        # Python at the root whether or not CI can install it, such as with a Pipfile (Copilot on PR #63)
+        root_python = any(p.path == "." and p.kind == "python" for p in ctx.detection.projects)
+        if not linters and listed and not root_python and _root_stack(ctx) != "python":
             # only services are Python: their linters run with the service as their folder (the third trial, finding c)
             return _ok(c, item, "each project's linter runs in its own folder: none reads the root's .seamspec")
         if not linters:

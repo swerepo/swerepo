@@ -116,6 +116,13 @@ class TestSeamspecsTestsWithoutARootProject:
         make(root, {"pyproject.toml": ROOT_PROJECT})  # without the ruff settings init added
         assert self.excluded(root)["status"] != "ok"
 
+    def test_a_root_python_project_ci_cant_install_is_still_a_question(self, tmp_path: Path, monkeypatch):
+        """Copilot on PR #63: a Pipfile makes the root a Python project, though CI gives it no jobs of its own."""
+        root = services_only(tmp_path / "mono")
+        make(root, {"Pipfile": "[packages]\n", "app.py": "print('hi')\n"})
+        self.set_up(root, monkeypatch, "--projects", "services/api")
+        assert self.excluded(root)["status"] == "unknown"
+
 
 class TestTheRunnersMissingFile:
     """Finding e: with the runner uncommented, `check` said "fix what seamspec doctor reports", although the one fix is
@@ -221,3 +228,26 @@ class TestTheSpecsServicesList:
             steps = [line.strip() for line in left(done.output).splitlines()]
         (step,) = [s for s in steps if "Services list" in s]
         assert "SPEC.md" in step and step.endswith("- [`services/gateway`](services/gateway/SPEC.md)")
+
+    @pytest.mark.parametrize("listed", [False, True])
+    def test_the_link_starts_from_the_specs_own_folder(self, tmp_path: Path, monkeypatch, staged, listed: bool):  # noqa: F811
+        """Copilot on PR #63: from docs/SPEC.md, `services/gateway/SPEC.md` leads to docs/services/gateway/SPEC.md. A
+        link that is right from there also counts as listed."""
+        no_seamspec(monkeypatch)
+        monkeypatch.setattr(cli_module, "_interactive", lambda: False)
+        root = services_only(tmp_path / "mono")
+        line = "- [`services/gateway`](../services/gateway/SPEC.md)"
+        make(root, {"docs/SPEC.md": f"# Shop\n\n## Services\n\n{line + ': the gateway' if listed else ''}\n"})
+        args = ["--only", "docs,ci", "--projects", "services/api", "--service-docs", "--yes"]
+        done = CliRunner().invoke(app, ["init", "--path", str(root), *args])
+        assert done.exit_code == 0, done.output
+        assert State.load(root).adopted["spec"] == "docs/SPEC.md"
+        commit(root, "set up")
+        done = CliRunner().invoke(app, ["add", "service", "gateway", "--lang", "python", "--path", str(root), "--yes"])
+        assert done.exit_code == 0, done.output
+        steps = [s.strip() for s in left(done.output).splitlines() if "Services list" in s]
+        assert steps == [] if listed else (len(steps) == 1 and steps[0].endswith(line)), steps
+        if not listed:
+            assert (
+                root / "docs" / line.split("](")[1].rstrip(")")
+            ).resolve() == root.resolve() / "services/gateway/SPEC.md"
