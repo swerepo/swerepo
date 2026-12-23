@@ -1,7 +1,7 @@
 # Prepare a pull request
 
 1. **Branch.** Work on a branch named for the change (`feat/…`, `fix/…`, `docs/…`, `chore/…`), never on the default branch.
-2. **Test.** Run `uv run pytest`, `uv run ruff check .` and `uv run ruff format --check .`, even for docs-only changes. Say tests pass only after all of them pass. **No tests yet?** If pytest says "no tests collected", write a real test for the behaviour your change touches (the spec's behaviours are a good place to start). Never make the test job pass by masking it, skipping it or removing it.
+2. **Test.** Run `uv run pytest`, `uv run ruff check .` and `uv run ruff format --check .`, even for docs-only changes. Say tests pass only after all of them pass. **No tests yet?** If the test runner finds no tests (pytest says "no tests collected"; `go test` and `cargo test` pass with none), write a real test for the behaviour your change touches (the spec's behaviours are a good place to start). Never make the test job pass by masking it, skipping it or removing it.
 3. **Progress entry.** `swerepo progress new "Title"` writes `docs/progress/YYYYMMDD-<slug>.md` with the date and the branch; fill in what changed, the ADRs and locked rules it touches, and what comes next. Never edit earlier entries. Edit `docs/PROGRESS.md` only when Now or Next changes.
 4. **ADR, if needed.** A change to the design, the process or the runtime dependencies needs one: see `record-adr.md`.
 5. **Spec, if behaviour changed.** A change to behaviour, CLI flags, APIs or configuration updates `SWEREPO-SPEC.md` in the same pull request: see `update-spec.md`. A refactor or a bug fix that restores intended behaviour doesn't.

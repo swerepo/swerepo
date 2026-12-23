@@ -68,7 +68,7 @@ These rules apply to every agent and every person working on swerepo (the SWERep
 2. Never push to the default branch: one branch and one pull request per piece of work.
 3. Add one progress entry in `docs/progress/` in the same pull request as the work: `swerepo progress new "Title"` writes `YYYYMMDD-<slug>.md` with the branch filled in. Only trivial changes skip it, with the commit trailer `Progress: none`.
 4. Any change to the design, the process (CI workflows included) or the runtime dependencies gets an ADR in `docs/adr/` (`swerepo adr new "Title"`).
-5. Run the full test suite before saying tests pass, even for docs-only changes.
+5. Every change to behaviour, bug fixes included, comes with a test that covers it. Run the full test suite before saying tests pass, even for docs-only changes.
 6. Before committing: no personal emails, home-folder paths, keys or passwords in the change.
 7. Answer every review thread before asking for a merge: fix it and reply with the commit, or reply why not. `swerepo threads <pr>` lists the open ones.
 8. Never publish a package, approve a deployment or merge without the person's explicit go-ahead.
