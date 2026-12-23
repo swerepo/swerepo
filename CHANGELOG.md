@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format is based on 
 ### Changed
 
 - **Working rules for agents:** rule 5 in `AGENTS.md` now asks for a test with every change to behaviour, bug fixes included, besides running the full suite. `swerepo update` brings it to a repository already set up (ADR-20261213-ee68).
+- **SeamSpec 0.1.3 by default:** `swerepo init` pins it in CI when no SeamSpec is installed (0.1.2 before). A repository already set up keeps its version (ADR-20261222-6753).
 
 ## [0.5.1] - 2026-12-09
 

@@ -1,6 +1,7 @@
 """`swerepo init` and `check` for the `ci` component (spec §6.2, §6.3, §11; ADR-20261122-4a06)."""
 
 import datetime
+import re
 import tomllib
 from pathlib import Path
 
@@ -93,6 +94,21 @@ class TestWorkflow:
         found = notes(plan)
         assert any(n.startswith("no requires-python declared") for n in found)
         assert "not among the project's installed dependencies: pytest, ruff (uv add --dev pytest ruff)" in found
+
+    def test_without_seamspec_installed_ci_pins_0_1_3(self, project: Path):
+        """No `seamspec` on PATH (conftest): a new repository's CI pins SWERepo's default (ADR-20261222-6753)."""
+        init(project, only=["ci"])
+        assert set(re.findall(r"seamspec==(\S+)", (project / WORKFLOW).read_text())) == {"0.1.3"}
+        assert State.load(project).tools["seamspec"] == "0.1.3"
+
+    def test_a_repository_set_up_with_an_earlier_default_keeps_its_seamspec_version(self, project: Path):
+        with pytest.MonkeyPatch.context() as earlier:
+            earlier.setattr(ci, "SEAMSPEC_PIN", "0.1.2")
+            init(project, only=["ci"])
+        before = snapshot(project)
+        for update in (False, True):
+            assert not init(project, only=["ci"], update=update).changes
+        assert snapshot(project) == before and State.load(project).tools["seamspec"] == "0.1.2"
 
     @pytest.mark.parametrize(
         ("files", "reason"),

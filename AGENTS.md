@@ -12,7 +12,7 @@ SWERepo is built in phases from [SWEREPO-SPEC.md](SWEREPO-SPEC.md), the source o
 
 ## Commands for this repository
 
-- SeamSpec for the commit hook: `uv tool install seamspec==0.1.2`
+- SeamSpec for the commit hook: `uv tool install seamspec==0.1.3`
 - Locked rules: `uv run seamspec verify --all`
 - SWERepo itself, from this checkout: `uv run swerepo check` (and `uv run swerepo adr new`, `uv run swerepo progress`)
 

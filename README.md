@@ -41,7 +41,7 @@ SWERepo is an independent project. It is not part of, or endorsed by, SWE-agent,
 
 ```bash
 uv tool install swerepo
-uv tool install seamspec==0.1.2   # optional: for locked rules
+uv tool install seamspec==0.1.3   # optional: for locked rules
 ```
 
 ## Quickstart

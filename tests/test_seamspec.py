@@ -12,6 +12,7 @@ from fake_seamspec import FakeSeamspec
 from repo_helpers import commit, git_init, make, snapshot
 from typer.testing import CliRunner
 
+from swerepo import ci
 from swerepo import seamspec_component as ssc
 from swerepo.check import CHANGED, MISSING, OK, OUTDATED, UsageError, run_check
 from swerepo.cli import app
@@ -39,11 +40,14 @@ SKIP_SEAMSPEC = ("seamspec",)
 
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
-    """A repository set up by init with every component but seamspec, committed."""
+    """A repository set up by init with every component but seamspec, committed. Its CI pins SeamSpec 0.1.2, whatever
+    SWERepo's default is now, so a new default changes no test (ADR-20261222-6753)."""
     root = git_init(tmp_path / "app")
     make(root, {"pyproject.toml": PYPROJECT, "uv.lock": "version = 1\n", "CLAUDE.md": "# Mine\n"})
-    apply(make_plan(root, today=TODAY, hosts=["claude", "cursor"], code_owner="@dev", contact="github",
-                    skip=SKIP_SEAMSPEC), root)  # fmt: skip
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(ci, "SEAMSPEC_PIN", "0.1.2")
+        apply(make_plan(root, today=TODAY, hosts=["claude", "cursor"], code_owner="@dev", contact="github",
+                        skip=SKIP_SEAMSPEC), root)  # fmt: skip
     commit(root, "set up")
     return root
 
