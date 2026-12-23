@@ -35,7 +35,7 @@ None new. The rule on the pin (inv_2f78270e: it only moves forward, and every wo
 
 ## Consequences
 
-- Contributors run `uv tool install seamspec==0.1.3` (or `uv tool upgrade seamspec`), and `claude plugin update seamspec@seamspec --scope project` for the Claude Code plugin.
+- Contributors run `uv tool install seamspec==0.1.3` (`uv tool upgrade` keeps a tool installed as `seamspec==0.1.2` at 0.1.2), and `claude plugin update seamspec@seamspec --scope project` for the Claude Code plugin.
 - New users get the new default from the next SWERepo release.
 - Once this is merged, Dependabot's PR #59 has three packages left.
 - Earlier records and `tests/released/` keep naming 0.1.2: they describe what was true then.
