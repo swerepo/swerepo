@@ -9,6 +9,14 @@ All notable changes to this project are documented here. The format is based on 
 - **Working rules for agents:** rule 5 in `AGENTS.md` now asks for a test with every change to behaviour, bug fixes included, besides running the full suite. `swerepo update` brings it to a repository already set up (ADR-20261213-ee68).
 - **SeamSpec 0.1.3 by default:** `swerepo init` pins it in CI when no SeamSpec is installed (0.1.2 before). A repository already set up keeps its version (ADR-20261222-6753).
 
+### Fixed
+
+- **Starting a project** lists `git init` among what it runs, before asking, when the folder isn't a git repository.
+- **"What's left"** keeps GitHub's settings after `swerepo init --only seamspec` in a repository not pushed yet, and `swerepo add service` gives the line to add to the root spec's Services list.
+- **`check`** no longer asks about `.seamspec` where only listed services have linters, and names `swerepo init --only seamspec` when SeamSpec's `pytest.ini` is missing, instead of "fix what seamspec doctor reports".
+- **The plan** says SeamSpec joins the recorded components once it is set up.
+- **`swerepo update`** advises `uv tool install seamspec@latest`: `uv tool upgrade` changes nothing for a SeamSpec installed at an exact version (ADR-20261223-1f92).
+
 ## [0.5.1] - 2026-12-09
 
 ### Fixed

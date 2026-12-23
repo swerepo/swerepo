@@ -127,6 +127,7 @@ def build(
     verify: list[str] | None = None,
     dependency_review: bool = False,
     record: list[str] | None = None,
+    spec_list: tuple[str, list[str]] | None = None,
 ) -> Reminder:
     """The steps left. `branch`: the branch the files were written on (None: a detached HEAD). `github_waits`:
     GitHub's settings aren't all applied (waiting, held, declined, or `gh` missing). `github_left`: each change not
@@ -142,7 +143,7 @@ def build(
     pull request merges when `runner_after` (a branch of the person's own); `verify`: the
     commands that check the setup, `swerepo check` added last; `dependency_review`: CI runs dependency-review, which
     needs GitHub's dependency graph, on before the pull request's first run; `record`: the change's own ADR and
-    progress entry (`add service`).
+    progress entry (`add service`); `spec_list`: the root spec and the lines its Services list lacks.
     In order (the trials after PR #41): what to add (the tools CI runs), the change's records, SeamSpec's rules, the
     check, then the commit, push and pull request."""
     kept = protected or [default_branch]
@@ -153,6 +154,9 @@ def build(
     prep = list(dict.fromkeys(before_merge))  # what to add first: the tools CI runs, a first test (finding 2)
     if record and wrote_files:
         prep.append(commands("record the change: its ADR and its progress entry", record))
+    if spec_list and wrote_files:  # the person's file, so never SWERepo's edit (the third trial, finding g)
+        spec, lines = spec_list
+        prep.append(commands(f"add to {spec}'s Services list, with a line on what each does", lines))
     if runner and not runner_after:  # the trial of 2026-12-09: SeamSpec sets a runner up only for a root Python project
         prep.append(commands("give SeamSpec its pytest runner, then propose its hygiene rules", [*runner]))
     if approve:

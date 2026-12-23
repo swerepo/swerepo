@@ -22,13 +22,12 @@ What is being built now and next. The log of what each change did is in [progres
 
 **0.5.1 is released:** `swerepo 0.5.1` is on PyPI and GitHub (2026-12-09; [release v0.5.1](https://github.com/swerepo/swerepo/releases/tag/v0.5.1), from [PR #55](https://github.com/swerepo/swerepo/pull/55)), published after the owner's approval: a fix from the owner's first trial on an organisation's repository ([PR #54](https://github.com/swerepo/swerepo/pull/54)). Before the first commit, SWERepo uses the branch checked out as the default branch, not the name an empty repository on GitHub reports (`master`), and `check` says to commit before the first push.
 
-**On `main`, not released yet** (version `0.6.0.dev0`): the working rules ask agents for a test with every change to behaviour ([PR #58](https://github.com/swerepo/swerepo/pull/58), ADR-20261213-ee68). This repository follows them since its own `swerepo update`. SeamSpec is at 0.1.3 here, and is the version `init` pins when none is installed (ADR-20261222-6753).
+**On `main`, not released yet** (version `0.6.0.dev0`): the working rules ask agents for a test with every change to behaviour ([PR #58](https://github.com/swerepo/swerepo/pull/58), ADR-20261213-ee68). This repository follows them since its own `swerepo update`. SeamSpec is at 0.1.3 here, and is the version `init` pins when none is installed (ADR-20261222-6753). The third trial's small findings are fixed (ADR-20261223-1f92).
 
 ## Next
 
 - **Later, from the organisation trial:** a setting for enterprises that allow only GitHub's own actions (`astral-sh/setup-uv` and `golangci/golangci-lint-action` are refused there), and checking that a code-owner team exists.
-- **Before Phase 13:** the small findings of the third trial (the start path's silent `git init`, `check`'s `.seamspec` linter question, the runner's doctor error, GitHub's step after `init --only seamspec`, and `add service`'s spec line).
-- **Dependabot:** [#12](https://github.com/swerepo/swerepo/pull/12) was brought up to date with a merge commit that isn't Dependabot's, so its `governance` and `copilot-review` jobs no longer treat it as Dependabot's: it needs Dependabot to recreate it. [#56](https://github.com/swerepo/swerepo/pull/56) (`setup-uv`) and [#59](https://github.com/swerepo/swerepo/pull/59) (Python packages) are open too.
+- **Dependabot:** [#56](https://github.com/swerepo/swerepo/pull/56) (`setup-uv`) and [#62](https://github.com/swerepo/swerepo/pull/62) (pytest-xdist, ruff and uv-build) are open. [#12](https://github.com/swerepo/swerepo/pull/12) was brought up to date with a merge commit that isn't Dependabot's, so its `governance` and `copilot-review` jobs no longer treat it as Dependabot's: it needs Dependabot to recreate it.
 - **v0.6: Phase 13,** production-ready services and DDD; **v0.7: Phase 14,** TypeScript and polyglot monorepos (the owner's order, spec §20). SeamSpec's place in Phases 12 and 13 follows SeamSpec's own support for monorepos with services, which the owner is building. SeamSpec's OpenSpec importer is under Later, with no phase (ADR-20261206-d2d7).
 - **Owner:**
   - pin the repository on your profile;

@@ -168,6 +168,8 @@ class Plan:
     dependabot_unknown: list[str] = field(default_factory=list)
     # what the closing reminder lists (review P8-S, change 3): fixed phrases, never a finding's text
     before_merge: list[str] = field(default_factory=list)
+    # (the root spec, the lines to add to its Services list): the person's file, so a step (the third trial, g)
+    spec_list: tuple[str, list[str]] | None = None
     # the commands that check the setup before it's committed: the tests and full lint AGENTS.md lists, each project's
     # too (finding 10 of the trials after PR #41)
     verify: list[str] = field(default_factory=list)
@@ -908,7 +910,7 @@ def _services(ctx: _Context, services: list[str]) -> str:
 SETTING_UP = "Setting up the SWERepo standard (`swerepo init`)."  # the root's first Now (docs/progress-index@1)
 
 
-def _service_docs(ctx: _Context, listed: list[str]) -> tuple[list[Action], dict[str, str], dict[str, str]]:
+def _service_docs(ctx: _Context, plan: Plan, listed: list[str]) -> tuple[list[Action], dict[str, str], dict[str, str]]:
     """Each listed project's own ADR folder and spec, with service docs on (review P10-D, change A): written once, as
     the root's are; a project's own ones are followed. Also the specs and the ADR folders to record under
     `[projects.adopted]`, relative to the project (review P10-F02)."""
@@ -972,9 +974,10 @@ def _service_docs(ctx: _Context, listed: list[str]) -> tuple[list[Action], dict[
         newly = [p for p in listed if p not in before] if ctx.projects_changed else []
         grown = [p for p in dict.fromkeys([*grown, *newly]) if f"]({p}/" not in (text or "")]
     if grown and listing:
-        names, first = ", ".join(grown), grown[0]
-        note = (f"{root_spec} is yours: add {names} to its Services list, a line each such as - [`{first}`]({first}/"
-                f"{specs.DEFAULT}): (what it does, in one line)")  # fmt: skip
+        lines = [f"- [`{p}`]({p}/{_project_spec(ctx, p).path or specs.DEFAULT})" for p in grown]
+        plan.spec_list = (root_spec, lines)
+        note = (f"{root_spec} is yours: add {', '.join(grown)} to its Services list, a line each such as {lines[0]}: "
+                "(what it does, in one line)")  # fmt: skip
         actions.append(Action(c, NOTE, None, note))
     elif grown:
         note = (f"{root_spec} is yours and stays as it is: move what each service does into its own spec "
@@ -3083,7 +3086,7 @@ def _seamspec(
         plan.seamspec_spec = True  # written after the proposals, and after the review if the person takes it
     if ctx.update and ledger.set_up and installed:  # what `-u --seamspec` reports (ADR-20261124-cd64 point 8)
         actions.append(Action(c, NOTE, None, f"SeamSpec {installed} installed; CI pins {pin}; to upgrade it yourself: "
-                                             "uv tool upgrade seamspec"))  # fmt: skip
+                                             "uv tool install seamspec@latest"))  # fmt: skip
         plan.seamspec_doctor = True
     return actions
 
@@ -3509,7 +3512,7 @@ def make_plan(
         elif component == "docs":
             plan.actions += _docs(ctx, adr_dir, adopted, found_spec, plan.components, listed if docs_on else [])
             if docs_on:
-                service_actions, plan.service_adopt, plan.service_adopt_adr = _service_docs(ctx, listed)
+                service_actions, plan.service_adopt, plan.service_adopt_adr = _service_docs(ctx, plan, listed)
                 plan.actions += service_actions
         elif component == "agents":
             agents_actions = _agents(ctx, chosen_hosts)
@@ -3799,7 +3802,10 @@ def _new_state(
     after = state.dumps()
     if after == before:
         return None
-    plan.actions.append(Action("state", WRITE_STATE, FILE_NAME, "components: " + ", ".join(state.components)))
+    named = "components: " + ", ".join(state.components)
+    if plan.seamspec_run is not None and "seamspec" not in state.components:  # recorded after its setup (finding b)
+        named += f"{', and' if state.components else ''} seamspec once it is set up"
+    plan.actions.append(Action("state", WRITE_STATE, FILE_NAME, named))
     return after
 
 
