@@ -885,7 +885,7 @@ wheels = [
 
 [[package]]
 name = "seamspec"
-version = "0.1.2"
+version = "0.1.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "filelock" },
@@ -898,9 +898,9 @@ dependencies = [
     { name = "typer" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/af/e4/6e677177a01a7ecdda55248103206a081bb87e1097b931ee16623c81b3d1/seamspec-0.1.2.tar.gz", hash = "sha256:211c2e971dd6f86c7a008e9c06387f7f564bcc1ab9a875521436d6d3a27c7e4f", size = 153679, upload-time = "2026-11-21T08:31:28.896Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/51/31/157d7da7d058218bb7c67bc11586805664dacc9af87fa4c8c86ad31dcf58/seamspec-0.1.3.tar.gz", hash = "sha256:62d0278595f6b6da6547a9f0c484d9d72682745597cf2b1c74fe2ac44126740e", size = 157179, upload-time = "2026-12-08T23:08:23.72Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/04/68/1a6e0d2ada8252ee791373e39dc2d8d53c7ee3ada2cfe88a2f40652f3bd4/seamspec-0.1.2-py3-none-any.whl", hash = "sha256:ffe61f1c4790e1a72f9241021e76e8454d74aa68d226051fa21a8cbf54589ad8", size = 192453, upload-time = "2026-11-21T08:31:27.72Z" },
+    { url = "https://files.pythonhosted.org/packages/7d/9b/f7778366aeff9f763fd3bcc19da3ba31ad93a257c1e16f104aaf8d46775f/seamspec-0.1.3-py3-none-any.whl", hash = "sha256:eaf4cab48c734a4af3442868d0e39dc84d36ee6b6f2bb9aa57ec1ea756f5527e", size = 196103, upload-time = "2026-12-08T23:08:22.535Z" },
 ]
 
 [[package]]
@@ -978,7 +978,7 @@ dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-xdist", specifier = ">=3.6" },
     { name = "ruff", specifier = ">=0.6" },
-    { name = "seamspec", specifier = "==0.1.2" },
+    { name = "seamspec", specifier = "==0.1.3" },
     { name = "uv-build", specifier = ">=0.9.28,<0.14.0" },
 ]
 

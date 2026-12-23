@@ -69,9 +69,9 @@ inputs = {adr_dir = "docs/adr", adr_where = ""}
 
 [files.".github/workflows/swerepo-ci.yml"]
 template = "ci/workflow@5"
-rendered = "103eb95a6555efce2d00db09954835328c5a603bb31d35b6b7ec9b6e3f087372"
-written = "3cd559ac48d8c232f458f77275c4218b2f7e343baa7617a87a0e2b2b7d61d54c"
-inputs = {copilot_review = "true", default_branch = "main", install = "uv sync --locked", lint = "ruff", linters = "", projects = "[]", python = "3.11,3.12,3.13,3.14", seamspec = "0.1.2", swerepo = "uv run --locked swerepo"}
+rendered = "daedf89c01a1ec7513a06aaf981132510cdb22ca5c55a612dabf64760c4f8301"
+written = "5887094914354625dcb69e12e926dfaae60b5824e2eee5f506f91cdac3eed309"
+inputs = {copilot_review = "true", default_branch = "main", install = "uv sync --locked", lint = "ruff", linters = "", projects = "[]", python = "3.11,3.12,3.13,3.14", seamspec = "0.1.3", swerepo = "uv run --locked swerepo"}
 
 [files.".github/workflows/swerepo-privacy.yml"]
 template = "security/privacy-workflow@2"
@@ -103,7 +103,7 @@ rendered = "a2f039987de87d7a50d016da5796e0976d365474daedaff57da757ac4a9f5d3a"
 written = "a2f039987de87d7a50d016da5796e0976d365474daedaff57da757ac4a9f5d3a"
 inputs = {adr_dir = "docs/adr", progress_dir = "docs/progress", project = "swerepo", spec = "SWEREPO-SPEC.md", spec_where = ""}
 [tools]
-seamspec = "0.1.2"
+seamspec = "0.1.3"
 
 [github]
 copilot_review = true
@@ -111,7 +111,8 @@ applied = true
 copilot_review_on_push = false
 
 [seamspec]
-initialised = "0.1.2"
+initialised = "0.1.3"
+hosts = ["antigravity"]
 
 [seamspec.adopted]
 privacy = "inv_62d51113"

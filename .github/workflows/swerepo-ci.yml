@@ -116,20 +116,20 @@ jobs:
         run: |
           set -eu
           if [ "$EVENT" = "pull_request" ]; then
-            uvx seamspec==0.1.2 doctor --ci
+            uvx seamspec==0.1.3 doctor --ci
           elif [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] \
               && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
-            uvx seamspec==0.1.2 doctor --ci --base "$BEFORE"
+            uvx seamspec==0.1.3 doctor --ci --base "$BEFORE"
           elif git rev-parse -q --verify "HEAD~1^{commit}" >/dev/null; then
-            uvx seamspec==0.1.2 doctor --ci --base HEAD~1
+            uvx seamspec==0.1.3 doctor --ci --base HEAD~1
           else
-            uvx seamspec==0.1.2 doctor --ci --base HEAD  # a root commit: nothing earlier to compare with
+            uvx seamspec==0.1.3 doctor --ci --base HEAD  # a root commit: nothing earlier to compare with
           fi
       - if: steps.setup.outputs.on == 'true'
-        run: uvx seamspec==0.1.2 verify --all --ci
+        run: uvx seamspec==0.1.3 verify --all --ci
       # The earned spec must match the approved rules (spec §6.8).
       - if: steps.setup.outputs.on == 'true' && hashFiles('docs/EARNED_SPEC.md') != ''
-        run: uvx seamspec==0.1.2 spec --check docs/EARNED_SPEC.md
+        run: uvx seamspec==0.1.3 spec --check docs/EARNED_SPEC.md
 
   # New dependencies with known vulnerabilities fail the pull request. Needs a paid plan on private
   # repositories, so it runs on pull requests to public ones only (spec §6.2).

@@ -35,7 +35,7 @@ WORKFLOW = "ci/workflow"
 PYPROJECT = "ci/pyproject"
 LINT_MODES = ("ruff", "kept", "gradual")
 DEFAULT_PYTHONS = ("3.11", "3.12", "3.13", "3.14")  # a new project's `requires-python = ">=3.11"` (spec §6.2)
-SEAMSPEC_PIN = "0.1.2"  # the SeamSpec standard 1 was built with, when none is installed or recorded
+SEAMSPEC_PIN = "0.1.3"  # the SeamSpec CI pins when none is installed or recorded
 SWEREPO_FROM_GITHUB = "uvx --from git+https://github.com/swerepo/swerepo@main swerepo"
 SWEREPO_OWN_CHECKOUT = "uv run --locked swerepo"
 # The jobs `ci-ok` waits for, before the optional ones (governance, then one lint and one test job per project).
@@ -342,7 +342,7 @@ def matrix(versions: list[str]) -> str:
 
 
 def seamspec_pin(recorded: str | None) -> str:
-    """The SeamSpec version CI pins: the recorded one, else the installed one, else standard 1's. Only a plain
+    """The SeamSpec version CI pins: the recorded one, else the installed one, else `SEAMSPEC_PIN`. Only a plain
     version is written into the workflow."""
     if valid_pin(recorded):
         return str(recorded)
