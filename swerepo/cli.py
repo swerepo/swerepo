@@ -994,7 +994,8 @@ def _start_projects(
 ) -> tuple[Any, list[starting.Started]]:  # fmt: skip
     """Change F, points 15 and 23: the starters after the one yes (git init first when needed), then SWERepo's plan made
     against the projects they made. A starter that fails stops there; what the earlier ones made is kept and named."""
-    lines = [step.line for step in steps]
+    new_git = not (path / ".git").exists()
+    lines = [*(["git init (not a git repository yet)"] if new_git else []), *(step.line for step in steps)]
     then = "then SWERepo's plan for them, made once they exist"
     if dry_run:
         if as_json:
@@ -1016,7 +1017,7 @@ def _start_projects(
         typer.echo("Nothing applied.")
         raise typer.Exit(0)
     setup.started_writing()  # from here on nothing goes back (review P12-D19.1)
-    if not (path / ".git").exists():
+    if new_git:
         git_init(path.resolve())
     started: list[starting.Started] = []
     for step in steps:
@@ -1276,6 +1277,9 @@ def _reminder(
         or any(a.verb == WAITING and a.component == "github" and "waits for Dependabot alerts" not in a.note
                for a in plan.actions)
     )  # fmt: skip
+    # a run without the github component (`--only seamspec`) hasn't looked, but before the first push GitHub's settings
+    # can't all be applied: this list is the latest, so it keeps the step (the third trial, finding f)
+    github_waits = github_waits or ("github" not in plan.components and _github_unpushed(root))
     reminder = reminders.build(
         command=plan.command,
         default_branch=plan.default_branch,  # the one resolver's, checked (review P8-S13)
@@ -1308,10 +1312,26 @@ def _reminder(
         else None,
         runner_after=runner_waits(root) is not None,  # on a branch of the person's own: once it merges (PR #52)
         verify=plan.verify if {"ci", "agents"} & set(plan.components) else None,  # trials after PR #41, finding 10
-        dependency_review="ci" in plan.components and (root / standard.CI_WORKFLOW).is_file(),  # finding 8
+        dependency_review=(root / standard.CI_WORKFLOW).is_file()  # finding 8; without ci in the run too (finding f)
+        and ("ci" in plan.components or "github" not in plan.components),
         record=record,
+        spec_list=plan.spec_list,
     )
     return reminder
+
+
+def _github_unpushed(root: Path) -> bool:
+    """The github component is recorded and the repository isn't on GitHub yet: no remote at all, or a GitHub one with
+    nothing committed to push. Its rulesets wait then, whatever this run did. Another host's remote never counts."""
+    try:
+        state = State.load(root)
+    except StateError:
+        return False
+    if state is None or "github" not in state.components:
+        return False
+    if github.repository(root) is not None:
+        return not branches.has_commits(root)
+    return not branches.has_remote(root)
 
 
 def _update_plan(

@@ -1091,6 +1091,12 @@ def _seamspec_excluded(ctx: Context, linters: set[str]) -> Finding:
     if "ruff" not in linters:
         if not linters and not _covers_python(ctx):  # gofmt, golangci-lint, rustfmt and clippy never read .py files
             return _ok(c, item, "no project here is Python: no linter here reads .seamspec's Python tests")
+        listed = ctx.state.projects_listed if ctx.state else []
+        # Python at the root whether or not CI can install it, such as with a Pipfile (Copilot on PR #63)
+        root_python = any(p.path == "." and p.kind == "python" for p in ctx.detection.projects)
+        if not linters and listed and not root_python and _root_stack(ctx) != "python":
+            # only services are Python: their linters run with the service as their folder (the third trial, finding c)
+            return _ok(c, item, "each project's linter runs in its own folder: none reads the root's .seamspec")
         if not linters:
             return Finding(c, item, UNKNOWN, "no linter found to check for .seamspec")
         touching = [name for name in sorted(linters) if not _settings_mention_seamspec(ctx, name)]
@@ -1828,6 +1834,9 @@ def _seamspec_workflows(ctx: Context, mode: object) -> list[Finding]:
     return found
 
 
+RUNNER_CHECK = "runner config"  # what `seamspec doctor` calls its check of a runner's files
+
+
 def _seamspec_local(ctx: Context) -> list[Finding]:
     """On a person's machine only (never with --ci): the installed SeamSpec against the CI pin, `seamspec doctor`,
     and whether the earned spec is current. Each of these commands only reads (ADR-20261124-cd64 point 9)."""
@@ -1844,6 +1853,15 @@ def _seamspec_local(ctx: Context) -> list[Finding]:
     doctor = ssc.doctor(ctx.root)
     if doctor is not None:
         errors, warnings = doctor
+        if RUNNER_CHECK in errors and ssc.pytest_ini_missing(ctx.root):
+            # the runner was just turned on by hand, and one command of SWERepo's finishes it (the third trial, e)
+            errors = [name for name in errors if name != RUNNER_CHECK]
+            step = "swerepo init --only seamspec (in a terminal)"
+            message = f"{ssc.PYTEST_INI}, which SeamSpec's pytest runner reads, isn't there yet: {step} writes it"
+            found.append(_missing(c, "seamspec.pytest-ini", message, ssc.PYTEST_INI, fix=step))
+            if not errors and not warnings:
+                doctor = None  # nothing else to report, and not healthy yet
+    if doctor is not None:
         # the checks' names only: SeamSpec's own messages can name machine paths, which check never prints
         if errors:
             message = f"seamspec doctor: error in {', '.join(errors)} (seamspec doctor --json shows why)"

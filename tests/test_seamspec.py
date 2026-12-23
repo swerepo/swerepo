@@ -481,7 +481,7 @@ class TestReviewP7:
         assert State.load(repo).tools["seamspec"] == "0.2.0" and State.load(repo).seamspec_initialised == "0.1.2"
         found = make_plan(repo, today=TODAY, update=True, only=["seamspec"], terminal=True)
         assert found.seamspec_run is not None and "--mode" not in found.seamspec_run  # never lowers the mode
-        assert found.seamspec_doctor and any("uv tool upgrade seamspec" in a.note for a in found.actions)
+        assert found.seamspec_doctor and any("uv tool install seamspec@latest" in a.note for a in found.actions)
         apply_seamspec(found, repo)
         assert State.load(repo).seamspec_initialised == "0.2.0"
         assert make_plan(repo, today=TODAY, update=True, only=["seamspec"], terminal=True).seamspec_run is None
