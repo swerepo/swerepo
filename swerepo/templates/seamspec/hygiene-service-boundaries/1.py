@@ -44,7 +44,7 @@ CARGO_TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
 _NAME = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*(?:@\s*(\S+))?")
 _MODULE = re.compile(r'^\s*module\s+"?([^\s"]+)', re.MULTILINE)
 _GO_TOKEN = re.compile(r'//[^\n]*|/\*.*?\*/|"[^"\n]*"|`[^`]*`|\w+|[().;]|\S', re.DOTALL)
-_ROOT_VARIABLE = re.compile(r"^(?:\$\{PROJECT_ROOT\}|\{root:uri\})/?")
+_ROOT_VARIABLE = re.compile(r"^/?(?:\$\{PROJECT_ROOT\}|\{root:uri\})/?")
 
 
 @dataclass(frozen=True, order=True)
@@ -57,7 +57,7 @@ class Crossing:
 def crossings(root: Path, projects: Iterable[str], shared: Iterable[str], files: Iterable[str]) -> list[Crossing]:
     """Each project of `projects` ("." for the root's) using another that isn't in `shared`, with the first file that
     says so. `files`: the repository's files, relative to `root`."""
-    repo = _Repository(root, list(projects), list(files))
+    repo = Repository(root, list(projects), list(files))
     if len(repo.projects) < 2:
         return []
     allowed = set(shared)
@@ -68,7 +68,7 @@ def crossings(root: Path, projects: Iterable[str], shared: Iterable[str], files:
     return sorted(Crossing(project, other, where) for (project, other), where in found.items())
 
 
-class _Repository:
+class Repository:
     def __init__(self, root: Path, projects: list[str], files: list[str]) -> None:
         self.root, self.files = root, sorted(files)
         self.projects = sorted(dict.fromkeys(projects), key=len, reverse=True)  # the deepest first
@@ -112,32 +112,43 @@ class _Repository:
     # --- Python ----------------------------------------------------------------------------------
 
     def python(self) -> Iterator[tuple[str, str | None, str]]:
+        names = self.package_names()
+        for project in self.projects:
+            for _, other, where in self.python_declared(project, names):
+                yield project, other, where
+            for where, path in self._pythonpath(project, self.toml(_join(project, "pyproject.toml"))):
+                yield project, self.leads_to(project, path), where
+
+    def package_names(self) -> dict[str, str]:
+        """Each project by its Python package's normalised name, Poetry's own table included."""
         names = {}
         for project in self.projects:
-            name = _table(self.toml(_join(project, "pyproject.toml")), "project").get("name")
+            data = self.toml(_join(project, "pyproject.toml"))
+            name = _table(data, "project").get("name") or _table(data, "tool", "poetry").get("name")
             if isinstance(name, str):
                 names[_normal(name)] = project
-        for project in self.projects:
-            manifest = _join(project, "pyproject.toml")
-            data = self.toml(manifest)
-            sources = self._uv_sources(project, data)
-            for name, url in _python_dependencies(data):
-                if url is not None:
-                    if url.startswith("file:"):
-                        yield project, self.leads_to(project, url), manifest
-                    continue
-                for folder, source in sources.get(name, []):
-                    if isinstance(source.get("path"), str):
-                        yield project, self.leads_to(folder, source["path"]), manifest
-                    elif source.get("workspace") is True:
-                        yield project, names.get(name), manifest
-            for path in _poetry_paths(data):
-                yield project, self.leads_to(project, path), manifest
-            for path in self._requirement_files(project):
-                for target in _requirement_paths(self.text(path)):
-                    yield project, self.leads_to(project, target), path  # pip reads them from where it runs
-            for where, path in self._pythonpath(project, data):
-                yield project, self.leads_to(project, path), where
+        return names
+
+    def python_declared(self, project: str, names: dict[str, str]) -> Iterator[tuple[str, str | None, str]]:
+        """(name, the project it comes from, the file that says so) for each source of each dependency `project`
+        declares: no project when it comes from an index or from elsewhere, no name when the file gives none."""
+        manifest = _join(project, "pyproject.toml")
+        data = self.toml(manifest)
+        sources = self._uv_sources(project, data)
+        for name, url in _python_dependencies(data):
+            if url is not None:
+                yield name, self.leads_to(project, url) if url.startswith("file:") else None, manifest
+                continue
+            for folder, source in sources.get(name) or [(project, {})]:
+                if isinstance(source.get("path"), str):
+                    yield name, self.leads_to(folder, source["path"]), manifest
+                else:
+                    yield name, names.get(name) if source.get("workspace") is True else None, manifest
+        for name, path in _poetry_sources(data):
+            yield name, self.leads_to(project, path) if path is not None else None, manifest
+        for path in self._requirement_files(project):
+            for name, target in _requirement_paths(self.text(path)):
+                yield name, self.leads_to(project, target), path  # pip reads them from where it runs
 
     def _uv_sources(self, project: str, data: dict[str, Any]) -> dict[str, list[tuple[str, dict[str, Any]]]]:
         """uv's sources by package name, each with the folder its path is relative to: the project's own, else those of
@@ -183,11 +194,16 @@ class _Repository:
 
     # --- Go --------------------------------------------------------------------------------------
 
-    def go(self) -> Iterator[tuple[str, str | None, str]]:
+    def modules(self) -> dict[str, str]:
+        """Each project by its Go module's path."""
         modules = {}
         for project in self.projects:
             if match := _MODULE.search(self.text(_join(project, "go.mod"))):
                 modules[match[1]] = project
+        return modules
+
+    def go(self) -> Iterator[tuple[str, str | None, str]]:
+        modules = self.modules()
         if len(modules) < 2:
             return
         longest_first = sorted(modules, key=len, reverse=True)
@@ -273,30 +289,31 @@ def _python_dependencies(data: dict[str, Any]) -> Iterator[tuple[str, str | None
                 yield _normal(match[1]), match[2]
 
 
-def _poetry_paths(data: dict[str, Any]) -> Iterator[str]:
+def _poetry_sources(data: dict[str, Any]) -> Iterator[tuple[str, str | None]]:
+    """(normalised name, its path or None) for each source of each dependency in Poetry's own tables."""
     poetry = _table(data, "tool", "poetry")
     groups = [_table(group, "dependencies") for group in _table(poetry, "group").values()]
     for table in (_table(poetry, "dependencies"), _table(poetry, "dev-dependencies"), *groups):
-        for value in table.values():
+        for name, value in table.items():
             for entry in value if isinstance(value, list) else [value]:
-                if isinstance(entry, dict) and isinstance(entry.get("path"), str):
-                    yield entry["path"]
+                path = entry.get("path") if isinstance(entry, dict) else None
+                yield _normal(name), path if isinstance(path, str) else None
 
 
-def _requirement_paths(text: str) -> Iterator[str]:
-    """The paths and `file:` URLs a requirements file installs from."""
+def _requirement_paths(text: str) -> Iterator[tuple[str, str]]:
+    """(normalised name or "", the path or `file:` URL) for each one a requirements file installs from."""
     for raw in re.sub(r"\\\r?\n", " ", text).splitlines():
         line = re.split(r"(?:^|\s)#", raw, maxsplit=1)[0].split(";")[0].strip()
         editable = re.match(r"(?:-e|--editable)(?:\s+|=)(.+)", line)
         target = editable[1].strip() if editable else line
-        if named := re.match(r"[A-Za-z0-9][A-Za-z0-9._-]*\s*(?:\[[^\]]*\])?\s*@\s*(file:\S+)", target):
-            yield named[1]
+        if named := re.match(r"([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*@\s*(file:\S+)", target):
+            yield _normal(named[1]), named[2]
         elif (
             target.startswith(("./", "../", "/", "file:"))
             or target in (".", "..")
             or (editable and "://" not in target)
         ):
-            yield re.sub(r"\[[^\]]*\]$", "", target.split()[0])
+            yield "", re.sub(r"\[[^\]]*\]$", "", target.split()[0])
 
 
 def _cargo_paths(
@@ -331,6 +348,66 @@ def _tracked_files(root: Path) -> list[str]:
     return found
 
 
+def _toml(path: Path) -> dict:
+    try:
+        return tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return {}
+
+
+def _python(folder: Path, *, any_pyproject: bool) -> bool:
+    """Whether `folder` holds a Python project: a `[project]` or `[tool.poetry]` table (or, for a listed folder, any
+    `pyproject.toml`), a `poetry.lock`, a `requirements.txt` or a `setup.py`."""
+    if any_pyproject and (folder / "pyproject.toml").is_file():
+        return True
+    pyproject = _toml(folder / "pyproject.toml")
+    tool = pyproject.get("tool")
+    if isinstance(pyproject.get("project"), dict) or (isinstance(tool, dict) and isinstance(tool.get("poetry"), dict)):
+        return True
+    return any((folder / name).is_file() for name in ("poetry.lock", "requirements.txt", "setup.py"))
+
+
+def _cargo_members(root: Path) -> list[str]:
+    """The folders of the root Cargo workspace's member crates: `[workspace] members` (globs) less `exclude`."""
+    workspace = _toml(root / "Cargo.toml").get("workspace")
+    if not isinstance(workspace, dict):
+        return []
+
+    def folders(key: str) -> set[str]:
+        globs = workspace.get(key, [])
+        found = set()
+        for glob in globs if isinstance(globs, list) else []:
+            pattern = glob.strip("/") if isinstance(glob, str) else ""
+            if pattern in ("", ".") or ".." in pattern.split("/"):
+                continue
+            try:
+                paths = list(root.glob(pattern))
+            except (ValueError, NotImplementedError):  # a pattern Path.glob doesn't take: no member from it
+                continue
+            for path in paths:
+                if (path / "Cargo.toml").is_file() and path != root:
+                    found.add(path.relative_to(root).as_posix())
+        return found
+
+    return sorted(folders("members") - folders("exclude"))
+
+
+def _root_project(root: Path, listed: list[str] | None = None) -> str | None:
+    """The stack of the project the root holds for CI, or None: a Python project CI installs (a uv workspace's root
+    without a `[project]` table holds none), else a Go module, else a Cargo package, or a Cargo workspace with a
+    member that isn't listed (a workspace whose members are all listed has no jobs of its own)."""
+    if _python(root, any_pyproject=False):
+        return "python"
+    if (root / "go.mod").is_file():
+        return "go"
+    manifest = _toml(root / "Cargo.toml")
+    if isinstance(manifest.get("package"), dict):
+        return "rust"
+    if any(member not in (listed or []) for member in _cargo_members(root)):
+        return "rust"
+    return None
+
+
 def _names(value: object) -> list[str]:
     return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
 
@@ -341,8 +418,8 @@ def _crossings(root: Path) -> list[str]:
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         recorded = None
     recorded = recorded if isinstance(recorded, dict) else {}
-    own = ["."] if any((root / name).is_file() for name in MANIFESTS) else []
-    projects = [*own, *_names(recorded.get("listed"))]
+    listed = _names(recorded.get("listed"))
+    projects = [*(["."] if _root_project(root, listed) else []), *listed]
     found = crossings(root, projects, _names(recorded.get("shared")), _tracked_files(root))
     return [f"{one.project} uses {one.other} ({one.where})" for one in found]
 

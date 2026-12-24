@@ -6,7 +6,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
-from repo_helpers import git_init, make
+from repo_helpers import commit, git, git_init, make
 from typer.testing import CliRunner
 
 from swerepo import seamspec_component as ssc
@@ -44,6 +44,8 @@ def layout(tmp_path: Path, **api) -> Path:
 @pytest.mark.parametrize(("dependencies", "extra"), [
     ('["billing-svc @ file:../billing"]', ""),
     ('["billing-svc[extra] @ file://${PROJECT_ROOT}/../billing"]', ""),
+    ('["billing-svc @ file:///${PROJECT_ROOT}/../billing"]', ""),  # review P13-F03
+    ('["billing-svc @ file:///{root:uri}/../billing"]', ""),
     ('["billing_svc>=1"]', '[tool.uv.sources]\nbilling-svc = { path = "../billing", editable = true }\n'),
     ('["billing-svc"]', '[tool.uv.sources]\nbilling-svc = [{ path = "../billing", marker = "os_name" }]\n'),
     ("[]", '[dependency-groups]\ndev = ["billing-svc"]\n[tool.uv.sources]\nbilling-svc = { path = "../billing" }\n'),
@@ -283,7 +285,15 @@ def test_shared_is_refused_where_nothing_takes_it_or_the_folder_holds_no_project
         make_plan(root)
 
 
-def test_a_folder_started_in_the_same_run_can_be_shared(tmp_path: Path):
+@pytest.mark.parametrize("name", ['[project]\nname = "billing-svc"\n', '[tool.poetry]\nname = "billing_svc"\n'])
+def test_a_workspace_member_is_found_by_its_name(tmp_path: Path, name: str):
+    source = "[tool.uv.sources]\nbilling-svc = { workspace = true }\n"
+    root = layout(tmp_path, dependencies='["billing-svc"]', extra=source)
+    make(root, {"pyproject.toml": '[tool.uv.workspace]\nmembers = ["services/*"]\n', f"{BILLING}/pyproject.toml": name})
+    assert found(root) == [(API, BILLING)]
+
+
+def test_a_folder_started_in_the_same_run_can_be_shared(tmp_path: Path, staged):
     root = git_init(tmp_path / "shop")
     done = CliRunner().invoke(app, [
         "init", "--start", f"{API}=python", "--start", f"{COMMON}=python", "--shared", COMMON, "--service-docs",
@@ -293,6 +303,90 @@ def test_a_folder_started_in_the_same_run_can_be_shared(tmp_path: Path):
     state = State.load(root)
     assert state.projects_listed == [API, COMMON] and state.projects_shared == [COMMON]
     assert (root / API / "SPEC.md").is_file() and not (root / COMMON / "SPEC.md").exists()
+
+
+def test_only_shared_packages_listed_is_refused_before_a_starter_runs(tmp_path: Path, staged):
+    """`--service-docs` needs a project that isn't shared: said before the branch and the files (review P13-F01)."""
+    root = make(git_init(tmp_path / "shop"), {"README.md": "# shop\n"})
+    commit(root, "first")
+    done = CliRunner().invoke(app, ["init", "--start", f"{COMMON}=go", "--go-module", "example.com/shop", "--shared",
+                                    COMMON, "--service-docs", "--yes", "--path", str(root)])  # fmt: skip
+    assert done.exit_code == 2 and "--service-docs gives listed projects" in done.output
+    assert not (root / "packages").exists()
+    assert git(root, "branch", "--format=%(refname:short)").split() == ["main"]
+
+
+# --- a shared package and the new-dependency rule -----------------------------------------------------------------
+
+
+@pytest.fixture
+def released(tmp_path: Path) -> Path:
+    """The two services and the shared package, set up and committed on main, with a branch `feature` checked out."""
+    root = layout(tmp_path)
+    apply(make_plan(root, only=["docs", "ci"], projects=[API, BILLING, COMMON], shared=[COMMON]), root)
+    commit(root, "set up")
+    git(root, "checkout", "-q", "-b", "feature")
+    return root
+
+
+def new_dependencies(root: Path) -> dict[str, str]:
+    report = run_check(root, only=["docs"], base="main")
+    return {f.item.removeprefix("pr.dependencies."): f.message for f in report.findings
+            if f.item.startswith("pr.dependencies") and f.status == MISSING}  # fmt: skip
+
+
+@pytest.mark.parametrize(("files", "needs"), [
+    ({f"{API}/pyproject.toml": python("api", dependencies='["common @ file:../../packages/common"]')}, None),
+    ({f"{API}/pyproject.toml": python("api", '[tool.uv.sources]\ncommon = { path = "../../packages/common" }\n',
+                                      '["common"]')}, None),
+    ({"pyproject.toml": '[tool.uv.workspace]\nmembers = ["services/*", "packages/*"]\n',
+      f"{API}/pyproject.toml": python("api", "[tool.uv.sources]\ncommon = { workspace = true }\n", '["common"]')},
+     None),
+    ({f"{API}/pyproject.toml": '[tool.poetry]\nname = "api"\n[tool.poetry.dependencies]\npython = "^3.12"\n'
+                               'common = { path = "../../packages/common" }\n'}, None),
+    ({f"{API}/requirements.txt": "common @ file:../../packages/common\n"}, None),
+    # the same name from an index is somebody else's package, for one platform only too
+    ({f"{API}/pyproject.toml": python("api", dependencies='["common"]')}, "common"),
+    ({f"{API}/pyproject.toml": python("api", '[tool.uv.sources]\ncommon = [{ path = "../../packages/common", marker = '
+                                      '"os_name" }, { index = "pypi" }]\n', '["common"]')}, "common"),
+    ({f"{API}/pyproject.toml": python("api", dependencies='["common @ file:../../packages/common"]'),
+      f"{API}/requirements.txt": "common==1.0\n"}, "common"),
+    # another service isn't a shared package, and an outside one still needs its ADR beside a shared one
+    ({f"{API}/pyproject.toml": python("api", dependencies='["billing-svc @ file:../billing"]')}, "billing-svc"),
+    ({f"{API}/pyproject.toml": python("api", dependencies='["requests", "common @ file:../../packages/common"]')},
+     "requests"),
+])  # fmt: skip
+def test_a_shared_package_needs_no_adr(released: Path, files, needs):
+    make(released, files)
+    found = new_dependencies(released)
+    assert set(found) == ({API} if needs else set()), found
+    assert not needs or f"new dependency {needs} in" in found[API]
+
+
+def test_a_shared_package_replaced_by_one_from_an_index_is_new(released: Path):
+    make(released, {f"{API}/pyproject.toml": python("api", dependencies='["common @ file:../../packages/common"]')})
+    commit(released, "uses common")
+    git(released, "checkout", "-q", "-B", "main")
+    git(released, "checkout", "-q", "-b", "later")
+    assert new_dependencies(released) == {}
+    make(released, {f"{API}/pyproject.toml": python("api", dependencies='["common"]')})
+    assert "new dependency common in" in new_dependencies(released)[API]
+
+
+def test_a_shared_go_module_needs_no_adr(tmp_path: Path):
+    root = make(git_init(tmp_path / "shop"), {
+        f"{API}/go.mod": "module example.com/shop/api\n\ngo 1.27\n",
+        f"{COMMON}/go.mod": "module example.com/shop/common\n\ngo 1.27\n",
+    })  # fmt: skip
+    apply(make_plan(root, only=["docs", "ci"], projects=[API, COMMON], shared=[COMMON]), root)
+    commit(root, "set up")
+    git(root, "checkout", "-q", "-b", "feature")
+    needed = "module example.com/shop/api\n\ngo 1.27\n\nrequire example.com/shop/common v0.0.0\n" \
+             "replace example.com/shop/common => ../../packages/common\n"  # fmt: skip
+    make(root, {f"{API}/go.mod": needed})
+    assert new_dependencies(root) == {}
+    make(root, {f"{API}/go.mod": needed + "require example.com/other v1.0.0\n"})
+    assert "new dependency example.com/other in" in new_dependencies(root)[API]
 
 
 # --- seamspec/hygiene-adr-index@3 ---------------------------------------------------------------------------------

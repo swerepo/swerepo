@@ -80,7 +80,7 @@
                 [ -n "$url" ] || continue
                 number=$((number + 1))
                 helm repo add "repository-$number" "$url" || return 1
-              done <<< "$(sed -nE 's/^[ -]*repository: *"?(https:[^" ]+)"?.*$/\1/p' "$chart/Chart.lock" | sort -u)"
+              done <<< "$(sed -nE "s/^[ -]*repository: *['\"]?(https:[^'\" ]+).*/\1/p" "$chart/Chart.lock" | sort -u)"
             fi
             helm dependency build "$chart"
           }

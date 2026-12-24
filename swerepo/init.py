@@ -922,7 +922,7 @@ TELEMETRY_LANGUAGES = {
 def _telemetry_names(ctx: _Context) -> dict[str, str]:
     """Each project's `OTEL_SERVICE_NAME`, the same in `docs/OBSERVABILITY.md` and in its chart (review P13-D07)."""
     projects = [p for p in ctx.listed if p not in ctx.shared]
-    if any(p.path == "." for p in ctx.detection.projects):
+    if deploy.root_is_project(ctx.root, ctx.listed, ctx.detection.files):
         projects.insert(0, ".")
     return standard.telemetry_names(ctx.values["project"], projects)
 
@@ -1120,11 +1120,10 @@ def _service_wording(on: bool, spec: str) -> dict[str, str]:
     }  # fmt: skip
 
 
-def _several_projects(detection: Detection, listed: list[str]) -> bool:
-    """Whether the repository has two or more projects: the listed ones, and the root when it holds one (review
-    P13-D08, P13-D15)."""
-    at_root = any(project.path == "." for project in detection.projects)
-    return len(listed) + at_root > 1
+def _several_projects(root: Path, detection: Detection, listed: list[str]) -> bool:
+    """Whether the repository has two or more projects: the listed ones, and the root when it holds one, never only a
+    workspace's manifest (review P13-D08, P13-D15, P13-F04)."""
+    return len(listed) + deploy.root_is_project(root, listed, detection.files) > 1
 
 
 def _design_wording(several: bool, spec: str) -> dict[str, str]:
@@ -3450,7 +3449,12 @@ def _hygiene_applies(ctx: _Context, plan: Plan, name: str, adr_dir: str) -> bool
         workflow = (
             ours.content if ours else ctx.read(standard.CI_WORKFLOW) if ctx.exists(standard.CI_WORKFLOW) else None
         )
-        return not ctx.undecided and ssc.charts_hold(ctx.root, ctx.charts, workflow, ctx.state)
+        linter = None
+        if ctx.exists(deploy.KUBE_LINTER):
+            linter = ctx.read(deploy.KUBE_LINTER)
+        elif ctx.deploying:  # written after SeamSpec's part of the plan
+            linter = ctx.store.latest("deploy", "kube-linter").render(ctx.values)
+        return not ctx.undecided and ssc.charts_hold(ctx.charts, workflow, linter)
     return ssc.applies(ctx.root, name, adr_dir)
 
 
@@ -3702,7 +3706,7 @@ def make_plan(
                               _stack_projects(ctx))  # fmt: skip
     computed.update(branches.wording(ctx.default_branch, ctx.protected))  # every render has them (P9-D05 point 1)
     computed.update(_service_wording(docs_on, found_spec.name))  # review P10-D, change A.5
-    computed.update(_design_wording(_several_projects(detection, ctx.listed), found_spec.name))  # P13-D, change A
+    computed.update(_design_wording(_several_projects(root, detection, ctx.listed), found_spec.name))  # P13-D, change A
     computed["runbooks"] = ", ".join(f"`{Path(runbook).name}`" for runbook in standard.runbooks(ctx.observability))
     chosen_deploy = (
         _deploy_choice(ctx, charts, chart_paths or {}, not_deployed or [], deploy_alone) if ctx.deploying else None

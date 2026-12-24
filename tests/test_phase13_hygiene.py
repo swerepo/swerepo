@@ -10,9 +10,10 @@ import pytest
 from fake_seamspec import FakeSeamspec
 from repo_helpers import commit, git_init, make
 
-from swerepo import boundaries, deploy
+from swerepo import boundaries, chartrule, deploy
 from swerepo import seamspec_component as ssc
 from swerepo.check import MISSING, OK, run_check
+from swerepo.detect import list_files
 from swerepo.init import apply, make_plan
 from swerepo.render import TemplateStore
 from swerepo.standard import CI_WORKFLOW
@@ -57,6 +58,46 @@ def test_the_rule_reads_as_swerepo_does():
     assert own[own.index("MANIFESTS = (") :].rstrip("\n") in code
 
 
+WORKSPACE = '[tool.uv.workspace]\nmembers = ["services/*"]\n'
+
+
+@pytest.mark.parametrize(("files", "at_root"), [
+    ({}, False),
+    ({"pyproject.toml": WORKSPACE}, False),  # review P13-F04
+    ({"pyproject.toml": "[tool.ruff]\n"}, False),
+    ({"package.json": "{}\n"}, False),
+    ({"pyproject.toml": WORKSPACE + PYPROJECT.format("root")}, True),
+    ({"pyproject.toml": '[tool.poetry]\nname = "root"\n'}, True),
+    ({"requirements.txt": "requests\n"}, True),
+    ({"setup.py": "from setuptools import setup\nsetup()\n"}, True),
+    ({"go.mod": "module example.com/root\n"}, True),
+    ({"Cargo.toml": '[workspace]\nmembers = ["services/api"]\n'}, False),
+    ({"Cargo.toml": '[workspace]\nmembers = ["services/*"]\n'}, True),  # a member nobody listed
+    ({"Cargo.toml": '[package]\nname = "root"\n'}, True),
+])  # fmt: skip
+def test_when_the_root_holds_a_project(tmp_path: Path, files, at_root):
+    """`check`, `init` and both rules count the root the same way."""
+    crate = '[package]\nname = "{}"\n'
+    root = make(git_init(tmp_path / "ws"), {
+        f"{API}/Cargo.toml": crate.format("api"), f"{OLD}/Cargo.toml": crate.format("old"), **files,
+        ".seamspec/config.toml": "",
+    })  # fmt: skip
+    assert deploy.root_is_project(root, [API], list_files(root)) is at_root
+    for name in ("service-boundaries", "charts"):
+        assert (rule(root, name)._root_project(root, [API]) is not None) is at_root, name
+
+
+def test_the_rule_itself_counts_a_workspace_manifest_as_no_project(tmp_path: Path):
+    """A service that installs from the workspace's root uses no other project."""
+    root = make(git_init(tmp_path / "ws"), {
+        "pyproject.toml": WORKSPACE, "tools/__init__.py": "", ".seamspec/config.toml": "",
+        ".swerepo.toml": f'standard = 1\n[projects]\nlisted = ["{API}"]\n',
+        f"{API}/pyproject.toml": PYPROJECT.format("api") + '[tool.pytest.ini_options]\npythonpath = ["../../tools"]\n',
+    })  # fmt: skip
+    commit(root, "a workspace")
+    assert rule(root, "service-boundaries")._crossings(root) == []
+
+
 def test_boundaries_pass_and_fail(shop: Path):
     module = rule(shop, "service-boundaries")
     assert module._crossings(shop) == []
@@ -69,6 +110,12 @@ def test_boundaries_pass_and_fail(shop: Path):
 
 
 # --- charts ---------------------------------------------------------------------------------------------------------
+
+
+def test_the_charts_rule_reads_as_swerepo_does():
+    code = TemplateStore().get("seamspec/hygiene-charts@1").render({})
+    own = Path(chartrule.__file__).read_text()
+    assert own[own.index("WORKFLOW = ") :].rstrip("\n") in code
 
 
 def test_charts_passes_on_what_swerepo_writes(shop: Path):
@@ -169,11 +216,35 @@ def test_both_are_proposed_for_services_with_charts(shop: Path, fake: FakeSeamsp
     (".swerepo.toml", f'[deploy.charts."{NIGHTLY}"]\npath = "{NIGHTLY}/chart"\nkind = "cron"\nenforce = true\n', ""),
     (CI_WORKFLOW, f"{API}/chart service enforce", f"{API}/chart service warn"),
     (deploy.KUBE_LINTER, "    - run-as-non-root\n", ""),
+    (CI_WORKFLOW, ", charts", ""),  # ci-ok doesn't wait for it any more
+    (CI_WORKFLOW, "helm lint --strict --kube", "helm lint --kube"),
 ])  # fmt: skip
 def test_charts_waits_until_every_chart_enforces(shop: Path, fake: FakeSeamspec, path, old, new):
     edit(shop, ".swerepo.toml", '"ci", "deploy"]', '"ci", "seamspec", "deploy"]')
     edit(shop, path, old, new)
     assert "charts" not in proposed(shop)
+
+
+def test_an_edit_the_charts_rule_allows_doesnt_stop_it(shop: Path, fake: FakeSeamspec):
+    edit(shop, ".swerepo.toml", '"ci", "deploy"]', '"ci", "seamspec", "deploy"]')
+    edit(shop, deploy.KUBE_LINTER, "    - run-as-non-root\n", "    - run-as-non-root\n    - no-read-only-root-fs\n")
+    assert "charts" in proposed(shop)
+
+
+@pytest.mark.parametrize("theirs", ["checks:\n  exclude:\n    - run-as-non-root\n", None])
+def test_charts_waits_for_settings_that_pass_whoever_wrote_them(tmp_path: Path, fake: FakeSeamspec, theirs):
+    """A kube-linter.yaml from before SWERepo is kept, and one gone with its record isn't there (review P13-F02)."""
+    root = make(git_init(tmp_path / "old"), {
+        f"{API}/pyproject.toml": PYPROJECT.format("api"),
+        ".seamspec/config.toml": 'mode = "enforced"\n\n[runners.pytest]\nharness_dir = ".seamspec/tests"\n',
+        **({deploy.KUBE_LINTER: theirs} if theirs else {}),
+    })  # fmt: skip
+    plan = make_plan(root, only=["ci", "deploy", "seamspec"], projects=[API], charts={API: "service"})
+    assert ("charts" in plan.seamspec_propose) is (theirs is None)
+    apply(plan, root)
+    if theirs is None:
+        (root / deploy.KUBE_LINTER).unlink()
+    assert "charts" not in proposed(root)
 
 
 def test_boundaries_wait_while_a_project_uses_another(shop: Path, fake: FakeSeamspec):

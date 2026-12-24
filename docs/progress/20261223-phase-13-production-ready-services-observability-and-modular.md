@@ -13,9 +13,10 @@
 - **SeamSpec,** approved by the owner: `inv_db08a94a` in place of `inv_4eaaa886`, and `inv_73907857`, `inv_7152ab34` and `inv_15cd3b49`. 40 rules are locked.
 - **Trials** on a blank repository and on a copy of an established monorepo, with the real Helm, kubeconform and kube-linter. They led to clearer steps for a new chart, and older workflow templates now refuse charts instead of dropping them.
 - Spec 0.33, README, changelog.
+- **Gemini's code review P13-F,** round 1: six findings (one blocker), all fixed, each with a test. `--start` with `--shared` or `--charts` is checked fully before anything is written, and keeps the answers given in the terminal. The `charts` rule is proposed only where it passes, a workspace's manifest no longer counts as a project, and more ways of using another project's code are found. The repository's own shared packages need no ADR.
 
 ## Next
 
-- Gemini's code review, P13-F (`CODE_REVIEW.md`), then the pull request.
+- Gemini's second look at P13-F (`CODE_REVIEW.md`), then the pull request.
 - A trial on GitHub before the release: the `charts` job downloads its tools there for the first time.
 - After the release: this repository's own `swerepo update` (`agents/block@8`, `github/copilot-instructions@3`).

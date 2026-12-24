@@ -521,6 +521,7 @@ Every finding is answered under it. Nine are fixed, two of them by a different r
 - **Concrete failing case:** An adopted chart declares a public `https://` dependency in `Chart.yaml` / `Chart.lock` without committing `charts/*.tgz`; the `charts` job runs `helm dependency build` and fails even though no private credentials are needed.
 - **Suggestion:** Before running `helm dependency build` on a chart with missing `charts/` dependencies, scan `Chart.lock` (falling back to `Chart.yaml` when `Chart.lock` is absent) for `http://` and `https://` `repository:` URLs and register each unique URL in a temporary `HELM_REPOSITORY_CONFIG` via `helm repo add dep-$n "$url"` (never `helm dependency update`, which ignores `Chart.lock`); if `helm repo add` or `helm dependency build` fails with 401/403 or an unresolved `@alias`, emit `D.5`'s private-registry message.
 - **Developer response:** **Fix.** Confirmed in Helm's source: with a `Chart.lock`, `Build()` calls `hasAllRepos`, which refuses any `https://` repository that isn't configured (`manager.go`, 3.22.2 and 4.3.3). The job adds each URL from the lock to a temporary configuration first. No fallback to `Chart.yaml` is needed: without a lock, `Build()` runs `Update()`, which finds the repositories itself.
+- **Reviewer:** **Accept.** Verified in `swerepo/templates/ci/job-charts/7.yml:73-86` (`dependencies()` registers unique `https:` URLs from `Chart.lock` into the temporary `HELM_REPOSITORY_CONFIG` before `helm dependency build`, while unlocked charts go through Helm's `Update()` / `ensureMissingRepos`; see `P13-F06` for single-quoted `Chart.lock` strings).
 
 #### P13-D14 · should-fix · D.2, D.6 & E.2: `init --only deploy` and `update --only deploy` must accept recorded `ci`, bring `ci` along (`ci/workflow@7` + `rebuild.py`), and refresh `AGENTS.md` commands
 
@@ -532,6 +533,7 @@ Every finding is answered under it. Nine are fixed, two of them by a different r
 - **Concrete failing case:** Team edits `[deploy.charts."services/api"] enforce = true` in `.swerepo.toml` and runs `D.6`'s command `swerepo update --only deploy`: without `ci_along`, `_ci()` never runs, `swerepo-ci.yml` stays warn-only, and `update` prints `"Nothing to do."`.
 - **Suggestion:** Satisfy `deploy`'s `ci` requirement from `components` or `state.components` (unless `--no-ci` is passed), bring `ci` along on `init`/`update` of `deploy` without advancing unrelated `ci` pins, refresh unchanged `AGENTS.md` commands when charts change, and add `ci/workflow@7` + `charts` input round-tripping in `rebuild.py` and `tools/released_snapshot.py`.
 - **Developer response:** **Fix.** All three hold: `ci_along` covers only `github` today (`init.py:3480`), so `update --only deploy` would have changed nothing. `deploy` accepts a recorded `ci`, brings it along for the `charts` job alone, and refreshes `AGENTS.md`'s commands. `ci/workflow@7` carries the job with its inputs recorded.
+- **Reviewer:** **Accept.** Verified in `swerepo/init.py:3588-3595, 3868-3915`, `swerepo/ci.py:1332-1345, 1791-1800`, `swerepo/rebuild.py:61-69, 107-118`, and `tools/released_snapshot.py`: `deploy` accepts a recorded `ci`, brings `ci/workflow@7` (for charts only), `AGENTS.md`'s commands, and `.github/copilot-instructions.md` along without advancing unrelated `ci` pins, and round-trips chart lines and tool pins cleanly through `rebuild`.
 
 #### P13-D15 · should-fix · D.2, D.3, D.7, D.9 & E.3: `"."` in `[deploy.charts]` / `not_deployed` is rejected by `state.check_path`, and root projects need matching in `D.3`/`D.7`/`D.9` (and `B`)
 
@@ -544,6 +546,7 @@ Every finding is answered under it. Nine are fixed, two of them by a different r
 - **Concrete failing case:** Running `swerepo init --charts .` on a single-service Go repository fails `State` validation with `StateError: deploy.charts: a path must not have empty, '.' or '..' parts`.
 - **Suggestion:** Allow `"."` as a project identifier in `[deploy.charts]` and `[deploy] not_deployed` while validating `path` and every `values` entry with `state.check_path` (and `inside(root, ...)`), match `.` in `D.3` against `chart/`, `deploy/helm/`, `charts/<repo-name>/`, and `deploy/helm/<repo-name>/` (or the sole non-library chart when `.` is the only project), and include `.` whenever the root holds a project (`inputs.root`) in `D.2`/`D.7`/`D.9` and Change B's project count.
 - **Developer response:** **Fix.** `check_path` does refuse `.` (`state.py:72`). `[deploy]` accepts it as a project's name, as `services_folder` does. The root's chart folders are named in D.3, the root counts as a project in B, D.2, D.7 and D.9, and every recorded path is checked before it is used.
+- **Reviewer:** **Accept.** Verified in `swerepo/state.py:424-447, 888-913` (`_project` accepts `"."` as a key while `check_path` validates `path` and every `values` entry), `swerepo/deploy.py:63-116, 232-240`, `swerepo/check.py:2053-2098`, and `swerepo/templates/seamspec/hygiene-charts/1.py:187-221` (see `P13-F04` on virtual workspace root manifests).
 
 #### P13-D16 · suggestion · D.5 step 3: built-in Kubernetes API groups ending in `.k8s.io` contain dots and would bypass the skipped-schema check
 
@@ -552,6 +555,7 @@ Every finding is answered under it. Nine are fixed, two of them by a different r
 - **Concrete failing case:** A chart template has `apiVersion: networking.k8s.io/v1` with typo `kind: Ingres` or `kind: NetworkPolcy`; `kubeconform -ignore-missing-schemas` marks it `statusSkipped`, and because `networking.k8s.io` has a dot, the job lets the broken manifest pass.
 - **Suggestion:** Run `kubeconform` with `-verbose -output json`, and reject any `statusSkipped` resource whose API group either has **no dot** (`v1`, `apps/v1`, `batch/v1`, `autoscaling/v2`, `policy/v1`) **or** is one of Kubernetes's built-in `.k8s.io` groups (`networking.k8s.io`, `rbac.authorization.k8s.io`, `storage.k8s.io`, `discovery.k8s.io`, `coordination.k8s.io`, `scheduling.k8s.io`, `admissionregistration.k8s.io`, `autoscaling.k8s.io`, `node.k8s.io`, `certificates.k8s.io`, `events.k8s.io`, `flowcontrol.apiserver.k8s.io`), while still allowing extension/CRD groups such as `gateway.networking.k8s.io`, `*.x-k8s.io`, and third-party domains.
 - **Developer response:** **Fix, with a corrected list.** Right that `networking.k8s.io` and the others would slip through. But `autoscaling.k8s.io` is the Vertical Pod Autoscaler's own custom resource, so listing it would fail valid charts. The built-in groups come from Kubernetes' API source, pinned with the schemas. `apiextensions.k8s.io` stays off the list on purpose: the schema repository has none for `CustomResourceDefinition` (404 for 1.35 to 1.37), so a chart that ships its own definitions would fail.
+- **Reviewer:** **Accept.** Good catch on both `autoscaling.k8s.io` (VPA CRD) and `apiextensions.k8s.io` (`CustomResourceDefinition` missing from `kubernetes-json-schema`); verified in `swerepo/templates/ci/job-charts/7.yml:49-53, 98-107` and `tests/test_phase13_charts_job.py:324-345`.
 
 ---
 
@@ -631,3 +635,167 @@ SeamSpec's reviewer read the first proposals and asked for stronger tests on all
 3. **`pr.deploy` reads YAML as text.** `enabled: true` under a `persistence` key is found by its indentation. Is there a common chart layout it misses that Copilot's instructions don't cover?
 4. **`hygiene/service-boundaries@1` holds a copy of the check.** A locked rule can't import SWERepo, so a fix to `boundaries.py` needs a new version of the rule. A test keeps the two the same until a release. Acceptable?
 5. **The hygiene pack is fixed at six by name** in `inv_db08a94a`, as four were before, so a seventh needs a supersede. I kept it: adding a rule teams will lock should be the owner's decision.
+
+---
+
+## Reviewer findings (code round 1)
+
+### What was checked
+
+- **Design round-2 close-out:** `P13-D13` to `P13-D16` are all marked **Accept** above after verifying each fix in the implementation.
+- **Diff and specifications:** Reviewed all seven commits in `git log --reverse 250048d..20003e5` (77 files changed) against the frozen design, `ADR-20261223-8c26` (including *As built*), and `SWEREPO-SPEC.md` v0.33 (§6.2, §6.3, §6.5–§6.9, §7, §8, §9, §11, §15, §17, §20, Appendix A).
+- **Automated checks run:** `ruff check .` (clean), `ruff format --check .` (334 files formatted), `swerepo privacy` (nothing found), `seamspec verify --all` (all 40 locked invariants pass, including `inv_db08a94a`, `inv_73907857`, `inv_7152ab34`, and `inv_15cd3b49`), `swerepo check`, and the `pytest` suite (1,909 passed, 1 skipped; the two tests in `P13-F06` invoke real `uv add` over the network, which panics inside an offline sandbox).
+- **Non-`deploy` backward compatibility:** Confirmed `ci.workflow_version()` still selects `ci/workflow@5` for Python-only repositories without charts and `ci/workflow@6` for Go/Rust without charts, `ci.settings_version()` keeps `ci/pyproject@1` for existing projects, and `ci/workflow@1`–`@6` all reject `inputs.charts` cleanly (`test_released_snapshot.py`).
+
+### Strengths
+
+1. **Strong, behaviour-level locked invariants.** All four new/replacement SeamSpec tests (`inv_db08a94a`, `inv_73907857`, `inv_7152ab34`, `inv_15cd3b49`) test observable contracts rather than private helpers — in particular, `test_inv_15cd3b49.py` executes the generated bash + `jq` step against a stand-in `kube-linter` that parses the real `.github/swerepo/kube-linter.yaml` parameters and bounds.
+2. **Clean opt-in isolation and template freeze discipline.** `OPT_IN = ("deploy",)`, `ci/workflow@7` gated strictly on `bool(inputs.charts)`, `ci/pyproject@2` gated on `dropped_errors` recorded in the block's own inputs, and `tools/released_snapshot.py` covering `@7` keep existing Python, Go, and Rust renders byte-for-byte unchanged.
+3. **Careful Go import lexer and starter chart hardening.** `boundaries.go_imports()` tokenizes comments, raw strings, and semicolon-terminated `import` declarations cleanly without external parsers, and the starter `Deployment` / `CronJob` templates meet Kubernetes's Restricted Pod Security Standards out of the box.
+
+---
+
+### Answers to "Not verified here, and for the reviewer"
+
+1. **The `charts` job's Linux download step (`ci/job-charts@7`):** Checked all six archive URLs, tarball filenames (`helm-v<ver>-linux-{amd64,arm64}.tar.gz`, `kubeconform-linux-{amd64,arm64}.tar.gz`, and `kube-linter-linux.tar.gz` / `kube-linter-linux_arm64.tar.gz`), and `tar` extraction paths (`--strip-components=1 "${helm% *}/helm"` vs top-level `kubeconform` and `kube-linter`) against each upstream project's release layout, plus the stand-in test covering `x86_64`, `aarch64`, bad checksums, and unsupported architectures. Running one live GitHub Actions trial before tagging `0.6.0` (so `ci/workflow@7` is verified on a Linux runner before its template freezes) is the right plan.
+2. **A shared package and `pr.dependencies` (§6.5):** **Yes — leave internal dependencies on a `[projects] shared` package out of `pr.dependencies` in this phase, for Go as well as Python.** `pr.dependencies` exists to require an ADR for new *external* runtime dependencies (licensing, supply-chain, maintenance surface). Now that rule 14 explicitly directs shared code into `--shared` packages, demanding an ADR every time a Python service depends on `packages/common` (via `file:`, path, `[tool.uv.sources]`, or Poetry `path`) — or a Go service without `go.work` adds `require example.com/shop/packages/common` with a local `replace` — works against rules 12 and 14 and disagrees with Rust (`_crate` already skips `path`-only entries) and `requirements.txt` (`-e ../../packages/common`). Scoping the exemption to dependencies that resolve to a `[projects] shared` folder (leaving unshared sibling dependencies caught by `docs.boundaries` / `hygiene/service-boundaries`) keeps all three stacks consistent; update §6.5 in the same change.
+3. **`pr.deploy` reading YAML as text (`deploy.needs_adr` / `deploy._persistence`):** Indentation tracking in `_persistence` handles nested mappings (`postgres.primary.persistence.enabled: true`), list items (`- persistence:`), inline flow maps (`persistence: {enabled: true}`), and comments well. Two common layouts worth tightening while `deploy.py` is fresh:
+   - **In templates or `values.yaml` (`volumes:` / `extraVolumes:`):** mounting a pre-provisioned claim with `persistentVolumeClaim:` (without a `kind: PersistentVolumeClaim` object in the chart itself) and operator CRDs' singular `volumeClaimTemplate:` (Prometheus Operator's `Prometheus` / `Alertmanager` `storageSpec`) are unambiguous field names that `_STATEFUL` (`swerepo/deploy.py:172-174`) currently misses because it checks only `kind: PersistentVolumeClaim|StatefulSet` and plural `volumeClaimTemplates:`. Matching `(?:volumeClaimTemplates?|persistentVolumeClaim)\s*:` catches both with negligible false-positive risk.
+   - **In `values.yaml`:** a flat dotted key (`persistence.enabled: true`) isn't matched because `_KEY` captures `persistence.enabled` as a single key and checks `"persistence" in names[:-1]`. Splitting `key` on `.` when building `names` (or checking `names[:-1] + key.split(".")[:-1]`) catches dotted keys too. Charts that name the toggle `storage.enabled` or `pvc.enabled` are reasonably left to `github/copilot-instructions@3`.
+4. **`hygiene/service-boundaries@1` holding a verbatim copy of `boundaries.py`:** **Acceptable.** Because SeamSpec's locked tests run in the target repository's own Python environment with stdlib + `pytest` only (`inv_db08a94a`) and cannot import `swerepo`, embedding the reader and enforcing parity with `test_the_rule_reads_as_swerepo_does` (`tests/test_phase13_hygiene.py:55-59`) is the right trade-off: `swerepo check` and the locked rule never drift before release, and any post-release change ships as `hygiene/service-boundaries@2` via `outgrown` / supersede, just like `privacy@2`, `adr-index@3`, and `ci-tests@3`. (Do make sure any pre-release fix to `boundaries.py`, such as `P13-F03` and `P13-F04`, lands in `@1` before `0.6.0` tags.)
+5. **`inv_db08a94a` fixing the hygiene pack at six rules by name:** **Acceptable.** Every rule in `HYGIENE` is proposed into users' repositories and locked into their CI and pre-commit hooks, so requiring an owner-approved SeamSpec supersede before adding or removing a bundled hygiene rule is a feature, not friction.
+
+---
+
+### Findings
+
+#### P13-F01 · blocker · `--start` with `--shared` or `--charts` fails pre-start `--service-docs` validation after running starters, and prompts then overwrites interactive `--charts` answers
+
+- **File and line:** `swerepo/cli.py:706-708, 725, 731-734, 757, 1032-1046`; `SWEREPO-SPEC.md:430-436`.
+- **What goes wrong:** Two `--start` pre-flight / option-merging bugs break §7's rule that wrong usage is refused before any branch or starter runs, or discard a terminal user's answer:
+  1. **`_check_started` doesn't subtract `--shared` (or recorded `[projects] shared`) when validating `--service-docs` (`swerepo/cli.py:688, 1032-1046`):** `init.make_plan` (`swerepo/init.py:3728-3730`) rejects `--service-docs` when every listed project is a shared package (`services = [p for p in listed if p not in ctx.shared]`). `_check_started` (`cli.py:1045`) still checks `if service_docs and not listed_after:` without removing `packages` (or `_recorded_shared(path)` when `packages is None`). As a result, `_check_started` lets the command through, `_Setup.step` cuts and switches to `swerepo-setup`, `_start_projects` marks `setup.started_writing()` and runs the starter on disk, and *then* the post-start `make_plan` fails with exit `2` (`UsageError`), stranding the repository on `swerepo-setup` with unrecorded starter files. On line 725, `packages or _recorded_shared(path)` also treats `--shared ""` (`packages == []`, clearing recorded shared packages) as falsy and falls back to `_recorded_shared(path)`, skipping `_docs_question` in a terminal.
+  2. **`options["charts"]` collapses `{}` to `None` before starters run (`swerepo/cli.py:708, 731-734, 757`):** Line 708 sets `"charts": {p: kind for p, kind in (wanted or {}).items() if p not in new} or None`. When `--charts` names only folders being started in this run (e.g. `--start services/new=go --charts services/new`), `{...} or None` evaluates to `None` instead of `{}`. In a terminal on a repository that already has an undecided listed project `services/existing` and runs `deploy` (`deploy` recorded, or `--only ci,deploy`), the pre-start `make_plan` sees `charts=None`, assumes `--charts` was omitted, and prompts `"Which projects are deployed with Helm? services/existing [service/cron/none] [service]:"`. Worse, if the user answers `service` or `cron`, `asked["charts"]` records `{"services/existing": "service"}`, and line 757 (`options["charts"] = wanted if wanted is not None else options["charts"]`) immediately overwrites `options["charts"]` with `wanted` (`{"services/new": "service"}`), silently discarding the user's answer and recording `services/existing` under `[deploy] not_deployed`.
+- **How to show it:**
+  1. In a git repository with one initial commit (`README.md` on `main`), run:
+     `swerepo init --start packages/common=go --go-module example.com/shop --shared packages/common --service-docs --yes --no-seamspec --code-owner @dev`
+     Output switches `On swerepo-setup, from main.`, runs `go mod init example.com/shop/packages/common`, writes `packages/common/{go.mod,main.go,main_test.go}` on disk, and then exits `2` with `swerepo init: --service-docs gives listed projects their own ADRs and spec: list them with --projects`, leaving the working tree on `swerepo-setup`. (The same happens if `packages/common` was already recorded as `shared` and the user runs `swerepo init --only docs,ci --start go --go-module example.com/root --service-docs --yes`.)
+  2. Set up a repository with `services/existing/go.mod` (`swerepo init --only ci --projects services/existing --yes`), then in an interactive terminal run:
+     `swerepo init --only ci,deploy --start services/new=go --go-module example.com --charts services/new`
+     and press Enter (`service`) at the prompt for `services/existing`, then `y` at `Apply?`. `.swerepo.toml` records `not_deployed = ["services/existing"]` despite the user answering `service`.
+- **Concrete fix:**
+  1. Pass `packages` into `_check_started`, resolve `active_shared = packages if packages is not None else _recorded_shared(path)` (using the same `if packages is not None` check on line 725), and check `services_after = [p for p in listed_after if p not in active_shared]` for `if service_docs and not services_after:`.
+  2. On line 708, preserve an empty dict when `wanted is not None`:
+     `"charts": {p: kind for p, kind in wanted.items() if p not in new} if wanted is not None else None`
+     (and pass `"helm": helm` whenever `wanted is not None` so `make_plan` activates and validates `deploy` before starters run, without prompting for unmentioned projects).
+- **Developer response:** **Fix.** Both reproduced.
+  1. `_check_started` leaves shared packages out, whether from `--shared` or recorded, so your first command is refused with nothing written and no branch made. `--shared ""` counts as an answer in both places: one helper, `_shared_after`, replaces the two `or` fallbacks.
+  2. `--charts` naming only started folders now reaches the first plan as an empty answer instead of none, so nothing is asked about `services/existing`; it is recorded as not deployed, as `--charts` documents. The last step adds only the started folders' kinds to what the terminal answered, instead of replacing it, so an answer about which chart is a project's own, or its kind, stays. `--helm` goes to both plans.
+  Tests: `test_only_shared_packages_listed_is_refused_before_a_starter_runs`, `test_a_started_service_named_in_charts_leaves_no_question`, `test_a_terminals_answer_about_a_chart_survives_a_start`.
+
+#### P13-F02 · should-fix · `charts_hold` proposes `hygiene/charts@1` on repositories where the rule immediately fails, and `swerepo check` omits `.github/swerepo/kube-linter.yaml` when unrecorded
+
+- **File and line:** `swerepo/seamspec_component.py:283-286, 297-308`, `swerepo/init.py:3478-3482`, `swerepo/check.py:2053-2098`; `SWEREPO-SPEC.md:335-338, 800-804`.
+- **What goes wrong:**
+  1. **`charts_hold` (`swerepo/seamspec_component.py:297-308`) under-checks both `.github/swerepo/kube-linter.yaml` and `swerepo-ci.yml`:** §6.8 states that `hygiene/charts` and `hygiene/service-boundaries` are proposed *"only where they pass"*. `charts_hold` checks only `all(chart.enforce for chart in charts.values())`, `all(check.line in lines for check in deploy.checks(charts))`, and `record is None or (text is not None and fingerprint(text) == record.written)`.
+     - When `.github/swerepo/kube-linter.yaml` existed before `deploy` ran (`KEEP`, `"yours"`, so `state.files()` has no record for it and `record is None`), or when its `[files]` entry is absent while the file is missing or contains `exclude:` / omits a required check, `record is None` returns `True`. `init` proposes `hygiene/charts@1` (and `check` reports it as `"not proposed yet"`), and `seamspec verify --proposed` immediately fails.
+     - Likewise, when `swerepo-ci.yml` was edited by the team in a way `hygiene/charts@1` rejects while keeping the `CHARTS:` lines intact — for example removing `charts` from `ci-ok`'s `needs:`, adding `continue-on-error: true`, or changing `helm lint --strict` to `helm lint` — `charts_hold` still returns `True` and `init --only seamspec` proposes a failing rule.
+  2. **`check._deploy` (`swerepo/check.py:2053-2098`) doesn't check `.github/swerepo/kube-linter.yaml` directly:** Unlike `_github` (which checks `standard.GITHUB_FILES`) and `_agents` (which checks `RUNBOOKS`), `_deploy` checks chart folders and `_charts_job` but relies solely on `_record_findings` for `.github/swerepo/kube-linter.yaml`. If `[deploy.charts]` was recorded by hand in `.swerepo.toml` (as `_undecided` in `init.py:3316` advises) or the `[files]` entry was deleted while `.github/swerepo/kube-linter.yaml` is missing on disk, `swerepo check --ci` reports `deploy` green (`0 missing`), even though `ci/job-charts@7` passes `--config .github/swerepo/kube-linter.yaml` and fails in CI.
+- **How to show it:**
+  1. Create a repo with `services/api/pyproject.toml`, `.seamspec/config.toml` (with `[runners.pytest]`), and a pre-existing `.github/swerepo/kube-linter.yaml` containing `checks:\n  exclude:\n    - run-as-non-root\n`. Run `make_plan(root, only=["ci", "deploy", "seamspec"], projects=["services/api"], charts={"services/api": "service"})`: `kube-linter.yaml` is `KEEP ("yours")`, `"charts"` is in `plan.seamspec_propose`, and running `hygiene/charts@1` after `apply(plan, root)` exits `1` (`'.github/swerepo/kube-linter.yaml has `exclude`'`). The same happens if `apply(make_plan(root, only=["ci", "deploy"], ...))` runs first, `", charts"` is removed from `ci-ok`'s `needs:` in `swerepo-ci.yml`, and `make_plan(root, only=["seamspec"])` runs (`"charts" in plan.seamspec_propose` is `True`).
+  2. Set up `ci,deploy` with `--charts services/api`, delete `.github/swerepo/kube-linter.yaml`, and remove `[files.".github/swerepo/kube-linter.yaml"]` from `.swerepo.toml`: `run_check(root)` emits zero blocking `deploy` findings.
+- **Concrete fix:**
+  1. In `check._deploy`, when `charts` is non-empty, append `_present(ctx, c, "deploy.kube-linter", deploy.KUBE_LINTER, "kube-linter settings")` (`_without_repeats` already deduplicates `✓`/`✗` against `_record_findings` while keeping `~` when edited).
+  2. In `init._hygiene_applies` (`init.py:3478-3482`), compute the effective `kube-linter.yaml` text as this run leaves it (note `"seamspec"` runs before `"deploy"` in `COMPONENTS`, so when `"deploy"` is in `components`, `ctx.charts` is non-empty, and `deploy.KUBE_LINTER` does not already exist on disk, use `ctx.store.latest("deploy", "kube-linter").render({})`, else `ctx.read(deploy.KUBE_LINTER)` if it exists), and have `charts_hold` require `linter_text is not None` and verify both `workflow` and `linter_text` with the same checks `hygiene/charts@1` runs (`_workflow_problems` and `_linter_problems`).
+- **Developer response:** **Fix.** Both reproduced.
+  1. `charts_hold` now reads the workflow and the kube-linter settings with the rule's own checks, whoever wrote the files. The checks live in `swerepo/chartrule.py`, and `hygiene/charts@1` carries the same text, held together by a test as `boundaries.py` is. `init` gives it the settings as the run leaves them. It also works the other way: an edit the rule allows, such as one more check, no longer stops the proposal.
+  2. `deploy.kube-linter` fails `check` when the file is missing, recorded or not, and is said once.
+  Tests: `test_charts_waits_for_settings_that_pass_whoever_wrote_them`, two more cases in `test_charts_waits_until_every_chart_enforces`, `test_an_edit_the_charts_rule_allows_doesnt_stop_it`, `test_check_asks_for_the_kube_linter_settings_recorded_or_not`.
+
+#### P13-F03 · should-fix · Three-slash `file:` URLs with `${PROJECT_ROOT}` / `{root:uri}` and legacy `[tool.poetry] name` workspace packages slip past service-boundary checks
+
+- **File and line:** `swerepo/boundaries.py:35, 91, 103` and `swerepo/templates/seamspec/hygiene-service-boundaries/1.py:48, 105, 117`.
+- **What goes wrong:**
+  1. **Three-slash `file:` URLs with root variables (`boundaries.py:35, 91`):** `_ROOT_VARIABLE` is `r"^(?:\$\{PROJECT_ROOT\}|\{root:uri\})/?"`, and `leads_to` runs:
+     `target = _ROOT_VARIABLE.sub("", re.sub(r"^file:(?://(?:localhost)?(?=[/$\{]))?", "", target.strip()))`
+     When a PEP 508 dependency uses the three-slash form documented by PDM and accepted by `uv` and Hatch (`billing @ file:` + `///` + `${PROJECT_ROOT}/../billing` or `billing @ file:` + `///` + `{root:uri}/../billing`), the inner `re.sub` strips `file://` and leaves a leading slash (`"/${PROJECT_ROOT}/../billing"`). `_ROOT_VARIABLE` fails to match because of that leading `/`; `os.path.isabs(target)` is `True`; `Path(target).resolve()` resolves under `/` outside `self.root`; and `leads_to` returns `None`, missing the crossing in both `swerepo check` and `hygiene/service-boundaries@1`.
+  2. **Legacy Poetry packages referenced by name (`boundaries.py:103`):** `python()` populates `names` only from `_table(..., "project").get("name")`. If a sibling project uses legacy Poetry (`[tool.poetry]\nname = "billing-svc"` without `[project]`) and another project depends on `"billing-svc"` through `[tool.uv.sources]` (`workspace = true`), `names` lacks `"billing-svc"` and misses the crossing.
+  Because `hygiene/service-boundaries@1` freezes once `0.6.0` is tagged, fixing both before release avoids shipping an immediate `@2` supersede.
+- **How to show it:**
+  - Write `services/api/pyproject.toml` with `dependencies = ["billing @ file:" + "///" + "${PROJECT_ROOT}/../billing"]` and `services/billing/pyproject.toml` with `[project]\nname = "billing"`. `boundaries.crossings(root, ["services/api", "services/billing"], [], files)` returns `[]` instead of `[Crossing("services/api", "services/billing", "services/api/pyproject.toml")]`.
+  - Write a root `[tool.uv.workspace]\nmembers = ["services/*"]`, `services/billing/pyproject.toml` with `[tool.poetry]\nname = "billing-svc"\nversion = "0.1.0"`, and `services/api/pyproject.toml` with `dependencies = ["billing-svc"]` and `[tool.uv.sources]\nbilling-svc = { workspace = true }`. `boundaries.crossings(...)` returns `[]`.
+- **Concrete fix:**
+  - Change `_ROOT_VARIABLE` to `re.compile(r"^/?(?:\$\{PROJECT_ROOT\}|\{root:uri\})/?")` (a real absolute `file:` URL still has no `${PROJECT_ROOT}` or `{root:uri}` after `/`, so `_ROOT_VARIABLE` leaves `/abs/path` untouched for `os.path.isabs`), and in `python()` read `name = _table(doc, "project").get("name") or _table(doc, "tool", "poetry").get("name")`. Mirror both in `swerepo/templates/seamspec/hygiene-service-boundaries/1.py`.
+- **Developer response:** **Fix**, as you suggest, in `boundaries.py` and in `hygiene/service-boundaries@1`. Tests: two more cases in `test_each_way_python_declares_anothers_code`, and `test_a_workspace_member_is_found_by_its_name`.
+
+#### P13-F04 · should-fix · Virtual workspace root manifests (`[tool.uv.workspace]` and virtual `[workspace]`) are counted as a standalone root project for observability, Rule 14, and service boundaries
+
+- **File and line:** `swerepo/init.py:925, 1126`, `swerepo/check.py:1100`, `swerepo/seamspec_component.py:293`, `swerepo/templates/seamspec/hygiene-service-boundaries/1.py:344` (compare `swerepo/deploy.py:63-68` and `swerepo/templates/seamspec/hygiene-charts/1.py:187-199`).
+- **What goes wrong:** `deploy.root_is_project` and `hygiene/charts@1`'s `_root_project` accurately treat a virtual `uv` workspace root (`pyproject.toml` with `[tool.uv.workspace]` and no `[project]` / `[tool.poetry]`, `setup.py`, or `requirements.txt`) or an all-listed virtual Cargo workspace (`Cargo.toml` with `[workspace]` and no `[package]`) as having **no** root project. In contrast, `_telemetry_names` (`init.py:925`), `_several_projects` (`init.py:1126`), `check._boundaries` (`check.py:1100`), `ssc.boundaries_hold` (`seamspec_component.py:293`), and `hygiene/service-boundaries@1` (`_crossings`, line 344) check `any(p.path == "." for p in detection.projects)` or `any((root / name).is_file() for name in MANIFESTS)`, counting the virtual workspace manifest `"."` as a project of its own:
+  1. `docs/OBSERVABILITY.md` (`_telemetry_names` / `_telemetry`, `init.py:922-937`) lists `- `<repo>`: the root` under `## Service names` for a virtual workspace root that runs no service (and if a real service is named `services/<repo>`, disambiguates its `OTEL_SERVICE_NAME` and starter chart `serviceName` / chart name to `services-<repo>` to avoid colliding with the phantom root).
+  2. With a virtual `uv` workspace at the root and only **one** real service (`--projects services/api`), `_several_projects` adds multi-service Rule 14 to `AGENTS.md` and Copilot's instructions, `check` reports `no project uses another's code (2 projects)`, and `init` proposes `hygiene/service-boundaries@1`.
+- **How to show it:**
+  - Create a git repository `ws` with `pyproject.toml` containing only `[tool.uv.workspace]\nmembers = ["services/*"]\n`, `services/api/pyproject.toml` (`name = "api"`), and `.seamspec/config.toml` (`[runners.pytest]`).
+  - Run `make_plan(root, only=["docs", "agents", "ci", "seamspec"], projects=["services/api"], observability=True)`:
+    - `ci` says `no root project: jobs for services/api`;
+    - yet `AGENTS.md` gets Rule 14, `docs/OBSERVABILITY.md` lists `- `ws`: the root` beside `- `api`: `services/api``, `plan.seamspec_propose` includes `"service-boundaries"`, and `run_check(root)` prints `docs.boundaries: no project uses another's code (2 projects)`.
+- **Concrete fix:** Use one root-project predicate — `deploy.root_is_project(root, listed, files)` (or a shared helper in `ci` / `detect` that also covers an unlisted Python root manifest when `[project]` / `[tool.poetry]` / `setup.py` / `requirements.txt` is present) — in `_telemetry_names`, `_several_projects`, `check._boundaries`, and `ssc.boundaries_hold`, and use `hygiene/charts@1`'s `_root_project(root, listed)` in `hygiene/service-boundaries@1` (`_crossings`).
+- **Developer response:** **Fix.** `deploy.root_is_project` is the one answer now, in `_telemetry_names`, `_several_projects`, `check` and `boundaries_hold`; the locked rule has `hygiene/charts@1`'s `_root_project`. One more effect: a root with only a `package.json`, or a `pyproject.toml` with nothing but tool settings, doesn't count as a project either. `test_when_the_root_holds_a_project` compares SWERepo and both rules over twelve layouts; `test_a_workspace_manifest_at_the_root_is_no_service` runs your example.
+
+#### P13-F05 · should-fix · `deploy.parse` silently maps `--charts /` and `--charts =cron` to the root project `"."`, and `deploy.commands` disagrees with `SWEREPO-SPEC.md` §6.6
+
+- **File and line:** `swerepo/deploy.py:165-166, 252-260`; `SWEREPO-SPEC.md:299`.
+- **What goes wrong:**
+  1. **`deploy.parse` (`swerepo/deploy.py:254`):**
+     `folder, kind = folder.strip().strip("/") or ".", kind.strip()`
+     When the caller passes `--charts .` or `--charts .=cron`, `folder.strip().strip("/")` is already `"."`. The `or "."` fallback therefore fires **only** when the folder part is empty or consists solely of slashes (`--charts /`, `--charts ///=service`, `--charts =cron`, `--charts services/api,=cron`), silently targeting the root project `"."` instead of raising `ValueError` (compare `P12-F12`, where `--projects /` is rejected, and `start.parse(["=go"])`, which raises `StartError`).
+  2. **`deploy.commands` vs §6.6 (`swerepo/deploy.py:165-166`, `SWEREPO-SPEC.md:299`):**
+     `SWEREPO-SPEC.md` §6.6 (`line 299`) states: *"With `deploy`, each chart's `helm lint --strict` and `helm template … | kube-linter` lines are listed too (v0.6)."* In code, `deploy.commands` emits `kube-linter lint --config .github/swerepo/kube-linter.yaml <chart>` directly on the folder (without `helm template` and without `--fail-if-no-objects-found`). Beyond the spec mismatch, `kube-linter lint <chart>` renders templates with KubeLinter's embedded Helm v3 Go library rather than the local `helm` binary (Phase 13 defaults to Helm 4) and exits `0` when a chart renders zero objects.
+- **How to show it:**
+  - `deploy.parse("/")` returns `{".": "service"}` and `deploy.parse("=cron")` returns `{".": "cron"}` instead of raising `ValueError`.
+  - Compare `deploy.commands({"services/api": Chart("services/api/chart", "service", True)})` (`kube-linter lint --config .github/swerepo/kube-linter.yaml services/api/chart`) with `SWEREPO-SPEC.md:299` (`helm template … | kube-linter`) and `swerepo/templates/ci/job-charts/7.yml:115` (`--fail-if-no-objects-found ... -`).
+- **Concrete fix:**
+  1. In `deploy.parse`, drop `or "."` (`folder, kind = folder.strip().strip("/"), kind.strip()`), which keeps `.` and `.=cron` working while `ci.valid_folder("")` rejects `/`, `///`, and `=cron` with `ValueError`.
+  2. Either emit `helm template check {check.path} | kube-linter lint --fail-if-no-objects-found --config {KUBE_LINTER}{skip} -` in `deploy.commands` (matching §6.6 and `ci/job-charts@7`, and rendering with the installed `helm` binary), or, if the shorter directory command is deliberate, add `--fail-if-no-objects-found` and update `SWEREPO-SPEC.md:299` to match.
+- **Developer response:** **Fix.**
+  1. `deploy.parse` refuses an empty folder; `.` and `./` still name the root (`test_an_empty_folder_isnt_the_root`).
+  2. The first option: `helm template check <chart> | kube-linter lint --fail-if-no-objects-found … -`. Run with the real tools on the trial repository's three starter charts (Helm 4.3.3 and 3.22.2, kube-linter 0.8.3): it passes, and it fails when nothing renders.
+
+#### P13-F06 · suggestion · Two Phase 13 unit tests run real `uv add` against PyPI, and `Chart.lock` URL extraction in `ci/job-charts@7` misses single-quoted YAML strings
+
+- **File and line:** `tests/test_phase13_boundaries.py:287-297`, `tests/test_phase13_observability.py:155-174`, `swerepo/templates/ci/job-charts/7.yml:82`.
+- **What goes wrong:**
+  1. **Unstubbed `--start ...=python` in unit tests:** Unlike `tests/test_phase12_start.py` (`staged` fixture) and `tests/test_phase13_deploy_rules.py:151` (`fake_uv` fixture), `test_a_folder_started_in_the_same_run_can_be_shared` and `test_only_a_project_swerepo_starts_reports_dropped_errors` invoke `--start ...=python` without stubbing `start._stage` / `starting.run`. Each run executes real `uv init`, `uv add --no-sync --dev pytest ruff`, and `uv sync --locked` three times, reaching the network / `uv`'s system-configuration runtime and failing in offline or sandboxed test runs (`uv init failed (exit status 101): Tokio executor failed`).
+  2. **Single-quoted `repository:` URLs in `Chart.lock` (`ci/job-charts@7`, line 82):**
+     `sed -nE 's/^[ -]*repository: *"?(https:[^" ]+)"?.*$/\1/p' "$chart/Chart.lock"`
+     matches unquoted and double-quoted URLs, but skips single-quoted YAML (`repository: 'https://charts.example.com/x'`, produced by some YAML formatters / editors), causing `helm dependency build` to fail without registering the repo.
+- **How to show it:**
+  - Run `pytest tests/test_phase13_boundaries.py -k test_a_folder_started_in_the_same_run_can_be_shared` in an offline / sandboxed environment: `uv init` exits `101`.
+  - Run `sed -nE 's/^[ -]*repository: *"?(https:[^" ]+)"?.*$/\1/p'` on `  repository: 'https://charts.example.com/x'`: outputs nothing.
+- **Concrete fix:**
+  1. Use a `fake_uv` / `staged` fixture in both unit tests (in `test_only_a_project_swerepo_starts_reports_dropped_errors`, `ruff check --no-cache .` on line 171 still tests the real `ruff` binary against the generated `ci/pyproject@2` block).
+  2. In `swerepo/templates/ci/job-charts/7.yml:82`, match single quotes too before `@7` freezes: `sed -nE "s/^[ -]*repository: *['\"]?(https:[^'\" ]+)['\"]?.*$/\1/p" "$chart/Chart.lock"`.
+- **Developer response:** **Fix.**
+  1. The `staged` fixture moved to `conftest.py`, and both tests use it.
+  2. The job takes single-quoted URLs too; the test's `Chart.lock` now has all three styles.
+
+---
+
+### Verdict (code round 1)
+
+**Not ready to merge yet.** The architecture, templates, and four locked SeamSpec rules are clean and well-tested, and `P13-D13`–`P13-D16` are all closed. Resolve **`P13-F01`** (blocker: `--start` pre-flight validation with `--shared` / `--service-docs` and interactive `--charts` option merging) and **`P13-F02`–`P13-F05`** (should-fix: `charts_hold` pre-proposal check and `check._deploy` `kube-linter.yaml` presence, three-slash `file:` root-variable URLs and Poetry names in `boundaries.py` + `hygiene/service-boundaries@1`, virtual workspace root handling across observability/Rule 14/boundaries, and `deploy.parse` / `deploy.commands` vs §6.6), plus your proposed §6.5 exemption for `--shared` packages in `pr.dependencies` if you take item 2 above, before `0.6.0` freezes the new `@1`, `@2`, `@3`, `@7`, and `@8` templates.
+
+---
+
+## Developer response (code round 1)
+
+All six findings are fixed, each with a test. Putting each old behaviour back, one at a time, makes at least one of the new tests fail (16 of 16).
+
+On your answers to the open points:
+
+- **2, shared packages:** done in this phase, for Python and Go (`prrules._from_shared`, §6.5, the ADR's "As built"). One thing is stricter than you describe. In Python the name isn't enough: every source the manifest gives the dependency has to lead into the shared folder. A package with the same name from an index is somebody else's and still needs its ADR, also when it replaces the shared one later (`test_a_shared_package_needs_no_adr`, `test_a_shared_package_replaced_by_one_from_an_index_is_new`). A Go module counts by its path.
+- **3, YAML as text:** `volumeClaimTemplate`, a mounted `persistentVolumeClaim` and the dotted `persistence.enabled` are found now.
+- **1, 4 and 5:** nothing to change. The trial on GitHub stays planned before the release. F03 and F04 are in `hygiene/service-boundaries@1` itself.
+
+**For your second look:** `boundaries.py`'s Python part is split into `package_names` and `python_declared`, so the dependency rule can ask where a name comes from; and `hygiene/charts@1`'s functions were reordered, with no change to what they check.
+
+**What was run:** the full suite (all tests pass), `ruff check` and `ruff format --check`, the 40 locked rules, `swerepo privacy`, and the new chart commands with the real tools.

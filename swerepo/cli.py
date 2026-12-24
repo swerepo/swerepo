@@ -683,7 +683,7 @@ def _init(
         if listed_after is not None:  # a shared package is listed too (ADR-20261223-8c26)
             listed_after = list(dict.fromkeys([*listed_after, *(packages or [])]))
         if to_start:  # before any branch or starter: what `init` would refuse once they exist (review P12-F02)
-            _check_started(path, steps, listed_after, service_docs, resolve_components(components, skipped))
+            _check_started(path, steps, listed_after, packages, service_docs, resolve_components(components, skipped))
             _check_charts(path, wanted, steps, listed_after, packages)
         options: dict[str, Any] = {
             "only": components,
@@ -702,9 +702,9 @@ def _init(
             "typecheck_enforce": typecheck_enforce,
             "changelog_fragments": changelog_fragments,
             "observability": observability,
-            "helm": helm if wanted is None or any(p not in new for p in wanted) else None,
-            # those there already; the started ones' once they exist
-            "charts": {p: kind for p, kind in (wanted or {}).items() if p not in new} or None,
+            "helm": helm,
+            # those there already; the started ones' once they exist. Empty is an answer too: nothing else is deployed
+            "charts": {p: kind for p, kind in wanted.items() if p not in new} if wanted is not None else None,
             "protected_branches": _parse_protected(protected_branches),
             "adopt": _parse_adopt(adopt),
             "terminal": interactive and not dry_run,
@@ -731,7 +731,7 @@ def _init(
                 asked["lint"] = _ask_lint()
             if plan.contact_question:
                 asked["contact"] = _ask_contact(path.resolve())
-            services_after = [p for p in listed_after or [] if p not in (packages or _recorded_shared(path))]
+            services_after = [p for p in listed_after or [] if p not in _shared_after(path, packages)]
             if _docs_question(path, plan, to_start, services_after, service_docs):
                 service_docs = typer.confirm("Give each service its own ADRs and spec?", default=False)
             elif plan.service_docs_question:  # review P10-D, change A: asked once, default no
@@ -767,7 +767,8 @@ def _init(
         started: list[starting.Started] = []
         if to_start:  # change F: the starters under the one yes, then the plan against the projects they made
             options["service_docs"], options["shared"] = service_docs, packages
-            options["charts"] = wanted if wanted is not None else options["charts"]
+            if wanted is not None:  # a terminal's answers about those there already stay (review P13-F01)
+                options["charts"] = {**options["charts"], **{p: k for p, k in wanted.items() if p in new}}
             options["helm"] = helm
             options |= _service_chart(chart)
             options["started"] = [step.start.folder for step in to_start if step.start.stack == "python"]
@@ -942,7 +943,7 @@ def _check_charts(
     if not wanted:
         return
     root = path.resolve()
-    shared = packages if packages is not None else _recorded_shared(path)
+    shared = _shared_after(path, packages)
     listed = listed_after or []
     for project in wanted:
         if project in shared:
@@ -1045,8 +1046,9 @@ def _plan_starts(path: Path, specs: list[str] | None, go_module: str | None, com
 
 
 def _check_started(
-    path: Path, steps: list, listed_after: list[str] | None, service_docs: bool | None, components: list[str]
-) -> None:
+    path: Path, steps: list, listed_after: list[str] | None, packages: list[str] | None, service_docs: bool | None,
+    components: list[str],
+) -> None:  # fmt: skip
     """The listed projects once the starters have run, checked as `init` will check them, before any branch or
     starter: `--service-docs` (review P12-F08), job names (P12-F09), and a Cargo workspace a start joins that would
     have all its members listed beside itself (review P12-D24, P12-F02)."""
@@ -1060,7 +1062,8 @@ def _check_started(
         except StateError:
             state = None
         listed_after = [p for p in (state.projects_listed if state else []) if (root / p).is_dir()]
-    if service_docs and not listed_after:
+    shared = _shared_after(path, packages)
+    if service_docs and all(p in shared for p in listed_after):  # a shared package has none of its own (P13-F01)
         raise UsageError("--service-docs gives listed projects their own ADRs and spec: list them with --projects")
     files = detect(root).files
     try:
@@ -1104,7 +1107,10 @@ def _start_listed(path: Path, listed: list[str] | None, steps: list) -> tuple[li
     return (before if listed is not None or there else None), after
 
 
-def _recorded_shared(path: Path) -> list[str]:
+def _shared_after(path: Path, packages: list[str] | None) -> list[str]:
+    """The shared packages after this run: `--shared`'s, an empty one included, else those recorded."""
+    if packages is not None:
+        return packages
     try:
         state = State.load(path.resolve())
     except StateError:

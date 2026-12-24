@@ -339,6 +339,52 @@ def test_the_start_menu_offers_helm_after_the_services(tmp_path: Path, monkeypat
     assert "--start services/orders=python --service-docs --charts services/orders=cron" in done.output
 
 
+def test_a_started_service_named_in_charts_leaves_no_question(shop: Path, monkeypatch, staged):
+    """`--charts` naming only what this run starts answers for the rest too, before and after it (review P13-F01)."""
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    done = run(shop, "--only", "ci,deploy", "--start", "services/new=go", "--go-module", "example.com", "--charts",
+               "services/new", given="y\ny\n")  # fmt: skip
+    assert done.exit_code == 0, done.output
+    assert "Which projects are deployed with Helm?" not in done.output
+    record = table(shop)
+    assert set(record["charts"]) == {"services/new"} and record["not_deployed"] == [API, NIGHTLY]
+
+
+def test_a_terminals_answer_about_a_chart_survives_a_start(shop: Path, monkeypatch, staged):
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    make(shop, {"charts/api/Chart.yaml": CHART.format("api"), f"{API}/helm/Chart.yaml": CHART.format("api")})
+    commit(shop, "two charts the API could have")
+    done = run(shop, "--only", "ci,deploy", "--start", "services/new=go", "--go-module", "example.com", "--charts",
+               f"services/new,{API}", given="y\ncron\ncharts/api\ny\n")  # fmt: skip
+    assert done.exit_code == 0, done.output
+    record = table(shop)
+    assert record["charts"][API] == {"path": "charts/api", "kind": "cron", "enforce": False}
+    assert record["charts"]["services/new"]["path"] == "services/new/chart"
+
+
+def test_check_asks_for_the_kube_linter_settings_recorded_or_not(shop: Path):
+    apply(make_plan(shop, only=["ci", "deploy"], charts={API: "service"}), shop)
+    assert findings(shop)["deploy.kube-linter"].status == OK
+    (shop / deploy.KUBE_LINTER).unlink()
+    recorded = [f for f in run_check(shop).findings if f.path == deploy.KUBE_LINTER]
+    assert [(f.item, f.status, f.blocking) for f in recorded] == [("deploy.kube-linter", MISSING, True)]  # said once
+    state = (shop / ".swerepo.toml").read_text()
+    head, rest = state.split(f'[files."{deploy.KUBE_LINTER}"]')
+    (shop / ".swerepo.toml").write_text(head + rest[(rest + "\n[").find("\n[") + 1 :])
+    assert deploy.KUBE_LINTER not in State.load(shop).files()
+    found = findings(shop)["deploy.kube-linter"]
+    assert found.status == MISSING and found.blocking and found.fix == "init"
+    apply(make_plan(shop), shop)  # what the fix says
+    assert findings(shop)["deploy.kube-linter"].status == OK
+
+
+@pytest.mark.parametrize("given", ["/", "///=service", "=cron", f"{API},=cron", "/=service"])
+def test_an_empty_folder_isnt_the_root(given):
+    with pytest.raises(ValueError, match="each project is a folder inside the repository"):
+        deploy.parse(given)
+    assert deploy.parse(".=cron") == {".": "cron"} and deploy.parse("./") == {".": "service"}
+
+
 def test_starting_a_service_with_its_chart(tmp_path: Path):
     root = tmp_path / "shop"
     root.mkdir()

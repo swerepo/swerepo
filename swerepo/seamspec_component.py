@@ -24,10 +24,10 @@ from pathlib import Path
 
 from packaging.version import InvalidVersion, Version
 
-from swerepo import boundaries, ci, deploy, privacy
+from swerepo import boundaries, chartrule, ci, deploy, privacy
 from swerepo.blocks import ADR_INDEX, inside
 from swerepo.detect import detect
-from swerepo.fingerprint import HTML, BlockError, find_block, fingerprint
+from swerepo.fingerprint import HTML, BlockError, find_block
 from swerepo.state import HYGIENE_RULES, Chart, State, StateError
 
 CONFIG = ".seamspec/config.toml"
@@ -281,28 +281,24 @@ def applies(root: Path, name: str, adr_dir: str, services: list[str] | tuple[str
         decided = {*state.charts, *state.not_deployed}
         projects = deploy.projects(root, state.projects_listed, state.projects_shared, files)
         workflow = _text(root, ".github/workflows/swerepo-ci.yml")
-        return set(projects) <= decided and charts_hold(root, state.charts, workflow, state)
+        return set(projects) <= decided and charts_hold(state.charts, workflow, _text(root, deploy.KUBE_LINTER))
     return True
 
 
 def boundaries_hold(root: Path, listed: list[str], shared: list[str], files: Sequence[str]) -> bool:
     """Whether hygiene/service-boundaries passes here: two or more projects, and none using another's code, read as
     `check` reads it (ADR-20261223-8c26, change B.4)."""
-    own = ["."] if any((root / name).is_file() for name in boundaries.MANIFESTS) else []
+    own = ["."] if deploy.root_is_project(root, listed, files) else []
     return len([*own, *listed]) > 1 and not boundaries.crossings(root, [*own, *listed], shared, files)
 
 
-def charts_hold(root: Path, charts: dict[str, Chart], workflow: str | None, state: State | None) -> bool:
-    """Whether hygiene/charts passes with these charts and this swerepo-ci.yml, every project being decided (change
-    D.9): each chart fails the job, the job has it, and nobody changed what kube-linter requires."""
-    lines = {line.strip() for line in (workflow or "").splitlines()}
-    if not charts or not all(chart.enforce for chart in charts.values()):
+def charts_hold(charts: dict[str, Chart], workflow: str | None, linter: str | None) -> bool:
+    """Whether hygiene/charts passes with these charts, this swerepo-ci.yml and these kube-linter settings, every
+    project being decided (change D.9): read as the rule reads them, whoever wrote them (review P13-F02)."""
+    if not charts or not all(chart.enforce for chart in charts.values()) or workflow is None or linter is None:
         return False
-    if not all(check.line in lines for check in deploy.checks(charts)):
-        return False
-    record = state.files().get(deploy.KUBE_LINTER) if state else None
-    text = _text(root, deploy.KUBE_LINTER)
-    return record is None or (text is not None and fingerprint(text) == record.written)
+    expected = {check.path: (check.kind, set(check.values)) for check in deploy.checks(charts)}
+    return not chartrule.problems(workflow, linter, expected)
 
 
 def outgrown(root: Path, name: str, listed: list[str], services: list[str], locked: int = 1, shared: Sequence[str] = (),

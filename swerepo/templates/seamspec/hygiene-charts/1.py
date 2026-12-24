@@ -22,6 +22,9 @@ from pathlib import Path
 # The repository root holds .seamspec/config.toml, wherever SeamSpec keeps this file (.seamspec/proposed/<id>/ while
 # proposed, .seamspec/tests/ once locked, or a copy of the staged tree).
 ROOT = next(p for p in Path(__file__).resolve().parents if (p / ".seamspec" / "config.toml").is_file())
+
+# --- the reading, the same as SWERepo's own (swerepo/chartrule.py) ----------------------------------------------------
+
 WORKFLOW = ".github/workflows/swerepo-ci.yml"
 LINTER = ".github/swerepo/kube-linter.yaml"
 JOB = re.compile(r"^  (?P<name>[A-Za-z0-9_-]+):\s*(?:#.*)?$")
@@ -166,6 +169,89 @@ def _needs(lines: list[str]) -> list[str]:
     return []
 
 
+def _listed_charts(step: list[str]) -> dict[str, list[str]]:
+    """The charts the step checks, by folder: the words after it on its line of `CHARTS: |`."""
+    found: dict[str, list[str]] = {}
+    for i, line in enumerate(step):
+        if re.match(r"^\s*CHARTS:\s*\|", line):
+            for later in step[i + 1 :]:
+                if _indent(later) <= _indent(line):
+                    break
+                path, *words = later.split()
+                found[path] = words
+    return found
+
+
+def _script_problems(commands: list[str]) -> list[str]:
+    problems = [f"{name} is gone, or its failure doesn't count" for name, pattern in TOOLS.items()
+                if not any(pattern.match(line) and "; " not in line for line in commands)]  # fmt: skip
+    problems += [f"the script lost `{line}`" for line in KEPT if line not in commands]
+    exits = [line for line in commands if re.match(r"^exit\b", line)]
+    if exits != [RESULT] or commands[-1] != RESULT or sum(line.startswith("failed=0") for line in commands) != 1:
+        problems.append("the script doesn't end with its result")
+    if any(ERREXIT_OFF.search(line) for line in commands):
+        problems.append("the script goes on after a failing command (set +e)")
+    probes = [line for line in commands if "probes=" in line]
+    if any(line != 'probes=""' and not line.startswith(CRON_ONLY) for line in probes):
+        problems.append("the probes are left out for more than scheduled jobs")
+    return problems
+
+
+def _workflow_problems(text: str, expected: dict[str, tuple[str, set[str]]]) -> list[str]:
+    jobs = _jobs(text)
+    lines = jobs.get("charts")
+    if lines is None:
+        return ["no charts job"]
+    problems = [] if "charts" in _needs(jobs.get("ci-ok", [])) else ["ci-ok doesn't need charts"]
+    steps = [step for step in _steps(lines) if _listed_charts(step)]
+    if len(steps) != 1:
+        return [*problems, "no step checks the charts"]
+    step = steps[0]
+    keys = [*_job_keys(lines), *(line for line in step if _indent(line) == 8)]
+    if any(OFF.match(line) for line in keys):
+        problems.append("charts is switched off")
+    if any(MAY_FAIL.match(line) for line in keys):
+        problems.append("charts is allowed to fail")
+    shells = (_defaults(text.splitlines(), 0), _defaults(lines, 4), step)
+    if not all(_shell_ok(found) for found in shells):
+        problems.append("charts runs in another shell")
+    listed = _listed_charts(step)
+    for path, (kind, values) in expected.items():
+        words = listed.get(path)
+        if words is None:
+            problems.append(f"{path} isn't checked")
+        elif words[:2] != [kind, "enforce"] or not values <= set(words[2:]):
+            problems.append(f"{path} isn't checked as recorded")
+    return problems + _script_problems(_commands(step))
+
+
+def _linter_problems(text: str) -> list[str]:
+    lines = [line for raw in text.splitlines() if (line := re.sub(r"(?:^|\s)#.*", "", raw).rstrip())]
+    problems = [f"{LINTER} has `{match[1]}`" for line in lines if (match := OPT_OUT.match(line))]
+    included: set[str] = set()
+    blocks: dict[str, list[str]] = {}
+    reading, name = False, ""
+    for line in (line.strip() for line in lines):
+        if line in ("include:", "customChecks:"):
+            reading = line == "include:"
+        elif reading and (match := re.fullmatch(r"- [\'\"]?([\w-]+)[\'\"]?", line)):
+            included.add(match[1])
+        elif match := re.fullmatch(r"- name: [\'\"]?([\w-]+)[\'\"]?", line):
+            reading, name = False, match[1]
+            blocks[name] = []
+        elif name:
+            blocks[name].append(line)
+    problems += [f"{LINTER} doesn't include {check}" for check in REQUIRED if check not in included]
+    for check, params in CUSTOM.items():
+        wanted = (*params, "requirementsType: any", "- DeploymentLike")
+        if not all(line in blocks.get(check, []) for line in wanted):
+            problems.append(f"{LINTER} asks less of {check}")
+    return problems
+
+
+# --- the rule ---------------------------------------------------------------------------------------------------------
+
+
 def _toml(path: Path) -> dict:
     try:
         return tomllib.loads(path.read_text(encoding="utf-8"))
@@ -258,86 +344,6 @@ def _expected(root: Path) -> dict[str, tuple[str, set[str]]]:
         before, values = found.get(path, (kind, set()))
         found[path] = ("service" if "service" in (before, kind) else kind, values | set(_names(chart.get("values"))))
     return found
-
-
-def _listed_charts(step: list[str]) -> dict[str, list[str]]:
-    """The charts the step checks, by folder: the words after it on its line of `CHARTS: |`."""
-    found: dict[str, list[str]] = {}
-    for i, line in enumerate(step):
-        if re.match(r"^\s*CHARTS:\s*\|", line):
-            for later in step[i + 1 :]:
-                if _indent(later) <= _indent(line):
-                    break
-                path, *words = later.split()
-                found[path] = words
-    return found
-
-
-def _script_problems(commands: list[str]) -> list[str]:
-    problems = [f"{name} is gone, or its failure doesn't count" for name, pattern in TOOLS.items()
-                if not any(pattern.match(line) and "; " not in line for line in commands)]  # fmt: skip
-    problems += [f"the script lost `{line}`" for line in KEPT if line not in commands]
-    exits = [line for line in commands if re.match(r"^exit\b", line)]
-    if exits != [RESULT] or commands[-1] != RESULT or sum(line.startswith("failed=0") for line in commands) != 1:
-        problems.append("the script doesn't end with its result")
-    if any(ERREXIT_OFF.search(line) for line in commands):
-        problems.append("the script goes on after a failing command (set +e)")
-    probes = [line for line in commands if "probes=" in line]
-    if any(line != 'probes=""' and not line.startswith(CRON_ONLY) for line in probes):
-        problems.append("the probes are left out for more than scheduled jobs")
-    return problems
-
-
-def _workflow_problems(text: str, expected: dict[str, tuple[str, set[str]]]) -> list[str]:
-    jobs = _jobs(text)
-    lines = jobs.get("charts")
-    if lines is None:
-        return ["no charts job"]
-    problems = [] if "charts" in _needs(jobs.get("ci-ok", [])) else ["ci-ok doesn't need charts"]
-    steps = [step for step in _steps(lines) if _listed_charts(step)]
-    if len(steps) != 1:
-        return [*problems, "no step checks the charts"]
-    step = steps[0]
-    keys = [*_job_keys(lines), *(line for line in step if _indent(line) == 8)]
-    if any(OFF.match(line) for line in keys):
-        problems.append("charts is switched off")
-    if any(MAY_FAIL.match(line) for line in keys):
-        problems.append("charts is allowed to fail")
-    shells = (_defaults(text.splitlines(), 0), _defaults(lines, 4), step)
-    if not all(_shell_ok(found) for found in shells):
-        problems.append("charts runs in another shell")
-    listed = _listed_charts(step)
-    for path, (kind, values) in expected.items():
-        words = listed.get(path)
-        if words is None:
-            problems.append(f"{path} isn't checked")
-        elif words[:2] != [kind, "enforce"] or not values <= set(words[2:]):
-            problems.append(f"{path} isn't checked as recorded")
-    return problems + _script_problems(_commands(step))
-
-
-def _linter_problems(text: str) -> list[str]:
-    lines = [line for raw in text.splitlines() if (line := re.sub(r"(?:^|\s)#.*", "", raw).rstrip())]
-    problems = [f"{LINTER} has `{match[1]}`" for line in lines if (match := OPT_OUT.match(line))]
-    included: set[str] = set()
-    blocks: dict[str, list[str]] = {}
-    reading, name = False, ""
-    for line in (line.strip() for line in lines):
-        if line in ("include:", "customChecks:"):
-            reading = line == "include:"
-        elif reading and (match := re.fullmatch(r"- [\'\"]?([\w-]+)[\'\"]?", line)):
-            included.add(match[1])
-        elif match := re.fullmatch(r"- name: [\'\"]?([\w-]+)[\'\"]?", line):
-            reading, name = False, match[1]
-            blocks[name] = []
-        elif name:
-            blocks[name].append(line)
-    problems += [f"{LINTER} doesn't include {check}" for check in REQUIRED if check not in included]
-    for check, params in CUSTOM.items():
-        wanted = (*params, "requirementsType: any", "- DeploymentLike")
-        if not all(line in blocks.get(check, []) for line in wanted):
-            problems.append(f"{LINTER} asks less of {check}")
-    return problems
 
 
 def _problems(root: Path) -> list[str]:

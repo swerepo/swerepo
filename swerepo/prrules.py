@@ -18,6 +18,7 @@ from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
 from swerepo import deploy, standard
+from swerepo.boundaries import Repository
 from swerepo.check import MISSING, NOT_CHOSEN, OK, UNKNOWN, Finding, UsageError
 from swerepo.detect import cargo_member_folders
 from swerepo.fingerprint import fingerprint
@@ -320,19 +321,50 @@ def _cargo_names(
     return names, bad
 
 
+class _AtBase(Repository):
+    """The repository's manifests as they were at the merge base, for the projects listed now."""
+
+    def __init__(self, before, projects: list[str], files: list[str]) -> None:
+        super().__init__(Path("."), projects, files)
+        self.before = before
+
+    def text(self, path: str) -> str:
+        return self.before(path) or ""
+
+
+def _from_shared(repo: Repository, project: str, path: str, shared: list[str], candidates: set[str]) -> set[str]:
+    """The dependencies `path`, a manifest of `project`'s, names that are the repository's own shared packages (review
+    P13-F, spec §6.5): a Go module by its path; a Python one only where every source it has there leads into the shared
+    folder, as one with the same name from an index is somebody else's."""
+    if path.endswith("go.mod"):
+        return {name for name in candidates if repo.modules().get(name) in shared}
+    names = repo.package_names()
+    if not any(names.get(name) in shared for name in candidates):
+        return set()
+    sources: dict[str, list[bool]] = {}
+    for name, other, where in repo.python_declared(project or ".", names):
+        if where == path:
+            sources.setdefault(name, []).append(other in shared)
+    return {name for name in candidates if all(sources.get(name) or [False])}
+
+
 def _new_dependencies(
     ctx: Context, merge_base: str, project: str, adr: bool, ok, missing, scoped: bool = False
 ) -> list[Finding]:
     """New runtime dependencies of the project in `project` ("" for the root), each needing an ADR (spec §6.5): in
     its pyproject.toml and pip's requirements.txt, its go.mod's direct requires, and its Cargo.toml's runtime and build
-    dependencies, a workspace's unlisted members included (ADR-20261208-4d3b, change D)."""
+    dependencies, a workspace's unlisted members included (ADR-20261208-4d3b, change D); never the repository's own
+    shared packages (ADR-20261223-8c26)."""
     c = "pr"
     item = f"pr.dependencies.{project}" if project else "pr.dependencies"
     listed = ctx.state.projects_listed if ctx.state else []
+    shared = ctx.state.projects_shared if ctx.state else []
 
     def before(path: str) -> str | None:
         return ctx.git("show", f"{merge_base}:{path}")
 
+    now = Repository(ctx.root, [".", *listed], list(ctx.detection.files))
+    then = _AtBase(before, [".", *listed], list(ctx.detection.files))
     found: list[Finding] = []
     added: set[str] = set()
     path = ""
@@ -344,6 +376,9 @@ def _new_dependencies(
         old, _ = reader(before(where))
         new, bad = reader(ctx.read(where))
         found += [Finding(c, item, UNKNOWN, f"can't read dependencies: {e}", where) for e in bad]
+        if shared and new:  # one that moved from the shared folder to an index is new
+            old -= _from_shared(then, project, where, shared, old & new)
+            new -= _from_shared(now, project, where, shared, new)
         if new - old and not path:
             path = where
         added |= new - old

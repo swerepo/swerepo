@@ -6,45 +6,16 @@ import json
 import shutil
 import subprocess
 import tomllib
-from pathlib import Path
 
 import pytest
-from repo_helpers import commit, git_init, make
+from repo_helpers import CRATE, UV, commit, git_init, make
 from typer.testing import CliRunner
 
 from swerepo import start
 from swerepo.cli import app
 from swerepo.init import NOTE, make_plan
 
-UV = '[project]\nname = "{name}"\nversion = "0.1.0"\nrequires-python = ">=3.12"\ndependencies = []\n'
 GO_MOD = "module example.com/{name}\n\ngo 1.24\n"
-CRATE = '[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2021"\n'
-
-
-@pytest.fixture
-def staged(monkeypatch):
-    """Every starter staged without its tools: the files `uv init` and `uv add` would leave, or Go's, or Cargo's."""
-
-    def stage(root: Path, step: start.Step, staging: Path) -> None:
-        module = start._module_name(step.name)
-        if step.start.stack == "python":
-            make(staging, {"pyproject.toml": UV.format(name=step.name) + '[dependency-groups]\ndev = ["pytest"]\n',
-                           f"src/{module}/__init__.py": "def main():\n    print('hi')\n",
-                           f"tests/test_{module}.py": start.PYTHON_TEST.format(module=module)})  # fmt: skip
-            if not step.join:
-                make(staging, {"uv.lock": "version = 1\n"})
-        elif step.start.stack == "go":
-            make(staging, {"go.mod": f"module {step.module}\n\ngo 1.24\n", "main.go": "package main\n",
-                           "main_test.go": start.GO_TEST})  # fmt: skip
-        else:
-            make(staging, {"Cargo.toml": CRATE.format(name=step.name), "src/main.rs": start.RUST_MAIN})
-            if not step.join:
-                make(staging, {"Cargo.lock": "version = 4\n"})
-
-    monkeypatch.setattr(start, "_stage", stage)
-    monkeypatch.setattr(start, "_settle", lambda root, step: None)
-    monkeypatch.setattr(start, "starter_tool", lambda stack: f"/usr/bin/{start.TOOLS[stack]}")
-    return stage
 
 
 # --- the flag --------------------------------------------------------------------------------------------------------

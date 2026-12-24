@@ -1098,7 +1098,8 @@ def _boundaries(ctx: Context) -> list[Finding]:
     if state is None:
         return []
     listed, shared = state.projects_listed, state.projects_shared
-    projects = [*(["."] if any(p.path == "." for p in ctx.detection.projects) else []), *listed]
+    at_root = deploy.root_is_project(ctx.root, listed, ctx.detection.files)
+    projects = [*(["."] if at_root else []), *listed]
     if len(projects) < 2:
         return []
     crossings = boundaries.crossings(ctx.root, projects, shared, ctx.detection.files)
@@ -2082,6 +2083,8 @@ def _deploy(ctx: Context) -> list[Finding]:
         found.append(_ok(c, "deploy.undecided", "every project is recorded as not deployed", FILE_NAME))
     if charts:
         found.append(_charts_job(ctx, charts))
+        # the job reads it, recorded or not (review P13-F02)
+        found.append(_present(ctx, c, "deploy.kube-linter", deploy.KUBE_LINTER, "kube-linter settings"))
     lacking = [tool for tool in deploy.TOOLS if charts and ctx.local and shutil.which(tool) is None]
     if lacking:
         fix = f"install {' and '.join(lacking)}"

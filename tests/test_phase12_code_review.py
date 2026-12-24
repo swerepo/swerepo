@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 from repo_helpers import commit, git_init, make
 from test_phase12_dependencies import CRATE, GO_MOD, _append, _branch_with, _pr, _unread
-from test_phase12_start import staged  # noqa: F401 (the fixture)
 from typer.testing import CliRunner
 
 from swerepo import cli, prrules, start

@@ -162,19 +162,20 @@ def checks(charts: dict[str, Chart]) -> list[ci.ChartCheck]:
 
 def commands(charts: dict[str, Chart]) -> list[tuple[str, list[str]]]:
     """Each chart and the commands that check it on a person's machine, for AGENTS.md: with its own values, as the job
-    does first."""
+    does first, rendered by the Helm installed there."""
     found = []
     for check in checks(charts):
         skip = f" --exclude {_PROBES}" if check.kind == CRON else ""
-        found.append((check.path, [f"helm lint --strict {check.path}",
-                                   f"kube-linter lint --config {KUBE_LINTER}{skip} {check.path}"]))  # fmt: skip
+        lint = f"kube-linter lint --fail-if-no-objects-found --config {KUBE_LINTER}{skip} -"
+        found.append((check.path, [f"helm lint --strict {check.path}", f"helm template check {check.path} | {lint}"]))
     return found
 
 
 # What makes a chart keep state, and an opt-out of a check, as its templates say it (ADR-20261223-8c26, change D.8)
 _COMMENT = re.compile(r"\{\{-?\s*/\*.*?\*/\s*-?\}\}|(?:^|(?<=\s))#[^\n]*", re.DOTALL | re.MULTILINE)
 _STATEFUL = re.compile(
-    r"^\s*(?:-\s+)?(?:kind:\s*[\"']?(PersistentVolumeClaim|StatefulSet)\b|(volumeClaimTemplates)\s*:)", re.MULTILINE
+    r"^\s*(?:-\s+)?(?:kind:\s*[\"']?(PersistentVolumeClaim|StatefulSet)\b|(volumeClaimTemplates?|persistentVolumeClaim)\s*:)",
+    re.MULTILINE,
 )
 _OPT_OUT = re.compile(r"ignore-check\.kube-linter\.io/[\w-]+")
 _KEY = re.compile(r"^( *(?:- +)*)[\"']?([\w./-]+)[\"']?\s*:(?:\s+(.*))?$")
@@ -215,8 +216,8 @@ def _persistence(text: str) -> set[str]:
         indent, key, value = len(match[1]), match[2], (match[3] or "").strip()
         while above and above[-1][0] >= indent:
             above.pop()
-        names = [name for _, name in above] + [key]
-        if "persistence" in names[:-1] and key == "enabled" and _ON.match(value):
+        names = [part for _, name in above for part in name.split(".")] + key.split(".")
+        if "persistence" in names[:-1] and names[-1] == "enabled" and _ON.match(value):
             found.add(".".join(names))
         elif "persistence" in names and value.startswith("{") and _FLOW_ON.search(value):
             found.add(".".join([*names, "enabled"]))
@@ -246,7 +247,7 @@ def parse(text: str) -> dict[str, str]:
     wanted: dict[str, str] = {}
     for part in (p.strip() for p in text.split(",") if p.strip()):
         folder, equals, kind = part.partition("=")
-        folder, kind = folder.strip().strip("/") or ".", kind.strip()
+        folder, kind = folder.strip().strip("/"), kind.strip()
         if equals and kind not in CHART_KINDS:
             raise ValueError(f"--charts {folder}={kind}: one of {' or '.join(CHART_KINDS)}")
         if folder != "." and not ci.valid_folder(folder):

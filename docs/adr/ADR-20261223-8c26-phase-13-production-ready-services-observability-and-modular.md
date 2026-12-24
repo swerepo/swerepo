@@ -59,6 +59,8 @@ What the build added to the design:
 - `pr.deploy.checks`: a change to `.github/swerepo/kube-linter.yaml` other than SWERepo's own is a finding of its own, since the file covers every chart, and needs an ADR at the root.
 - The starter charts came with the `deploy` component (step 4) and the `charts` job after them (step 5).
 - A dependency repository named by an alias, or that isn't `https://`, is reported instead of fetched.
+- The repository's own shared packages are left out of the new-dependency rule (`pr.dependencies`), as Rust's `path`-only entries already were: rule 14 sends shared code there, and the ADR is for what comes from outside. In Python only where the manifest's sources lead into the shared folder, so a package of the same name from an index still needs one (code review P13-F).
+- `swerepo/chartrule.py` holds the charts rule's reading, and `hygiene/charts@1` a copy of it, as `boundaries.py` and `hygiene/service-boundaries@1` do: SWERepo proposes the rule only where that reading passes (P13-F02).
 
 ## Consequences
 

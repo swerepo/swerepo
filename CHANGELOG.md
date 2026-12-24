@@ -7,7 +7,7 @@ All notable changes to this project are documented here. The format is based on 
 ### Added
 
 - **Helm charts checked from the first day** (the opt-in `deploy` component, ADR-20261223-8c26): `--charts services/api,services/nightly=cron` says what is deployed. A new `charts` job, inside `ci-ok`, checks each chart with every environment's values, using Helm 4 (or `--helm 3`), kubeconform and kube-linter: valid Kubernetes objects, CPU and memory requests and limits, health probes and a non-root user. A project without a chart gets a starter; an existing one is never edited, and only warns until you set `enforce = true`. A pull request that makes a chart keep stored data, or opts out of a check, needs an ADR. SWERepo never deploys.
-- **Service boundaries:** in a repository with several projects, `check` warns when one uses another's code (Python and Rust manifests, Go imports). `--shared packages/common` names the packages any of them may use.
+- **Service boundaries:** in a repository with several projects, `check` warns when one uses another's code (Python and Rust manifests, Go imports). `--shared packages/common` names the packages any of them may use; depending on one needs no ADR, since it isn't a new outside dependency.
 - **Observability:** `--observability` writes `docs/OBSERVABILITY.md`, a starter for the team's OpenTelemetry contract, and `docs/agents/debug-and-trace.md`, a runbook from a trace ID to a tested fix, with its editor commands.
 - **Two hygiene rules for SeamSpec,** proposed only where they apply: `service-boundaries` and `charts`.
 - **`swerepo add service --chart service|cron|none`** says whether the new service is deployed; a terminal asks.

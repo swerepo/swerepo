@@ -92,7 +92,9 @@ def test_deploy_alone_brings_the_job_the_commands_and_the_review_line(shop: Path
         assert line in text or "needs: [" in line, line
     agents = read(shop, "AGENTS.md")
     assert f"`helm lint --strict {API}/chart`" in agents
-    assert f"--exclude no-liveness-probe,no-readiness-probe {NIGHTLY}/chart`" in agents
+    lint = f"kube-linter lint --fail-if-no-objects-found --config {deploy.KUBE_LINTER}"
+    assert f"`helm template check {API}/chart | {lint} -`" in agents  # rendered by the Helm here (review P13-F05)
+    assert f"`helm template check {NIGHTLY}/chart | {lint} --exclude no-liveness-probe,no-readiness-probe -`" in agents
     assert agents.index("- Chart `") < agents.index("- Check the standard")
     assert "turns on stored state" in read(shop, COPILOT) and "turns on stored state" not in before[COPILOT]
     for only, update in ((["deploy"], False), (SET_UP, False), (SET_UP, True)):
@@ -341,12 +343,15 @@ def test_a_missing_chart_is_said_plainly(charts: Path, tmp_path: Path):
 
 
 def test_missing_dependencies_are_fetched_from_the_locked_repositories(charts: Path, tmp_path: Path):
-    lock = "dependencies:\n- name: x\n  repository: https://charts.example.com/x\n  version: 1.0.0\n- name: y\n" \
+    lock = "dependencies:\n- name: x\n  repository: https://charts.example.com/x\n  version: 1.0.0\n- name: z\n" \
+           "  repository: 'https://charts.example.com/z' # quoted\n- name: w\n" \
+           '  repository: "https://charts.example.com/w"\n- name: y\n' \
            "  repository: oci://registry.example.com/y\n  version: 1.0.0\n"  # fmt: skip
     make(charts, {"a/needs": "NAME\tSTATUS\nx\tmissing\n", "a/Chart.lock": lock, "b/needs": "NAME\tSTATUS\nx\tok\n"})
     code, problems, calls = check_charts(charts, tmp_path, "a service enforce\nb service enforce\n")
     assert (code, problems) == (0, [])
-    assert [c for c in calls if "repo add" in c] == ["helm repo add repository-1 https://charts.example.com/x"]
+    added = [f"helm repo add repository-{n} https://charts.example.com/{x}" for n, x in enumerate("wxz", start=1)]
+    assert [c for c in calls if "repo add" in c] == added
     assert [c for c in calls if "dependency build" in c] == ["helm dependency build a"]
 
 

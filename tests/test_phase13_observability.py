@@ -148,10 +148,22 @@ def test_the_terminal_doesnt_offer_it_without_service_docs(shop: Path, monkeypat
     assert cli.OBSERVABILITY_ASK not in done.output and State.load(shop).observability is None
 
 
+def test_a_workspace_manifest_at_the_root_is_no_service(tmp_path: Path):
+    root = make(git_init(tmp_path / "ws"), {
+        "pyproject.toml": '[tool.uv.workspace]\nmembers = ["services/*"]\n',
+        f"{API}/pyproject.toml": PYPROJECT.format("api"),
+    })  # fmt: skip
+    apply(make_plan(root, only=["docs", "agents", "ci"], projects=[API], observability=True), root)
+    guide = (root / GUIDE).read_text()
+    assert f"- `api`: `{API}`" in guide and "the root" not in guide  # review P13-F04
+    assert "A service uses another only through its contract" not in (root / "AGENTS.md").read_text()
+    assert "docs.boundaries" not in findings(root)
+
+
 # --- errors caught and dropped ------------------------------------------------------------------------------------
 
 
-def test_only_a_project_swerepo_starts_reports_dropped_errors(shop: Path):
+def test_only_a_project_swerepo_starts_reports_dropped_errors(shop: Path, staged):
     (shop / API / "app.py").write_text("try:\n    print()\nexcept Exception:\n    pass\n")
     done = run(shop, "--projects", f"{API},{BILLING}", "--start", "services/new=python", "--yes", "--no-seamspec",
                "--code-owner", "@dev")  # fmt: skip
