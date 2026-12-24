@@ -1034,6 +1034,26 @@ def _service_wording(on: bool, spec: str) -> dict[str, str]:
     }  # fmt: skip
 
 
+def _several_projects(detection: Detection, listed: list[str]) -> bool:
+    """Whether the repository has two or more projects: the listed ones, and the root when it holds one (review
+    P13-D08, P13-D15)."""
+    at_root = any(project.path == "." for project in detection.projects)
+    return len(listed) + at_root > 1
+
+
+def _design_wording(several: bool, spec: str) -> dict[str, str]:
+    """What the agents' block (@8) and Copilot's instructions (@3) say about services using one another (review P13-D,
+    change A): nothing with one project."""
+    if not several:
+        return {"services_rule": "", "services_review": ""}
+    return {
+        "services_rule": (f"\n14. A service uses another only through its contract in `{spec}`: never its code, its "
+                          "tables or its internal endpoints. What several services need goes in a shared package."),
+        "services_review": ("\n- one service reaching into another's code, tables or internal endpoints instead of "
+                            "using its contract;"),
+    }  # fmt: skip
+
+
 def _latest(ctx: _Context, template: str) -> tuple[str, str]:
     """A template's latest version rendered with this run's values: (template id, text)."""
     latest = ctx.store.latest(*template.split("/"))
@@ -2338,9 +2358,13 @@ def _github(ctx: _Context, choice: _GitHubChoice, plan: Plan, files: _SettingsFi
     rendered = files.applicable
     instructions = ".github/copilot-instructions.md"
     if ctx.exists(instructions) and not (ctx.state and instructions in ctx.state.files()):
-        actions.append(_managed_block(ctx, c, instructions, "github/copilot-instructions"))
+        review = _managed_block(ctx, c, instructions, "github/copilot-instructions")
+        render = _latest(ctx, "github/copilot-instructions")
+        actions.append(_rewrite_block_if_asked(ctx, review, render, ctx.projects_changed))
     else:
-        actions.append(_managed_file(ctx, c, instructions, "github/copilot-instructions"))
+        review = _managed_file(ctx, c, instructions, "github/copilot-instructions")
+        render = _latest(ctx, "github/copilot-instructions")
+        actions.append(_rewrite_if_asked(ctx, review, render, ctx.projects_changed))
     # other projects listed than recorded: Dependabot and the template's test command move with them (P10-T09)
     render, dependabot_inputs = _dependabot_file(ctx)
     dependabot = _managed_file(ctx, c, ".github/dependabot.yml", "github/dependabot", render=render,
@@ -3386,6 +3410,9 @@ def make_plan(
                               _stack_projects(ctx))  # fmt: skip
     computed.update(branches.wording(ctx.default_branch, ctx.protected))  # every render has them (P9-D05 point 1)
     computed.update(_service_wording(docs_on, found_spec.name))  # review P10-D, change A.5
+    computed.update(_design_wording(_several_projects(detection, ctx.listed), found_spec.name))  # P13-D, change A
+    computed["runbooks"] = ", ".join(f"`{Path(runbook).name}`" for runbook in standard.RUNBOOKS)
+    computed["deploy_review"] = ""
     checker = typecheck if typecheck is not None else (state.typecheck if state else None)
     if checker in ci.TYPECHECKERS:  # the type check CI runs, for agents too (change C)
         pinned = state.tools.get(checker) if state else None

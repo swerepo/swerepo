@@ -144,7 +144,7 @@ def test_a_full_init_without_a_root_project_lists_the_projects(tmp_path: Path):
 def test_without_service_docs_the_agents_files_read_as_before(monorepo: Path):
     apply(make_plan(monorepo, only=["agents"], hosts=[]), monorepo)
     record = State.load(monorepo).blocks()["AGENTS.md"]
-    assert record.template == "agents/block@7" and "--scope" not in (monorepo / "AGENTS.md").read_text()
+    assert record.template == "agents/block@8" and "--scope" not in (monorepo / "AGENTS.md").read_text()
     store = TemplateStore()
     inputs = dict(record.inputs or {})
     # as @4, plus one rule for every repository: run check after a project moves (ADR-20261207-b1dd)
@@ -156,10 +156,15 @@ def test_without_service_docs_the_agents_files_read_as_before(monorepo: Path):
     changed = [(a, b) for a, b in zip(now.splitlines(), sixth.splitlines(), strict=True) if a != b]
     assert len(changed) == 1 and changed[0][1].startswith("3. ") and 'swerepo progress new "Title"' in changed[0][1]
     # @7: rule 5 asks for a test with every change to behaviour; the rest reads as @6
-    latest = store.get("agents/block@7").render(inputs)
-    changed = [(a, b) for a, b in zip(sixth.splitlines(), latest.splitlines(), strict=True) if a != b]
+    seventh = store.get("agents/block@7").render(inputs)
+    changed = [(a, b) for a, b in zip(sixth.splitlines(), seventh.splitlines(), strict=True) if a != b]
     asks = "5. Every change to behaviour, bug fixes included, comes with a test that covers it. "
     assert [b for _, b in changed] == [asks + changed[0][0].removeprefix("5. ")]  # running the full suite still stands
+    # @8 (ADR-20261223-8c26): the design rules after rule 11; the rest reads as @7
+    latest = store.get("agents/block@8").render(inputs)
+    added = [line for line in latest.splitlines() if line not in seventh.splitlines()]
+    assert [line.split(" ", 1)[0] for line in added] == ["12.", "13."]  # 14 with several listed projects
+    assert [line for line in latest.splitlines() if line not in added] == seventh.splitlines()
 
 
 def test_a_services_own_spec_and_adr_folder_are_followed(monorepo: Path):
