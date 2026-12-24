@@ -16,7 +16,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from swerepo import __version__, boundaries, branches, ci, github, merge, privacy, rebuild, reminder, standard
+from swerepo import __version__, boundaries, branches, ci, deploy, github, merge, privacy, rebuild, reminder, standard
 from swerepo import seamspec_component as ssc
 from swerepo import spec as specs
 from swerepo.blocks import file_fingerprint, inside
@@ -24,7 +24,7 @@ from swerepo.commands import uv_run_tools
 from swerepo.detect import Detection, detect
 from swerepo.fingerprint import HASH, HTML, BlockError, comment_style, find_block, fingerprint
 from swerepo.render import TemplateError, TemplateStore, parse_id
-from swerepo.state import COMPONENTS, FILE_NAME, Record, State, StateError
+from swerepo.state import COMPONENTS, FILE_NAME, OPT_IN, Record, State, StateError
 
 OK, MISSING, CHANGED, OUTDATED, UNKNOWN, NOT_CHOSEN = "ok", "missing", "changed", "outdated", "unknown", "not-chosen"
 SYMBOL = {OK: "✓", MISSING: "✗", CHANGED: "~", OUTDATED: "↑", UNKNOWN: "?", NOT_CHOSEN: "–"}
@@ -2025,6 +2025,47 @@ def _without_comments(text: str | None) -> str:
     return "\n".join(lines)
 
 
+def _deploy(ctx: Context) -> list[Finding]:
+    """What is deployed with Helm (ADR-20261223-8c26, change D.7): each chart is there, every project is deployed or
+    recorded as not, and which charts' problems still only warn. A chart's content is the `charts` job's work."""
+    c, state = "deploy", ctx.state
+    charts = state.charts if state else {}
+    listed, shared = (state.projects_listed, state.projects_shared) if state else ([], [])
+    deployable = deploy.projects(ctx.root, listed, shared, ctx.detection.files)
+    found = []
+    for project, chart in charts.items():
+        item = "deploy.chart" if project == "." else f"deploy.chart.{project}"
+        name = deploy.named(project)
+        if why := deploy.problem(ctx.root, project, chart):
+            fix = f"correct its path under [deploy.charts] in {FILE_NAME}"
+            found.append(_missing(c, item, why, FILE_NAME, fix=fix))
+        elif project not in deployable:
+            fix = "swerepo init --only deploy"
+            message = f"{name} has a chart recorded, and isn't a listed project any more ({fix})"
+            found.append(_missing(c, item, message, chart.path, blocking=False, fix=fix))
+        elif missing := deploy.missing_files(ctx.root, chart):
+            fix = f"restore {', '.join(missing)}, or correct {name}'s entry under [deploy.charts] in {FILE_NAME}"
+            found.append(_missing(c, item, f"the chart of {name}: {', '.join(missing)} missing", missing[0], fix=fix))
+        else:
+            found.append(_ok(c, item, f"{chart.path} ({name}, {chart.kind})", f"{chart.path}/Chart.yaml"))
+    not_deployed = state.not_deployed if state else []
+    undecided = [p for p in deployable if p not in charts and p not in not_deployed]
+    if undecided:
+        fix = f"swerepo init --charts {','.join(undecided)} for those deployed"
+        message = (f"deployed or not? {', '.join(deploy.named(p) for p in undecided)}: {fix}, or add them to "
+                   f"not_deployed under [deploy] in {FILE_NAME}")  # fmt: skip
+        found.append(_missing(c, "deploy.undecided", message, FILE_NAME, blocking=False, fix=fix))
+    elif not charts:
+        found.append(_ok(c, "deploy.undecided", "every project is recorded as not deployed", FILE_NAME))
+    warning = [p for p, chart in charts.items() if not chart.enforce]
+    if warning:
+        fix = (f"once the charts job shows no problem, set enforce = true in {FILE_NAME}, then run swerepo update "
+               "--only deploy")  # fmt: skip
+        message = f"chart problems only warn for {', '.join(deploy.named(p) for p in warning)}: {fix}"
+        found.append(_missing(c, "deploy.enforce", message, FILE_NAME, blocking=False, fix=fix))
+    return found
+
+
 CHECKERS = {
     "docs": _docs,
     "agents": _agents,
@@ -2032,6 +2073,7 @@ CHECKERS = {
     "security": _security,
     "github": _github,
     "seamspec": _seamspec,
+    "deploy": _deploy,
 }
 
 
@@ -2211,6 +2253,8 @@ def run_check(
         if component in exclude or (only is not None and component not in only):
             continue
         if component not in chosen and only is None:
+            if component in OPT_IN:  # not even "not chosen": nothing changes without it (ADR-20261223-8c26)
+                continue
             if component == "ci" and _rootless(ctx) and not ctx.exists(standard.CI_WORKFLOW):  # set up with 0.3
                 findings.append(_ci_never_written(ctx))
                 continue

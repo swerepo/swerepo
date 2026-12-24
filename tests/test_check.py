@@ -13,7 +13,8 @@ from swerepo.check import CHANGED, MISSING, NOT_CHOSEN, OK, OUTDATED, UNKNOWN, F
 from swerepo.cli import app
 from swerepo.fingerprint import fingerprint
 from swerepo.render import TemplateStore
-from swerepo.state import COMPONENTS, FILE_NAME, Record, State
+from swerepo.standard import DEFAULT_COMPONENTS
+from swerepo.state import FILE_NAME, Record, State
 
 ADR = "ADR-20260101-abcd"
 # A repository that meets every standard-1 item this version checks.
@@ -86,7 +87,7 @@ def test_a_repository_that_meets_the_standard(repo: Path):
     # honest about what isn't checked: only GitHub that gh alone can read (never in tests); standard 1 has no check
     # left for a later phase (ADR-20261124-152d)
     assert unknown and all("can't tell (no GitHub repository yet)" in m for m in unknown)  # the real reason
-    assert report.components == list(COMPONENTS)  # all six, none placeholders
+    assert report.components == list(DEFAULT_COMPONENTS)  # all six, none placeholders
     assert report.next_step() is None
 
 

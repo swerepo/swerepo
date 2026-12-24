@@ -1,0 +1,350 @@
+"""Phase 13, change D (ADR-20261223-8c26): the opt-in `deploy` component: what is deployed with Helm, existing charts
+adopted, starter charts, and what `check` says."""
+
+import tomllib
+from pathlib import Path
+
+import pytest
+from repo_helpers import commit, git_init, make
+from typer.testing import CliRunner
+
+from swerepo import cli, deploy, start
+from swerepo.check import MISSING, OK, UsageError, run_check
+from swerepo.cli import app
+from swerepo.init import ADOPT, CREATE, InitError, apply, make_plan, resolve_components
+from swerepo.standard import DEFAULT_COMPONENTS
+from swerepo.state import Chart, State, StateError
+
+API, NIGHTLY, COMMON = "services/api", "services/nightly", "packages/common"
+PYPROJECT = '[project]\nname = "{}"\nrequires-python = ">=3.12"\n[dependency-groups]\ndev = ["pytest", "ruff"]\n'
+CHART = "apiVersion: v2\nname: {}\nversion: 1.0.0\n"
+HEAD = 'standard = 1\nswerepo = "0.5.1"\n'
+
+
+@pytest.fixture
+def shop(tmp_path: Path) -> Path:
+    root = make(git_init(tmp_path / "shop"), {
+        f"{API}/pyproject.toml": PYPROJECT.format("api"),
+        f"{NIGHTLY}/go.mod": "module example.com/nightly\n\ngo 1.27\n",
+        f"{COMMON}/pyproject.toml": PYPROJECT.format("common"),
+    })  # fmt: skip
+    apply(make_plan(root, only=["ci"], projects=[API, NIGHTLY], shared=[COMMON]), root)
+    commit(root, "set up")
+    return root
+
+
+def run(root: Path, *args: str, given: str | None = None, command: str = "init"):
+    return CliRunner().invoke(app, [command, *args, "--path", str(root)], input=given)
+
+
+def table(root: Path) -> dict:
+    return tomllib.loads((root / ".swerepo.toml").read_text()).get("deploy", {})
+
+
+def findings(root: Path, **options) -> dict:
+    return {f.item: f for f in run_check(root, **options).findings}
+
+
+def notes(plan) -> str:
+    return "\n".join(a.note for a in plan.actions if a.component == "deploy")
+
+
+# --- opt-in -------------------------------------------------------------------------------------------------------
+
+
+def test_a_repository_without_deploy_hears_nothing_of_it(shop: Path):
+    make(shop, {"charts/api/Chart.yaml": CHART.format("api")})
+    plan = make_plan(shop)
+    assert "deploy" not in plan.components and not [a for a in plan.actions if a.component == "deploy"]
+    assert plan.components == [c for c in DEFAULT_COMPONENTS if c in plan.components]
+    assert not [item for item in findings(shop) if item.startswith("deploy")]  # not even "not chosen"
+    assert "deploy" not in run(shop, "--dry-run").output
+
+
+def test_what_selects_it():
+    assert "deploy" not in resolve_components(None) and "deploy" in resolve_components(None, (), ["deploy"])
+    assert resolve_components(["deploy", "ci"]) == ["ci", "deploy"]
+    assert "deploy" not in resolve_components(None, ["deploy"], ["deploy"])
+
+
+def test_charts_turns_it_on_and_records_the_rest(shop: Path):
+    plan = make_plan(shop, only=["deploy"], charts={API: "service"})
+    assert "recorded as not deployed: services/nightly" in notes(plan)
+    apply(plan, shop)
+    assert table(shop) == {
+        "not_deployed": [NIGHTLY],
+        "charts": {API: {"path": f"{API}/chart", "kind": "service", "enforce": True}},
+    }
+    assert "deploy" in State.load(shop).components
+    assert not make_plan(shop, only=["deploy"]).changes  # a second run has nothing to do
+    assert "deploy" in make_plan(shop).components  # recorded: part of a plain init from now on
+    # a project named later moves out of not_deployed; the other's chart stays
+    apply(make_plan(shop, only=["deploy"], charts={NIGHTLY: "cron"}), shop)
+    assert table(shop)["not_deployed"] == [] and set(table(shop)["charts"]) == {API, NIGHTLY}
+    # and a kind can change
+    apply(make_plan(shop, only=["deploy"], charts={NIGHTLY: "service"}), shop)
+    assert table(shop)["charts"][NIGHTLY]["kind"] == "service"
+
+
+@pytest.mark.parametrize(("args", "says"), [
+    (["--only", "deploy", "--no-ci"], "needs the ci component"),
+    (["--charts", API, "--no-deploy"], "--no-deploy skips"),
+    (["--charts", COMMON], "is a shared package"),
+    (["--charts", "services/web"], "isn't a listed project"),
+    (["--charts", "."], "the root has no project of its own"),
+    (["--charts", f"{API}=job"], "one of service or cron"),
+    (["--charts", f"{API},{API}=cron"], "twice"),
+    (["--charts", ""], "names the projects to deploy"),
+    (["--charts", "../elsewhere"], "a folder inside the repository"),
+])  # fmt: skip
+def test_wrong_usage(shop: Path, args, says):
+    done = run(shop, *args, "--yes")
+    assert done.exit_code == 2 and says in done.output, done.output
+    assert not table(shop)
+
+
+def test_it_needs_ci_and_a_plain_init_without_ci_leaves_it_out(tmp_path: Path, shop: Path):
+    bare = make(git_init(tmp_path / "bare"), {"pyproject.toml": PYPROJECT.format("bare")})
+    with pytest.raises(UsageError, match="needs the ci component"):
+        make_plan(bare, only=["deploy"], charts={".": "service"})
+    apply(make_plan(shop, only=["deploy"], charts={API: "service"}), shop)
+    plan = make_plan(shop, skip=["ci"])
+    assert "deploy" not in plan.components and "left out" in notes(plan)
+
+
+# --- the starter charts -------------------------------------------------------------------------------------------
+
+
+def test_a_starter_chart_for_a_service_and_for_a_scheduled_job(shop: Path):
+    done = run(shop, "--only", "deploy", "--charts", f"{API},{NIGHTLY}=cron", "--yes")
+    assert done.exit_code == 0, done.output
+    assert "change me" in done.output and f"{API}/chart/values.yaml, {NIGHTLY}/chart/values.yaml" in done.output
+    files = {p.relative_to(shop).as_posix() for p in shop.rglob("chart/**/*") if p.is_file()}
+    assert files == {
+        *(f"{API}/chart/{f}" for f in ("Chart.yaml", "values.yaml", "templates/deployment.yaml",
+                                       "templates/service.yaml")),
+        *(f"{NIGHTLY}/chart/{f}" for f in ("Chart.yaml", "values.yaml", "templates/cronjob.yaml")),
+    }  # fmt: skip
+    values, workload = (shop / f"{API}/chart/values.yaml").read_text(), "templates/deployment.yaml"
+    assert "registry.example.com/api" in values and 'serviceName: "api"' in values and "@@" not in values
+    assert all(x in values for x in ("cpu: 100m", "memory: 128Mi", "cpu: 500m", "memory: 256Mi", "sizeLimit: 64Mi"))
+    text = (shop / f"{API}/chart/{workload}").read_text()
+    for line in ("runAsNonRoot: true", "readOnlyRootFilesystem: true", "allowPrivilegeEscalation: false",
+                 'drop: ["ALL"]', "type: RuntimeDefault", "automountServiceAccountToken: false"):  # fmt: skip
+        assert line in text and line in (shop / f"{NIGHTLY}/chart/templates/cronjob.yaml").read_text()
+    job = (shop / f"{NIGHTLY}/chart/templates/cronjob.yaml").read_text()
+    assert "restartPolicy: OnFailure" in job and "concurrencyPolicy: Forbid" in job and "Probe" not in job
+    found = findings(shop, only=["deploy"])
+    assert {found[f"deploy.chart.{p}"].status for p in (API, NIGHTLY)} == {OK}
+    assert "deploy.undecided" not in found and "deploy.enforce" not in found
+
+
+def test_the_starter_is_the_teams_once_written(shop: Path):
+    apply(make_plan(shop, only=["deploy"], charts={API: "service"}), shop)
+    values = shop / f"{API}/chart/values.yaml"
+    values.write_text("mine: true\n")
+    (shop / f"{API}/chart/templates/service.yaml").unlink()  # a team may drop a file it doesn't need
+    assert not make_plan(shop, only=["deploy"]).changes
+    assert not make_plan(shop, only=["deploy"], update=True).changes
+    assert values.read_text() == "mine: true\n"
+
+
+def test_the_root_and_two_services_of_one_name(tmp_path: Path):
+    root = make(git_init(tmp_path / "Shop_App"), {
+        "go.mod": "module example.com/Shop_App\n\ngo 1.27\n",
+        "services/api/go.mod": "module example.com/api\n\ngo 1.27\n",
+        "admin/api/go.mod": "module example.com/admin\n\ngo 1.27\n",
+    })  # fmt: skip
+    given = {".": "service", "services/api": "service", "admin/api": "cron"}
+    apply(make_plan(root, only=["ci", "deploy"], projects=["services/api", "admin/api"], charts=given), root)
+    assert "name: shop-app\n" in (root / "chart/Chart.yaml").read_text()
+    assert 'serviceName: "Shop_App"' in (root / "chart/values.yaml").read_text()
+    assert "name: admin-api\n" in (root / "admin/api/chart/Chart.yaml").read_text()
+    assert findings(root, only=["deploy"])["deploy.chart"].status == OK
+
+
+@pytest.mark.parametrize(("name", "chart"), [
+    ("api", "api"), ("Order_Service", "order-service"), ("2fa", "service-2fa"), ("on", "service-on"),
+    ("x" * 60, "x" * 53), ("---", "service"),
+])  # fmt: skip
+def test_chart_names(name, chart):
+    assert deploy.chart_name(name) == chart
+
+
+# --- existing charts ----------------------------------------------------------------------------------------------
+
+
+def test_an_existing_chart_is_adopted_and_only_recorded(shop: Path):
+    make(shop, {
+        "charts/api/Chart.yaml": CHART.format("shop-api"),
+        "charts/api/values.yaml": "a: 1\n",
+        "charts/api/charts/redis/Chart.yaml": CHART.format("redis"),  # its dependency
+        "deploy/helm/nightly/Chart.yaml": CHART.format("nightly"),
+        "deploy/helm/nightly/values.yaml": "a: 1\n",
+        "deploy/helm/nightly/templates/job.yaml": "apiVersion: batch/v1\nkind: CronJob\n",
+        "charts/shared/Chart.yaml": CHART.format("shared") + "type: library\n",
+        "tests/fixtures/x/Chart.yaml": CHART.format("x"),
+    })  # fmt: skip
+    commit(shop, "charts")
+    plan = make_plan(shop, only=["deploy"])  # found, so no --charts needed
+    assert {a.path for a in plan.actions if a.verb == ADOPT} == {"charts/api", "deploy/helm/nightly"}
+    assert not [a for a in plan.actions if a.component == "deploy" and a.verb == CREATE]
+    apply(plan, shop)
+    assert table(shop)["charts"] == {
+        API: {"path": "charts/api", "kind": "service", "enforce": False},
+        NIGHTLY: {"path": "deploy/helm/nightly", "kind": "cron", "enforce": False},
+    }
+    found = findings(shop, only=["deploy"])
+    assert found["deploy.enforce"].status == MISSING and not found["deploy.enforce"].blocking
+    assert not make_plan(shop, only=["deploy"]).changes
+
+
+def test_whose_chart_it_is():
+    projects = [".", "services/api", "admin/api", "services/web"]
+    folders = ["charts/api", "charts/web", "services/api/deploy", "deploy/helm", "charts/shop", "charts/other"]
+    found = deploy.find(folders, projects, "shop")
+    assert found["."].matches == ("deploy/helm", "charts/shop") and found["."].unclear
+    assert found["services/api"].one == "services/api/deploy"  # in its own folder
+    assert found["services/web"].one == "charts/web"
+    assert found["admin/api"].matches == () and found["admin/api"].others == ("charts/api", "charts/other")
+    assert deploy.find(["helm/thing"], ["."], "shop")["."].one == "helm/thing"  # the only chart of the only project
+    assert not deploy.find(["helm/thing"], ["."], "shop", ["helm/thing"])["."].others
+
+
+def test_an_unclear_chart_is_named_never_guessed(shop: Path):
+    make(shop, {"deploy/everything/Chart.yaml": CHART.format("all"), "deploy/everything/values.yaml": "a: 1\n"})
+    commit(shop, "a chart")
+    plan = make_plan(shop, only=["deploy"], charts={API: "service"})
+    assert '[deploy.charts."services/api"]' in notes(plan) and "deploy/everything" in notes(plan)
+    assert not [a for a in plan.changes if a.verb == CREATE and "chart" in (a.path or "")]
+    # recorded by hand, as the note says: one chart may serve several projects
+    state = shop / ".swerepo.toml"
+    entry = '\n[deploy.charts."{}"]\npath = "deploy/everything" # ours\nkind = "service"\n'
+    state.write_text(state.read_text() + entry.format(API) + entry.format(NIGHTLY))
+    apply(make_plan(shop, only=["deploy"]), shop)
+    recorded = State.load(shop)
+    assert recorded.charts[API] == recorded.charts[NIGHTLY] == Chart("deploy/everything", "service", False)
+    assert "deploy" in recorded.components and "# ours" in state.read_text()
+
+
+def test_a_chart_named_nobody_else_is_said_not_recorded_as_not_deployed(shop: Path):
+    make(shop, {"charts/nightly/Chart.yaml": CHART.format("nightly")})
+    commit(shop, "a chart")
+    apply(make_plan(shop, only=["deploy"], charts={API: "service"}), shop)
+    assert table(shop)["not_deployed"] == []
+    assert NIGHTLY in findings(shop, only=["deploy"])["deploy.undecided"].message
+
+
+def test_a_project_no_longer_listed_loses_its_record_not_its_files(shop: Path):
+    apply(make_plan(shop, only=["deploy"], charts={API: "service", NIGHTLY: "cron"}), shop)
+    state = shop / ".swerepo.toml"
+    state.write_text(state.read_text().replace(f'listed = ["{API}", "{NIGHTLY}"', f'listed = ["{API}"'))
+    found = findings(shop, only=["deploy"])[f"deploy.chart.{NIGHTLY}"]
+    assert found.status == MISSING and not found.blocking
+    apply(make_plan(shop, only=["deploy"]), shop)
+    assert set(table(shop)["charts"]) == {API} and (shop / f"{NIGHTLY}/chart/Chart.yaml").is_file()
+
+
+# --- check --------------------------------------------------------------------------------------------------------
+
+
+def test_check_names_a_missing_file_and_an_undecided_project(shop: Path):
+    apply(make_plan(shop, only=["deploy"], charts={API: "service"}), shop)
+    (shop / f"{API}/chart/values.yaml").unlink()
+    make(shop, {"services/new/go.mod": "module example.com/new\n\ngo 1.27\n"})
+    apply(make_plan(shop, only=["ci"], projects=[API, NIGHTLY, COMMON, "services/new"]), shop)
+    found = findings(shop, only=["deploy"])
+    assert found[f"deploy.chart.{API}"].blocking and "values.yaml missing" in found[f"deploy.chart.{API}"].message
+    undecided = found["deploy.undecided"]
+    assert "services/new" in undecided.message and COMMON not in undecided.message and not undecided.blocking
+
+
+def test_a_path_out_of_the_repository_is_refused_without_naming_it(shop: Path, tmp_path: Path):
+    outside = make(tmp_path / "outside", {"Chart.yaml": CHART.format("x"), "values.yaml": ""})
+    (shop / "linked").symlink_to(outside)
+    state = shop / ".swerepo.toml"
+    text = state.read_text().replace('components = ["ci"]', 'components = ["ci", "deploy"]')
+    state.write_text(text + f'\n[deploy.charts."{API}"]\npath = "linked"\n')
+    found = findings(shop, only=["deploy"])[f"deploy.chart.{API}"]
+    assert found.blocking and "leads out of the repository" in found.message and "outside" not in found.message
+    with pytest.raises(InitError, match="leads out of the repository"):
+        make_plan(shop, only=["deploy"])
+
+
+@pytest.mark.parametrize("deploy_table", [
+    '[deploy.charts."services/api"]\nkind = "service"\n',
+    '[deploy.charts."services/api"]\npath = "../x"\n',
+    '[deploy.charts."../x"]\npath = "x"\n',
+    '[deploy.charts."services/api"]\npath = "x"\nkind = "job"\n',
+    '[deploy.charts."services/api"]\npath = "x"\nenforce = "yes"\n',
+    '[deploy.charts."services/api"]\npath = "x"\nvalues = ["/etc/x"]\n',
+    '[deploy]\nnot_deployed = ["x"]\n[deploy.charts.x]\npath = "x"\n',
+    '[deploy]\nnot_deployed = "x"\n',
+    'deploy = "x"\n',
+])  # fmt: skip
+def test_a_malformed_deploy_table_is_refused(deploy_table):
+    with pytest.raises(StateError, match="deploy"):
+        State.parse(HEAD + deploy_table)
+
+
+def test_the_state_file_takes_the_root_and_keeps_what_it_doesnt_change():
+    state = State.parse(HEAD + '[deploy]\nnot_deployed = ["a"] # later\n[deploy.charts."."]\npath = "chart" # ours\n'
+                               'kind = "cron"\nenforce = true\nowner = "ops"\n')  # fmt: skip
+    root = Chart("chart", "cron", True)
+    assert state.charts == {".": root}
+    state.set_deploy({".": root, "b": Chart("b/chart", values=("env/prod.yaml",))}, ["a"])
+    text = state.dumps()
+    assert "# later" in text and "# ours" in text and 'owner = "ops"' in text
+    assert State.parse(text).charts["b"] == Chart("b/chart", "service", False, ("env/prod.yaml",))
+    newer = HEAD.replace("0.5.1", "99.0.0")
+    assert State.parse(newer + '[deploy.charts.a]\npath = "a"\nkind = "function"\n').written_by_newer()
+
+
+# --- the questions ------------------------------------------------------------------------------------------------
+
+
+def test_the_terminal_asks_about_each_project(shop: Path, monkeypatch):
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    make(shop, {"deploy/everything/Chart.yaml": CHART.format("all"), "deploy/everything/values.yaml": "a: 1\n"})
+    commit(shop, "a chart")
+    # api: a service (Enter), with the existing chart; nightly: not deployed; stay on the branch; apply
+    done = run(shop, "--only", "deploy", given="\ndeploy/everything\nnone\nn\ny\n")
+    assert done.exit_code == 0, done.output
+    assert table(shop) == {
+        "not_deployed": [NIGHTLY],
+        "charts": {API: {"path": "deploy/everything", "kind": "service", "enforce": False}},
+    }
+    again = run(shop, "--only", "deploy", given="")
+    assert "deployed with Helm?" not in again.output  # each is answered once
+
+
+def test_enter_never_takes_a_chart_nobody_claimed(shop: Path, monkeypatch):
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    make(shop, {"deploy/everything/Chart.yaml": CHART.format("all")})
+    commit(shop, "a chart")
+    done = run(shop, "--charts", API, "--only", "deploy", given="n\n\n\ny\n")
+    assert done.exit_code == 0, done.output
+    assert table(shop)["charts"][API] == {"path": f"{API}/chart", "kind": "service", "enforce": True}
+
+
+def test_the_start_menu_offers_helm_after_the_services(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    monkeypatch.setattr(start, "starter_tool", lambda stack: "/bin/true")
+    asked = "\n".join(["2", "", "orders", "", "", "", "y", "cron"]) + "\n"
+    done = run(tmp_path, "--dry-run", given=asked)  # a dry run asks nothing
+    assert "Helm" not in done.output
+    done = run(tmp_path, given=asked)
+    assert "Deploy them with Helm? [y/N]" in done.output
+    assert "--start services/orders=python --service-docs --charts services/orders=cron" in done.output
+
+
+def test_starting_a_service_with_its_chart(tmp_path: Path):
+    root = tmp_path / "shop"
+    root.mkdir()
+    base = ("--only", "ci", "--start", "services/pay=go", "--go-module", "example.com/shop", "--yes")
+    wrong = run(root, *base, "--charts", "services/other")
+    assert wrong.exit_code == 2 and not (root / "services").exists()  # refused before anything starts
+    done = run(root, *base, "--charts", "services/pay")
+    assert done.exit_code == 0, done.output
+    assert (root / "services/pay/chart/templates/deployment.yaml").is_file()
+    assert State.load(root).components == ["ci", "deploy"]

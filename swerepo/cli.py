@@ -17,7 +17,7 @@ from typing import Annotated, Any
 
 import typer
 
-from swerepo import __version__, branches, ci, github, pullrequest, standard
+from swerepo import __version__, branches, ci, deploy, github, pullrequest, standard
 from swerepo import reminder as reminders
 from swerepo import seamspec_component as ssc
 from swerepo import start as starting
@@ -244,6 +244,9 @@ SHARED_HELP = ("Monorepo: packages any project may use, comma-separated: listed 
                "of their own.")  # fmt: skip
 OBSERVABILITY_HELP = ("docs: docs/OBSERVABILITY.md, how every service reports traces, metrics and logs, and a runbook "
                       "for debugging with them.")  # fmt: skip
+CHARTS_HELP = ("deploy: the projects deployed with Helm, comma-separated: FOLDER, or FOLDER=cron for a scheduled job; "
+               ". is the root. Each gets a starter chart unless it has one; the others are recorded as not "
+               "deployed.")  # fmt: skip
 START_HELP = ("Start a project first: python, go or rust at the root, or FOLDER=STACK in a folder (repeatable), or "
               "none.")  # fmt: skip
 GO_MODULE_HELP = "With --start: the Go module path of the root, or the prefix of the Go folders started."
@@ -524,6 +527,7 @@ def init(
         str | None, typer.Option("--projects", help="Monorepo: project folders with CI jobs, comma-separated.")
     ] = None,
     shared: Annotated[str | None, typer.Option("--shared", help=SHARED_HELP)] = None,
+    charts: Annotated[str | None, typer.Option("--charts", help=CHARTS_HELP)] = None,
     start_specs: Annotated[list[str] | None, typer.Option("--start", help=START_HELP)] = None,
     go_module: Annotated[str | None, typer.Option("--go-module", help=GO_MODULE_HELP)] = None,
     with_governance: Annotated[
@@ -570,12 +574,13 @@ def init(
     path: Annotated[Path, typer.Option("--path", help="The repository to set up.")] = Path("."),
 ) -> None:
     """Set the repository up to the standard: print the plan, then apply it. Never replaces your files.
-    The components are `docs`, `agents`, `ci`, `security`, `github` and `seamspec`."""
+    The components are `docs`, `agents`, `ci`, `security`, `github` and `seamspec`, and `deploy` when asked for."""
     _init(
         ctx.args,
         only=only,
         projects=projects,
         shared=shared,
+        charts=charts,
         start_specs=start_specs,
         go_module=go_module,
         with_governance=with_governance,
@@ -634,6 +639,7 @@ def _init(
     service: _Service | None = None,
     shared: str | None = None,
     observability: bool | None = None,
+    charts: str | None = None,
 ) -> None:
     """`init`, and `add service` with its own branch (`branch`, offered only from `only_from`), its own pull request
     and records (`service`); `after`: lines printed after the summary."""
@@ -646,13 +652,15 @@ def _init(
         listed = [p.strip().strip("/") for p in projects.split(",") if p.strip()] if projects is not None else None
         packages = [p.strip().strip("/") for p in shared.split(",") if p.strip()] if shared is not None else None
         chosen = resolve_components(components, skipped)
+        wanted = _parse_charts(charts, skipped)
         asked_none = not start_specs and not listed and not packages
         if menu and interactive and not dry_run and asked_none and _menu_applies(path, chosen):
-            answers = _start_menu(
-                path, asks_docs="docs" in chosen
-            )  # change F, points 18 to 24: the answers become flags
+            # change F, points 18 to 24: the answers become flags; Helm only where nobody chose components (Phase 13)
+            asks_deploy = components is None and "deploy" not in skipped and wanted is None
+            answers = _start_menu(path, asks_docs="docs" in chosen, asks_deploy=asks_deploy)
             if answers is not None:
-                start_specs, service_docs, go_module, services_folder, equals = answers
+                start_specs, service_docs, go_module, services_folder, menu_charts, equals = answers
+                wanted = _parse_charts(menu_charts, skipped) if menu_charts else wanted
                 typer.echo(f"The start menu's answers as flags: {equals}")
                 # said again at the end, as what it is: only the menu's answers (the first trial, finding 2)
                 after = [*(after or []), f"The start menu's answers as flags (later questions are asked each time): "
@@ -665,6 +673,7 @@ def _init(
             listed_after = list(dict.fromkeys([*listed_after, *(packages or [])]))
         if to_start:  # before any branch or starter: what `init` would refuse once they exist (review P12-F02)
             _check_started(path, steps, listed_after, service_docs, resolve_components(components, skipped))
+            _check_charts(path, wanted, steps, listed_after, packages)
         options: dict[str, Any] = {
             "only": components,
             "skip": skipped,
@@ -682,6 +691,8 @@ def _init(
             "typecheck_enforce": typecheck_enforce,
             "changelog_fragments": changelog_fragments,
             "observability": observability,
+            # those there already; the started ones' once they exist
+            "charts": {p: kind for p, kind in (wanted or {}).items() if p not in new} or None,
             "protected_branches": _parse_protected(protected_branches),
             "adopt": _parse_adopt(adopt),
             "terminal": interactive and not dry_run,
@@ -716,6 +727,10 @@ def _init(
             docs_on = asked.get("service_docs", service_docs)
             if observability is None and _observability_question(path, plan, docs_on):
                 asked["observability"] = typer.confirm(OBSERVABILITY_ASK, default=True)
+            if plan.deploy_ask:
+                answered = _ask_deploy(plan.deploy_ask)
+                named = {p: kind for p, kind in (options["charts"] or {}).items() if p not in plan.deploy_ask}
+                asked.update({**answered, "charts": {**named, **answered["charts"]}})  # type: ignore[dict-item]
             if plan.github_question:
                 refuse = lambda owner: code_owner_refusal(path, owner)  # noqa: E731
                 ask, teams = _owner_default(path, plan.github_ask)
@@ -740,6 +755,7 @@ def _init(
         started: list[starting.Started] = []
         if to_start:  # change F: the starters under the one yes, then the plan against the projects they made
             options["service_docs"], options["shared"] = service_docs, packages
+            options["charts"] = wanted if wanted is not None else options["charts"]
             options["started"] = [step.start.folder for step in to_start if step.start.stack == "python"]
             plan, started = _start_projects(path, steps, options, listed_after, setup, interactive=interactive,
                                             yes=yes, dry_run=dry_run, as_json=as_json)  # fmt: skip
@@ -884,11 +900,72 @@ def _ask_service(path: Path, folder: str, number: int, taken: list[str]) -> tupl
         return target, stack
 
 
+def _parse_charts(text: str | None, skipped: list[str]) -> dict[str, str] | None:
+    """`--charts` as {project: kind}, or None when it isn't given (ADR-20261223-8c26, change D.2)."""
+    if text is None:
+        return None
+    if "deploy" in skipped:
+        raise UsageError("--charts names what is deployed: it needs the deploy component, which --no-deploy skips")
+    try:
+        return deploy.parse(text)
+    except ValueError as error:
+        raise UsageError(str(error)) from error
+
+
+def _check_charts(
+    path: Path, wanted: dict[str, str] | None, steps: list, listed_after: list[str] | None, packages: list[str] | None
+) -> None:
+    """`--charts` beside `--start`, checked before any branch or starter as `init` will check it after them."""
+    if not wanted:
+        return
+    root = path.resolve()
+    shared = packages if packages is not None else _recorded_shared(path)
+    listed = listed_after or []
+    for project in wanted:
+        if project in shared:
+            raise UsageError(f"--charts: {project} is a shared package, which its services deploy with them")
+        if project == "." and not _root_has_jobs(root, steps, listed, detect(root).files):
+            raise UsageError("--charts: the root has no project of its own")
+        if project != "." and project not in listed:
+            raise UsageError(f"--charts: {project} isn't a listed project: name it in --projects or --start too")
+
+
+def _ask_deploy(ask: dict[str, tuple[str, deploy.Found]]) -> dict[str, object]:
+    """What each project not decided yet is: a service, a scheduled job or not deployed, and which chart is its own
+    when that isn't clear. As `make_plan`'s arguments (ADR-20261223-8c26, change D.2)."""
+    typer.echo("Which projects are deployed with Helm? service, cron (a scheduled job), or none (not deployed)")
+    charts: dict[str, str] = {}
+    paths: dict[str, str] = {}
+    none: list[str] = []
+    for project, (default, found) in ask.items():
+        kind = _ask_one(f"  {deploy.named(project)}", ("service", "cron", "none"), default)
+        if kind == "none":
+            none.append(project)
+            continue
+        charts[project] = kind
+        if found.unclear:
+            new = deploy.starter_folder(project)
+            could = (*(found.matches or found.others), new)
+            default = found.matches[0] if found.matches else new  # Enter never takes a chart nobody claimed
+            paths[project] = _ask_one(f"    its chart, or {new} for a new one", could, default)
+    return {"charts": charts, "chart_paths": paths, "not_deployed": none}
+
+
+def _ask_one(label: str, choices: tuple[str, ...], default: str) -> str:
+    while True:
+        between = ", " if any("/" in choice for choice in choices) else "/"
+        answer = typer.prompt(f"{label} [{between.join(dict.fromkeys(choices))}]", default=default).strip()
+        if answer in choices:
+            return answer
+        typer.echo(f"one of {', '.join(dict.fromkeys(choices))}")
+
+
 def _start_menu(
-    path: Path, asks_docs: bool = True
-) -> tuple[list[str], bool | None, str | None, str | None, str] | None:
+    path: Path, asks_docs: bool = True, asks_deploy: bool = False
+) -> tuple[list[str], bool | None, str | None, str | None, str | None, str] | None:
     """Point 19: what to start, as `--start` values, the service-docs answer, the Go module (asked once without
-    `origin`), the services folder, and the command they equal (point 24). None for "nothing yet"."""
+    `origin`), the services folder, `--charts`' value (ADR-20261223-8c26), and the command they equal (point 24).
+    None for "nothing yet"."""
     root = path.resolve()
     typer.echo("No project here yet. What are you starting?\n  1) one project\n  2) a monorepo with services\n"
                "  3) nothing yet (docs only)")  # fmt: skip
@@ -902,6 +979,7 @@ def _start_menu(
         return None
     docs: bool | None = None
     folder: str | None = None
+    charts: str | None = None
     if choice == "1":
         specs = [_ask_language()]
     else:
@@ -912,6 +990,9 @@ def _start_menu(
         specs = [f"{target}={stack}" for target, stack in services]
         if services and asks_docs:  # only with the docs component, whose files it changes (review P12-F08)
             docs = typer.confirm("Give each service its own ADRs and spec?", default=True)
+        if services and asks_deploy and typer.confirm("Deploy them with Helm?", default=False):
+            kinds = {target: _ask_one(f"  {target}", ("service", "cron"), "service") for target, _ in services}
+            charts = ",".join(target if kind == "service" else f"{target}={kind}" for target, kind in kinds.items())
     go_module = None
     if any(spec.rpartition("=")[2] == "go" for spec in specs) and github.repository(root) is None:
         label = "Go module path" if choice == "1" else "Go module prefix (each service's is <prefix>/<folder>)"
@@ -923,8 +1004,8 @@ def _start_menu(
                 typer.echo("letters, digits, . - _ ~ in parts joined by /, such as example.com/shop")
     equals = " ".join(["swerepo init", *(f"--start {spec}" for spec in specs),
                        *([f"--go-module {go_module}"] if go_module else []),
-                       *(["--service-docs"] if docs else [])])  # fmt: skip
-    return specs, docs, go_module, folder, equals
+                       *(["--service-docs"] if docs else []), *([f"--charts {charts}"] if charts else [])])  # fmt: skip
+    return specs, docs, go_module, folder, charts, equals
 
 
 def _plan_starts(path: Path, specs: list[str] | None, go_module: str | None, components: list[str]) -> list:

@@ -7,12 +7,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from swerepo.state import COMPONENTS
+from swerepo.state import COMPONENTS, OPT_IN
 
 STANDARD = 1
 
-# Checked when no `.swerepo.toml` says otherwise: all six (ADR-20261124-152d).
-DEFAULT_COMPONENTS = COMPONENTS
+# Checked when no `.swerepo.toml` says otherwise: all six (ADR-20261124-152d); never `deploy` (ADR-20261223-8c26).
+DEFAULT_COMPONENTS = tuple(c for c in COMPONENTS if c not in OPT_IN)
 
 # Spec §10's recommended order, one pull request per group; `check` suggests the first group with gaps.
 RECOMMENDED_ORDER = (("docs", "agents"), ("ci", "security"), ("seamspec",), ("github",))
