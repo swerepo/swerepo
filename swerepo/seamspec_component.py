@@ -18,6 +18,7 @@ import re
 import shutil
 import subprocess
 import tomllib
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -73,11 +74,14 @@ HYGIENE = {
             "never what was found.",
             ("**/*",),
         ),
-        Hygiene(  # @2: each listed project's own index too, with service docs (review P10-D11)
-            "adr-index", "docs", 2,
+        # @2: each listed project's own index too, with service docs (review P10-D11); @3: a shared package has none
+        # (ADR-20261223-8c26)
+        Hygiene(
+            "adr-index", "docs", 3,
             "Every ADR is listed in its ADR index, and no index lists an ADR without a file",
             "Every ADR file (ADR-YYYYMMDD-xxxx-title.md) in the ADR folder ([adopted] adr_dir in .swerepo.toml, else "
-            "docs/adr), and, while [projects] service_docs is true, in each listed project's own ADR folder "
+            "docs/adr), and, while [projects] service_docs is true, in the own ADR folder of each "
+            "listed project that isn't in [projects] shared "
             "([projects.adopted.\"<project>\"] adr_dir, else <project>/docs/adr), is listed once in its folder's "
             "README.md index between the swerepo:adr-index markers, by its own row's link to the file "
             "([ADR-YYYYMMDD-xxxx](file.md) in the first cell; an ID named elsewhere in a row doesn't count), and no "
@@ -239,14 +243,20 @@ def applies(root: Path, name: str, adr_dir: str, services: list[str] | tuple[str
     return True
 
 
-def outgrown(root: Path, name: str, listed: list[str], services: list[str], locked: int = 1) -> str | None:
+def outgrown(root: Path, name: str, listed: list[str], services: list[str], locked: int = 1, shared: Sequence[str] = (),
+             ) -> str | None:  # fmt: skip
     """Why the earlier version of a hygiene rule locked here (`locked`, its version) no longer covers this repository,
-    or None while it still does (review P12-D14): adr-index@1 checks the root's ADR index only (PR #40 review);
-    ci-tests@1 and @2 accept only pytest (review P12-D01), and @1 asks for a root test job running `uv run pytest`
-    (review P11-D05); privacy@1 doesn't allow a crate's published authors (review P12-D09). Said after "the locked
-    rule"."""
+    or None while it still does (review P12-D14): adr-index@1 checks the root's ADR index only (PR #40 review), and
+    @2 asks a shared package (`shared`, with service docs on) for one too (ADR-20261223-8c26); ci-tests@1 and @2
+    accept only pytest (review P12-D01), and @1 asks for a root test job running `uv run pytest` (review P11-D05);
+    privacy@1 doesn't allow a crate's published authors (review P12-D09). Said after "the locked rule"."""
     if name == "adr-index":
-        return "checks only the root's ADR index, not the listed projects'" if services and locked < 2 else None
+        if services and locked < 2:
+            return "checks only the root's ADR index, not the listed projects'"
+        without = [folder for folder in shared if not index_intact(root, f"{folder}/docs/adr")]
+        if without and locked == 2:
+            return f"asks for an ADR index in {_where(without)}, a shared package"
+        return None
     if name == "privacy":
         if locked < 2 and privacy.cargo_declared(root):
             return "doesn't allow the authors a Cargo.toml declares"

@@ -127,6 +127,7 @@ class Plan:
     service_docs_question: bool = False  # asked in a terminal: --projects lists two or more, nothing given or recorded
     service_adopt: dict[str, str] = field(default_factory=dict)  # a project's own spec to record, relative to it
     service_adopt_adr: dict[str, str] = field(default_factory=dict)  # its own ADR folder, likewise (P10-F02)
+    projects_shared: list[str] | None = None  # to record as `[projects] shared` (ADR-20261223-8c26, change B)
     projects_listed: list[str] | None = None  # --projects, recorded as `[projects] listed` whichever component runs
     # GitHub's first refusal, in plain words (`github.Explained`, review P10-D02, P10-D09): read when the plan was made,
     # or a write in this run. `github_stopped`: the run sent no more GitHub writes after it
@@ -446,6 +447,7 @@ class _Context:
     protected_given: bool = False
     skip: list[str] = field(default_factory=list)  # the components left out on the command line (`--no-…`; P9-D13)
     listed: list[str] = field(default_factory=list)  # the listed projects: given in this run, else recorded (Phase 10)
+    shared: list[str] = field(default_factory=list)  # those of them any project may use (`--shared`, Phase 13)
     service_docs_given: bool = False  # --service-docs or its --no-: the agents' files say where decisions go (Phase 10)
     projects_changed: bool = False  # --projects lists others than recorded: the commands move with them (P10-T03)
     typecheck: str | None = None  # --typecheck given in this run (ADR-20261207-7a95, change C)
@@ -898,14 +900,16 @@ def _services(ctx: _Context, services: list[str]) -> str:
     """The system spec's list of services, each linked to its own spec, then each other project found (another
     language's, which SWERepo doesn't list yet: the services trial), unlinked."""
     lines = []
+    shared = [f"- `{project}` (shared package): (what it holds, in one line)" for project in ctx.shared]
     for project in services:
         found = _project_spec(ctx, project)
         lines.append(f"- [`{project}`]({project}/{found.path or specs.DEFAULT}): (what it does, in one line)")
     for project in ctx.detection.projects:
         member = project.kind == "rust" and ci.cargo_workspace(ctx.root, project.path)  # its workspace's (P12-D10)
-        if project.path != "." and project.path not in services and project.kind != "python" and not member:
-            lines.append(f"- `{project.path}` ({project.kind}): (what it does, in one line)")
-    return "\n".join(lines)
+        if project.path in (".", *services, *ctx.shared) or project.kind == "python" or member:
+            continue
+        lines.append(f"- `{project.path}` ({project.kind}): (what it does, in one line)")
+    return "\n".join([*lines, *shared])
 
 
 SETTING_UP = "Setting up the SWERepo standard (`swerepo init`)."  # the root's first Now (docs/progress-index@1)
@@ -3196,7 +3200,8 @@ def _indexed_services(ctx: _Context, plan: Plan) -> list[str]:
 def _outgrown(ctx: _Context, plan: Plan, name: str, locked: int) -> str | None:
     """Why an earlier version of a locked hygiene rule (`locked`, its version) no longer covers this repository, or
     None while it still does (PR #40 review; review P11-D05, P12-D14)."""
-    why = ssc.outgrown(ctx.root, name, list(ctx.listed), _indexed_services(ctx, plan), locked)
+    shared = ctx.shared if _service_docs_on(ctx, plan) else []
+    why = ssc.outgrown(ctx.root, name, list(ctx.listed), _indexed_services(ctx, plan), locked, shared)
     return f"the locked one {why}" if why else None
 
 
@@ -3215,8 +3220,12 @@ def _hygiene_applies(ctx: _Context, plan: Plan, name: str, adr_dir: str) -> bool
 
 def _service_adr_dirs(ctx: _Context, plan: Plan) -> dict[str, str]:
     """Each listed project's ADR folder while service docs are on, as this run leaves them (P10-D11)."""
-    on = plan.service_docs if plan.service_docs is not None else bool(ctx.state and ctx.state.service_docs)
-    return {project: _project_adr_dir(ctx, project)[0] for project in ctx.listed} if on else {}
+    services = [project for project in ctx.listed if project not in ctx.shared]
+    return {project: _project_adr_dir(ctx, project)[0] for project in services} if _service_docs_on(ctx, plan) else {}
+
+
+def _service_docs_on(ctx: _Context, plan: Plan) -> bool:
+    return plan.service_docs if plan.service_docs is not None else bool(ctx.state and ctx.state.service_docs)
 
 
 def _seamspec_project(ctx: _Context, folder: str) -> ci.Project | None:
@@ -3304,6 +3313,7 @@ def make_plan(
     typecheck: str | None = None,
     typecheck_enforce: bool = False,
     changelog_fragments: bool | None = None,
+    shared: list[str] | None = None,
 ) -> Plan:
     """What `swerepo init` would do. Writes nothing. `lint`: "kept" or "gradual" when other linters are found
     (spec §6.3); `contact`: "github", "placeholder" or an email address for SECURITY.md (ADR-20261122-a48e).
@@ -3324,7 +3334,8 @@ def make_plan(
     change E); `service_docs`: each listed project keeps its own ADRs and spec (`--service-docs`, change A).
     `typecheck`: the type checker CI runs (`ty`, `pyright`, `mypy`, or `none`), and `typecheck_enforce` makes its
     check fail the job (ADR-20261207-7a95, change C); `changelog_fragments`: entries in `changelog.d/`, compiled at
-    release (change E)."""
+    release (change E). `shared`: the listed projects any other may use (`--shared`), listed too when they aren't yet
+    (ADR-20261223-8c26, change B)."""
     call = dict(locals())
     components = resolve_components(only, skip)
     state_for_seamspec = _load_quietly(root)
@@ -3333,8 +3344,9 @@ def make_plan(
     left_out = only is None and not update and declined and "seamspec" in components  # P8-S02
     if left_out:
         components = [c for c in components if c != "seamspec"]
-    if projects is not None and not set(components) & {"ci", "docs", "agents", "github"}:  # P10-D03 point 1
-        raise UsageError("--projects lists Python projects: it needs ci, docs, agents or github")
+    if (projects is not None or shared is not None) and not set(components) & {"ci", "docs", "agents", "github"}:
+        flag = "--projects" if projects is not None else "--shared"  # P10-D03 point 1
+        raise UsageError(f"{flag} lists projects: it needs ci, docs, agents or github")
     if lint is not None and lint not in ("kept", "gradual"):
         raise UsageError(f"lint choice {lint!r}: kept or gradual")
     if typecheck is not None and typecheck not in TYPECHECK_CHOICES:
@@ -3394,15 +3406,23 @@ def make_plan(
     if service_docs is not None and "docs" not in components:
         flag = "--service-docs" if service_docs else "--no-service-docs"
         raise UsageError(f"{flag} changes each listed project's ADRs and spec: it needs the docs component")
+    if shared is not None:  # a shared package is a listed project too (ADR-20261223-8c26)
+        shared = list(dict.fromkeys(folder.strip().strip("/") for folder in shared))
+        base = projects if projects is not None else (state.projects_listed if state else [])
+        projects = list(dict.fromkeys([*(folder.strip().strip("/") for folder in base), *shared]))
     if projects is not None:
         listed = _listed_projects(ctx, projects)
     else:
         listed = [p for p in (state.projects_listed if state else []) if (root / p).is_dir()] if docs_on else []
-    if service_docs and not listed:
+    ctx.shared = [p for p in (shared if shared is not None else state.projects_shared if state else []) if p in listed]
+    services = [p for p in listed if p not in ctx.shared]
+    if service_docs and not services:
         raise UsageError("--service-docs gives listed projects their own ADRs and spec: list them with --projects")
     # `--projects ''` lists none, on purpose: only an omitted flag keeps the recorded ones (Copilot on PR #41)
     recorded_projects = [p for p in (state.projects_listed if state else []) if (root / p).is_dir()]
     ctx.listed = listed if projects is not None else (listed or recorded_projects)
+    if projects is None:
+        ctx.shared = [p for p in (state.projects_shared if state else []) if p in ctx.listed]
     ctx.projects_changed = projects is not None and set(listed) != set(state.projects_listed if state else [])
     # the commands once the listed projects are known: each one's own, and the root's tests without them (the
     # services trial, 2026-12-06)
@@ -3447,8 +3467,9 @@ def make_plan(
     plan.services_folder = services_folder
     plan.changelog_fragments = changelog_fragments
     plan.projects_listed = listed if projects is not None else None
+    plan.projects_shared = ctx.shared if projects is not None else None
     recorded_docs = state.service_docs_recorded if state else None
-    plan.service_docs_question = (terminal and "docs" in components and projects is not None and len(listed) > 1
+    plan.service_docs_question = (terminal and "docs" in components and projects is not None and len(services) > 1
                                   and service_docs is None and recorded_docs is None)  # fmt: skip
 
     if not detection.git.is_work_tree:
@@ -3541,9 +3562,9 @@ def make_plan(
         elif component == "github" and choice is not None and files is not None:
             plan.actions += _github(ctx, choice, plan, files)
         elif component == "docs":
-            plan.actions += _docs(ctx, adr_dir, adopted, found_spec, plan.components, listed if docs_on else [])
+            plan.actions += _docs(ctx, adr_dir, adopted, found_spec, plan.components, services if docs_on else [])
             if docs_on:
-                service_actions, plan.service_adopt, plan.service_adopt_adr = _service_docs(ctx, plan, listed)
+                service_actions, plan.service_adopt, plan.service_adopt_adr = _service_docs(ctx, plan, services)
                 plan.actions += service_actions
         elif component == "agents":
             agents_actions = _agents(ctx, chosen_hosts)
@@ -3559,7 +3580,7 @@ def make_plan(
                 plan.actions.append(Action("agents", NOTE, None, note))
         elif component == "seamspec":
             plan.actions += _seamspec(ctx, plan, components, shared, chosen_hosts, adr_dir)
-    services = ctx.listed
+    services = [p for p in ctx.listed if p not in ctx.shared]
     owners = next((a for a in plan.actions if a.component == "github" and a.path == (
         detection.documents.get("codeowners") or github.CODEOWNERS)), None)  # fmt: skip
     if services and owners is not None and owners.verb in (CREATE, ADD_BLOCK):  # review P10-D, change A.6
@@ -3684,6 +3705,8 @@ def _new_state(
     ci_written = bool(ci_result and ci_result.written)  # swerepo-ci.yml written: its jobs record the projects
     answered = answered or (not ci_written and plan.projects_listed is not None
                             and plan.projects_listed != (ctx.state.projects_listed if ctx.state else []))  # fmt: skip
+    answered = answered or (plan.projects_shared is not None
+                            and plan.projects_shared != (ctx.state.projects_shared if ctx.state else []))  # fmt: skip
     if not applied and not answered and not any(a.verb in WRITES and a.record is not None for a in plan.actions):
         return None
     before = ctx.state.dumps() if ctx.state else None
@@ -3770,6 +3793,10 @@ def _new_state(
             state.set_typecheck(checker, inputs.typecheck_advisory)
     elif plan.seamspec_pin_written and state.tools.get("seamspec") != plan.seamspec_pin_written:
         state.set_tool("seamspec", plan.seamspec_pin_written)  # no swerepo-ci.yml: SWERepo's seamspec.yml pins it
+    # beside the listed projects, once they are recorded above (ADR-20261223-8c26, change B)
+    packages = plan.projects_shared
+    if packages is not None and packages != state.projects_shared and set(packages) <= set(state.projects_listed):
+        state.set_projects_shared(packages)
     if "seamspec" in applied:
         for name, rule_id in ctx.adopt.items():
             if state.seamspec_adopted.get(name) != rule_id:

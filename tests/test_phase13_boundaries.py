@@ -1,0 +1,319 @@
+"""Phase 13, change B (ADR-20261223-8c26): which project uses another's code, and shared packages (`--shared`)."""
+
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+import pytest
+from repo_helpers import git_init, make
+from typer.testing import CliRunner
+
+from swerepo import seamspec_component as ssc
+from swerepo.boundaries import Crossing, crossings, go_imports
+from swerepo.check import MISSING, OK, UsageError, run_check
+from swerepo.cli import app
+from swerepo.detect import list_files
+from swerepo.init import InitError, apply, make_plan
+from swerepo.render import TemplateStore
+from swerepo.state import State
+
+API, BILLING, COMMON = "services/api", "services/billing", "packages/common"
+
+
+def python(name: str, extra: str = "", dependencies: str = "[]") -> str:
+    return f'[project]\nname = "{name}"\nrequires-python = ">=3.12"\ndependencies = {dependencies}\n{extra}'
+
+
+def found(root: Path, projects=(API, BILLING, COMMON), shared=(COMMON,)) -> list[tuple[str, str]]:
+    return [(c.project, c.other) for c in crossings(root, projects, shared, list_files(root))]
+
+
+def layout(tmp_path: Path, **api) -> Path:
+    """Two services and a shared package in Python, the API's pyproject.toml as given."""
+    return make(git_init(tmp_path / "shop"), {
+        f"{API}/pyproject.toml": python("api", **api),
+        f"{BILLING}/pyproject.toml": python("billing-svc"),
+        f"{COMMON}/pyproject.toml": python("common"),
+    })  # fmt: skip
+
+
+# --- Python -------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("dependencies", "extra"), [
+    ('["billing-svc @ file:../billing"]', ""),
+    ('["billing-svc[extra] @ file://${PROJECT_ROOT}/../billing"]', ""),
+    ('["billing_svc>=1"]', '[tool.uv.sources]\nbilling-svc = { path = "../billing", editable = true }\n'),
+    ('["billing-svc"]', '[tool.uv.sources]\nbilling-svc = [{ path = "../billing", marker = "os_name" }]\n'),
+    ("[]", '[dependency-groups]\ndev = ["billing-svc"]\n[tool.uv.sources]\nbilling-svc = { path = "../billing" }\n'),
+    ("[]", '[tool.poetry.group.dev.dependencies]\nbilling-svc = { path = "../billing", develop = true }\n'),
+    ("[]", '[tool.poetry.dependencies]\nbilling-svc = [{ path = "../billing" }]\n'),
+    ("[]", '[tool.pytest.ini_options]\npythonpath = [".", "../billing/src"]\n'),
+    ("[]", '[tool.pytest.ini_options]\npythonpath = "../billing"\n'),
+])  # fmt: skip
+def test_each_way_python_declares_anothers_code(tmp_path: Path, dependencies: str, extra: str):
+    assert found(layout(tmp_path, dependencies=dependencies, extra=extra)) == [(API, BILLING)]
+
+
+@pytest.mark.parametrize(("dependencies", "extra"), [
+    ('["common"]', '[tool.uv.sources]\ncommon = { path = "../../packages/common" }\n'),  # a shared package
+    ('["billing-svc>=1"]', ""),  # from an index: another repository's release
+    ("[]", '[tool.uv.sources]\nbilling-svc = { path = "../billing" }\n'),  # a source nothing asks for
+    ('["requests"]', '[tool.uv.sources]\nrequests = { path = "../../../elsewhere" }\n'),  # out of the repository
+    ("[]", '[tool.pytest.ini_options]\npythonpath = ["src"]\n'),
+])  # fmt: skip
+def test_what_isnt_a_crossing(tmp_path: Path, dependencies: str, extra: str):
+    assert found(layout(tmp_path, dependencies=dependencies, extra=extra)) == []
+
+
+@pytest.mark.parametrize(("name", "line", "crosses"), [
+    ("requirements.txt", "-e ../billing", True),
+    ("requirements-dev.txt", "--editable=../billing[dev]  # local", True),
+    ("requirements/dev.txt", "billing-svc @ file:../billing", True),
+    ("requirements.txt", "../billing", True),
+    ("requirements.txt", "# -e ../billing", False),
+    ("requirements.txt", "-e ../../packages/common", False),
+    ("requirements.txt", "billing-svc==1.0 --hash=sha256:00", False),
+    ("requirements.txt", "-e git+https://example.com/billing.git#egg=billing-svc", False),
+])  # fmt: skip
+def test_requirements_files(tmp_path: Path, name: str, line: str, crosses: bool):
+    root = make(layout(tmp_path), {f"{API}/{name}": f"{line}\n"})
+    assert found(root) == ([(API, BILLING)] if crosses else [])
+
+
+def test_a_uv_workspace_names_its_members(tmp_path: Path):
+    root = layout(tmp_path, dependencies='["billing-svc", "common"]')
+    sources = "billing-svc = { workspace = true }\ncommon = { workspace = true }\n"
+    make(root, {"pyproject.toml": '[tool.uv.workspace]\nmembers = ["services/*", "packages/*"]\n'
+                                  f"[tool.uv.sources]\n{sources}"})  # fmt: skip
+    assert found(root) == [(API, BILLING)]
+
+
+def test_pytest_ini_and_a_shared_package_using_a_service(tmp_path: Path):
+    root = layout(tmp_path)
+    make(root, {f"{COMMON}/pytest.ini": "[pytest]\npythonpath = . ../../services/api\n"})
+    assert crossings(root, [API, BILLING, COMMON], [COMMON], list_files(root)) == [
+        Crossing(COMMON, API, f"{COMMON}/pytest.ini")
+    ]
+
+
+def test_the_root_counts_when_it_holds_a_project(tmp_path: Path):
+    root = make(git_init(tmp_path / "shop"), {
+        "pyproject.toml": python("shop"),
+        f"{API}/pyproject.toml": python("api", '[tool.uv.sources]\nshop = { path = "../.." }\n', '["shop"]'),
+        "libs/unlisted/pyproject.toml": python("unlisted"),
+    })  # fmt: skip
+    assert found(root, [".", API], []) == [(API, ".")]
+    # a project nobody listed is neither the root's nor a crossing: check already asks to list it
+    (root / API / "pyproject.toml").write_text(
+        python("api", '[tool.uv.sources]\nunlisted = { path = "../../libs/unlisted" }\n', '["unlisted"]')
+    )
+    assert found(root, [".", API], []) == []
+
+
+def test_a_broken_manifest_is_nobodys_crossing(tmp_path: Path):
+    root = layout(tmp_path)
+    make(root, {f"{API}/pyproject.toml": "not = [toml", f"{API}/tox.ini": "no section\n"})
+    assert found(root) == []
+
+
+# --- Go -----------------------------------------------------------------------------------------------------------
+
+
+def test_go_imports_are_read_whatever_go_mod_says(tmp_path: Path):
+    """A root `go.work` lets a module import another with nothing in its go.mod (review P13-D05)."""
+    root = make(git_init(tmp_path / "shop"), {
+        "go.work": f"go 1.27\nuse (\n\t./{API}\n\t./{BILLING}\n\t./{COMMON}\n)\n",
+        f"{API}/go.mod": "module example.com/shop/api\n",
+        f"{API}/main.go": 'package main\n\nimport (\n\t"fmt"\n\tc "example.com/shop/common/log"\n)\n',
+        f"{BILLING}/go.mod": 'module "example.com/shop/billing"\n',
+        f"{BILLING}/billing.go": "package billing\n",
+        f"{COMMON}/go.mod": "module example.com/shop/common\n",
+        f"{API}/vendor/x/x.go": 'package x\nimport "example.com/shop/billing"\n',
+        f"{API}/internal/testdata/x.go": 'package x\nimport "example.com/shop/billing"\n',
+    })  # fmt: skip
+    assert found(root) == []
+    make(root, {f"{API}/internal/pay_test.go": 'package internal\nimport _ "example.com/shop/billing/invoice"\n'})
+    assert crossings(root, [API, BILLING, COMMON], [COMMON], list_files(root)) == [
+        Crossing(API, BILLING, f"{API}/internal/pay_test.go")
+    ]
+
+
+def test_go_module_paths_match_whole_parts(tmp_path: Path):
+    root = make(git_init(tmp_path / "shop"), {
+        f"{API}/go.mod": "module example.com/api\n", f"{BILLING}/go.mod": "module example.com/bill\n",
+        f"{API}/a.go": 'package a\nimport "example.com/billing"\n',
+    })  # fmt: skip
+    assert found(root) == []
+
+
+def test_go_imports_reads_only_imports():
+    text = """// import "no/comment"
+package main
+
+/*
+#include <stdio.h>
+import "no/cgo"
+*/
+import "C"
+import (
+	"fmt" // a comment
+	. "dot/x"
+	_ `raw/y`
+); import z "after/semicolon"
+
+var s = "no/string"
+import "no/late"
+"""
+    assert list(go_imports(text)) == ["C", "fmt", "dot/x", "raw/y", "after/semicolon"]
+    assert list(go_imports("")) == [] and list(go_imports("package x")) == []
+
+
+# --- Rust ---------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("dependency", [
+    'billing = { path = "../billing" }',
+    'pay = { package = "billing", path = "../billing/core" }',
+    "billing.workspace = true",
+])  # fmt: skip
+def test_rust_path_dependencies(tmp_path: Path, dependency: str):
+    crate = '[package]\nname = "{}"\nversion = "0.1.0"\n'
+    root = make(git_init(tmp_path / "shop"), {
+        "Cargo.toml": '[workspace]\nmembers = ["services/*", "packages/*"]\n'
+                      '[workspace.dependencies]\nbilling = { path = "services/billing" }\n',
+        f"{API}/Cargo.toml": crate.format("api") + f"[target.'cfg(unix)'.dev-dependencies]\n{dependency}\n",
+        f"{BILLING}/Cargo.toml": crate.format("billing")
+                                 + '[dependencies]\ncommon = { path = "../../packages/common" }\n',
+        f"{BILLING}/core/Cargo.toml": crate.format("core"),
+        f"{COMMON}/Cargo.toml": crate.format("common"),
+    })  # fmt: skip
+    assert found(root) == [(API, BILLING)]
+
+
+# --- check --------------------------------------------------------------------------------------------------------
+
+
+def _set_up(root: Path, **options) -> None:
+    apply(make_plan(root, only=["docs"], hosts=[], **options), root)
+
+
+def _boundaries(root: Path) -> list:
+    return [f for f in run_check(root).findings if f.item.startswith("docs.boundaries")]
+
+
+def test_check_warns_and_names_both_ways_out(tmp_path: Path):
+    root = layout(
+        tmp_path, dependencies='["common"]', extra='[tool.uv.sources]\ncommon = { path = "../../packages/common" }\n'
+    )
+    _set_up(root, projects=[API, BILLING, COMMON])
+    (finding,) = _boundaries(root)
+    assert finding.item == f"docs.boundaries.{API}" and finding.status == MISSING and not finding.blocking
+    assert f"{API} uses the code of {COMMON} ({API}/pyproject.toml)" in finding.message
+    assert "move what they share into a shared package" in finding.message
+    assert f"swerepo init --shared {COMMON}" in finding.message
+    # the command it names settles it
+    done = CliRunner().invoke(app, ["init", "--only", "docs", "--shared", COMMON, "--yes", "--path", str(root)])
+    assert done.exit_code == 0, done.output
+    assert tomllib.loads((root / ".swerepo.toml").read_text())["projects"]["shared"] == [COMMON]
+    (finding,) = _boundaries(root)
+    assert finding.item == "docs.boundaries" and finding.status == OK
+
+
+def test_check_says_nothing_with_one_project(tmp_path: Path):
+    root = make(git_init(tmp_path / "shop"), {"pyproject.toml": python("shop")})
+    _set_up(root)
+    assert _boundaries(root) == []
+
+
+def test_a_shared_package_using_a_service_gets_its_own_advice(tmp_path: Path):
+    root = layout(tmp_path)
+    make(root, {f"{COMMON}/requirements.txt": "-e ../../services/api\n"})
+    _set_up(root, projects=[API, BILLING], shared=[COMMON])
+    (finding,) = _boundaries(root)
+    assert "is a shared package, and uses services/api" in finding.message and "--shared" not in finding.message
+
+
+# --- --shared -----------------------------------------------------------------------------------------------------
+
+
+def test_a_shared_package_is_listed_with_ci_jobs_and_no_docs_of_its_own(tmp_path: Path):
+    root = layout(tmp_path)
+    plan = make_plan(root, hosts=[], code_owner="@dev", projects=[API, BILLING], shared=[COMMON], service_docs=True)
+    apply(plan, root)
+    state = State.load(root)
+    assert state.projects_listed == [API, BILLING, COMMON] and state.projects_shared == [COMMON]
+    workflow = (root / ".github/workflows/swerepo-ci.yml").read_text()
+    assert "test-packages-common:" in workflow and COMMON in (root / ".github/dependabot.yml").read_text()
+    assert COMMON in (root / "AGENTS.md").read_text()
+    assert (root / API / "SPEC.md").is_file()
+    assert sorted(p.name for p in (root / COMMON).iterdir()) == ["pyproject.toml"]
+    assert f"- `{COMMON}` (shared package)" in (root / "SPEC.md").read_text()
+    findings = {f.item: f for f in run_check(root).findings}
+    assert f"docs.spec.{API}" in findings and f"docs.spec.{COMMON}" not in findings
+    assert findings[f"ci.projects:{COMMON}"].status == OK
+    assert not make_plan(root, hosts=[], code_owner="@dev").changes  # a rerun has nothing to do
+
+
+def test_shared_alone_keeps_the_recorded_projects_and_an_empty_one_clears_it(tmp_path: Path):
+    root = layout(tmp_path)
+    _set_up(root, projects=[API, BILLING])
+    _set_up(root, shared=[f"{COMMON}/"])
+    assert State.load(root).projects_listed == [API, BILLING, COMMON]
+    _set_up(root, projects=[API, BILLING])  # no longer listed: no longer shared
+    assert State.load(root).projects_shared == []
+    _set_up(root, shared=[COMMON])
+    _set_up(root, shared=[])
+    state = State.load(root)
+    assert state.projects_shared == [] and COMMON in state.projects_listed
+    assert "shared" not in (root / ".swerepo.toml").read_text()
+
+
+def test_shared_is_refused_where_nothing_takes_it_or_the_folder_holds_no_project(tmp_path: Path):
+    root = layout(tmp_path)
+    with pytest.raises(UsageError, match="--shared"):
+        make_plan(root, only=["security"], shared=[COMMON])
+    with pytest.raises(UsageError, match="packages/none"):
+        make_plan(root, shared=["packages/none"])
+    with pytest.raises(UsageError, match="--service-docs"):
+        make_plan(root, shared=[COMMON], projects=[], service_docs=True)
+    (root / ".swerepo.toml").write_text('standard = 1\nswerepo = "0.5.1"\n[projects]\nshared = ["../out"]\n')
+    with pytest.raises(InitError, match="projects.shared"):
+        make_plan(root)
+
+
+def test_a_folder_started_in_the_same_run_can_be_shared(tmp_path: Path):
+    root = git_init(tmp_path / "shop")
+    done = CliRunner().invoke(app, [
+        "init", "--start", f"{API}=python", "--start", f"{COMMON}=python", "--shared", COMMON, "--service-docs",
+        "--yes", "--code-owner", "@dev", "--no-seamspec", "--path", str(root),
+    ])  # fmt: skip
+    assert done.exit_code == 0, done.output
+    state = State.load(root)
+    assert state.projects_listed == [API, COMMON] and state.projects_shared == [COMMON]
+    assert (root / API / "SPEC.md").is_file() and not (root / COMMON / "SPEC.md").exists()
+
+
+# --- seamspec/hygiene-adr-index@3 ---------------------------------------------------------------------------------
+
+
+def _rule_passes(root: Path, version: int) -> bool:
+    rule = root / ".seamspec/tests/test_index.py"
+    make(root, {".seamspec/config.toml": 'mode = "enforced"\n'})
+    rule.parent.mkdir(exist_ok=True)
+    rule.write_text(TemplateStore().get(f"seamspec/hygiene-adr-index@{version}").render({}))
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "--noconftest", "-p", "no:cacheprovider", str(rule)],
+                          cwd=root, capture_output=True, text=True, check=False)  # fmt: skip
+    return done.returncode == 0
+
+
+def test_the_index_rule_leaves_shared_packages_out_and_replaces_the_one_that_doesnt(tmp_path: Path):
+    root = layout(tmp_path)
+    _set_up(root, projects=[API, BILLING], shared=[COMMON], service_docs=True)
+    assert not _rule_passes(root, 2) and _rule_passes(root, 3)
+    (root / API / "docs/adr/README.md").unlink()
+    assert not _rule_passes(root, 3)  # a service's own index is still asked for
+    asks = ssc.outgrown(root, "adr-index", [API, COMMON], [f"{API}/docs/adr"], 2, [COMMON])
+    assert asks == f"asks for an ADR index in {COMMON}/, a shared package"
+    assert ssc.outgrown(root, "adr-index", [API], [f"{API}/docs/adr"], 2) is None  # @2 still covers it: nothing asked

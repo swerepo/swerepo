@@ -188,6 +188,20 @@ class State:
         return [] if projects is None else [str(p) for p in projects.get("listed", [])]
 
     @property
+    def projects_shared(self) -> list[str]:
+        """The listed projects any other may use (`[projects] shared`, `--shared`): packages, with CI jobs but no
+        ADRs, spec or progress of their own (ADR-20261223-8c26). One no longer listed doesn't count."""
+        projects = self.doc.get("projects")
+        shared = [] if projects is None else [str(p) for p in projects.get("shared", [])]
+        return [p for p in self.projects_listed if p in shared]
+
+    @property
+    def services_listed(self) -> list[str]:
+        """The listed projects that aren't shared packages."""
+        shared = self.projects_shared
+        return [p for p in self.projects_listed if p not in shared]
+
+    @property
     def project_inputs(self) -> dict[str, dict[str, Any]]:
         """What each listed project's CI jobs were rendered from (`[projects.inputs."<folder>"]`: python, install,
         lint, linters), so `update` can rebuild them (review: Copilot on PR #8)."""
@@ -229,7 +243,7 @@ class State:
         if not self.service_docs:
             return {}
         adopted = self.project_adopted
-        return {p: f"{p}/{adopted.get(p, {}).get('adr_dir') or 'docs/adr'}" for p in self.projects_listed}
+        return {p: f"{p}/{adopted.get(p, {}).get('adr_dir') or 'docs/adr'}" for p in self.services_listed}
 
     def own_service_adr_dirs(self) -> set[str]:
         """The listed projects' ADR folders that are their own (`[projects.adopted."<project>"] adr_dir`),
@@ -457,6 +471,17 @@ class State:
         array = tomlkit.array()
         array.extend(check_path(folder, key="projects.listed") for folder in folders)
         self._table("projects")["listed"] = array
+
+    def set_projects_shared(self, folders: list[str]) -> None:
+        """Record the listed projects any other may use (`[projects] shared`); none removes the key."""
+        _text_list(folders, key="projects.shared")
+        table = self._table("projects")
+        if not folders:
+            table.pop("shared", None)
+            return
+        array = tomlkit.array()
+        array.extend(check_path(folder, key="projects.shared") for folder in folders)
+        table["shared"] = array
 
     def set_services_folder(self, folder: str) -> None:
         """Record where services go (`[projects] services_folder`): `.`, or a folder inside the repository."""
@@ -709,7 +734,7 @@ def _validate(doc: TOMLDocument, running: str = __version__) -> None:
     for folder, values in inputs.items():
         check_path(folder, key="projects.inputs")
         _check_project_inputs(folder, values)
-    for key in ("ignore", "listed", "not_covered"):
+    for key in ("ignore", "listed", "shared", "not_covered"):
         folders = projects.get(key, [])
         if not isinstance(folders, list):
             raise StateError(f"projects.{key}: must be a list of folders")

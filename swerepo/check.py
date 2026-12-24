@@ -16,7 +16,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from swerepo import __version__, branches, ci, github, merge, privacy, rebuild, reminder, standard
+from swerepo import __version__, boundaries, branches, ci, github, merge, privacy, rebuild, reminder, standard
 from swerepo import seamspec_component as ssc
 from swerepo import spec as specs
 from swerepo.blocks import file_fingerprint, inside
@@ -307,6 +307,7 @@ def _docs(ctx: Context) -> list[Finding]:
     found.append(_spec(ctx))
     found.extend(_service_docs(ctx))
     found.extend(_grown_services(ctx))
+    found.extend(_boundaries(ctx))
 
     changelog = d.documents.get("changelog")
     if not changelog:
@@ -1074,7 +1075,8 @@ def _grown_services(ctx: Context) -> list[Finding]:
     state = ctx.state
     if state is None or "docs" not in state.components or state.service_docs_recorded is not None:
         return []
-    python = _covered_below(ctx, state.projects_not_covered)  # Go and Rust too (ADR-20261208-4d3b)
+    # Go and Rust too (ADR-20261208-4d3b); a shared package has no docs of its own (ADR-20261223-8c26)
+    python = _covered_below(ctx, [*state.projects_not_covered, *state.projects_shared])
     if not python:
         return []
     projects = ",".join(dict.fromkeys([*state.projects_listed, *python]))
@@ -1083,6 +1085,41 @@ def _grown_services(ctx: Context) -> list[Finding]:
     message = (f"{', '.join(python)} {what}: {fix} gives each its own ADRs, spec and progress "
                "(swerepo init --only docs --no-service-docs if they share the root's)")  # fmt: skip
     return [_missing("docs", "docs.services", message, blocking=False, fix=fix)]
+
+
+def _boundaries(ctx: Context) -> list[Finding]:
+    """Rule 14 where files can tell: which listed project (or the root's) uses another's code, declared in a manifest
+    or a Go import (ADR-20261223-8c26, change B). A warning, never a failure: `hygiene/service-boundaries` is there for
+    a team that wants it enforced."""
+    c, state = "docs", ctx.state
+    if state is None:
+        return []
+    listed, shared = state.projects_listed, state.projects_shared
+    projects = [*(["."] if any(p.path == "." for p in ctx.detection.projects) else []), *listed]
+    if len(projects) < 2:
+        return []
+    crossings = boundaries.crossings(ctx.root, projects, shared, ctx.detection.files)
+    if not crossings:
+        return [_ok(c, "docs.boundaries", f"no project uses another's code ({len(projects)} projects)"
+                                          if not shared else "projects use only shared packages' code")]  # fmt: skip
+    found = []
+    for project in dict.fromkeys(crossing.project for crossing in crossings):
+        own = [crossing for crossing in crossings if crossing.project == project]
+        others = ", ".join("the root's project" if x.other == "." else x.other for x in own)
+        name = "the root's project" if project == "." else project
+        if project in shared:
+            fix = f"move what {name} needs of {others} into a shared package"
+            message = f"{name} is a shared package, and uses {others} ({own[0].where})"
+        else:
+            fix = "move what they share into a shared package"
+            message = f"{name} uses the code of {others} ({own[0].where})"
+            record = [x.other for x in own if x.other != "."]
+            if record:
+                fix += f", or if {' and '.join(record)} is one, record it: swerepo init --shared "
+                fix += ",".join(dict.fromkeys([*shared, *record]))
+        item = "docs.boundaries" if project == "." else f"docs.boundaries.{project}"
+        found.append(_missing(c, item, f"{message}: {fix}", own[0].where, blocking=False, fix=fix))
+    return found
 
 
 def _seamspec_excluded(ctx: Context, linters: set[str]) -> Finding:
@@ -1775,7 +1812,8 @@ def _seamspec_rules(ctx: Context) -> list[Finding]:
         item, label = f"seamspec.hygiene.{rule.name}", f"hygiene/{rule.name}"
         listed = ctx.state.projects_listed if ctx.state else []
         older = ledger.older(rule) if status == "locked" else None
-        why = ssc.outgrown(ctx.root, rule.name, listed, services, older[2]) if older else None
+        shared = ctx.state.projects_shared if ctx.state and ctx.state.service_docs else []
+        why = ssc.outgrown(ctx.root, rule.name, listed, services, older[2], shared) if older else None
         if older and why and (older[1] is None or older[1].status == "PROPOSED"):  # PR #40; P11-D05; P12-D14
             then = (f"@{rule.version} ({older[1].id}) waiting for seamspec review to replace it" if older[1] else
                     f"swerepo init --only seamspec proposes @{rule.version} to replace it")  # fmt: skip

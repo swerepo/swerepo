@@ -240,6 +240,8 @@ PROTECTED_HELP = ("github: the branch pull requests merge into, then release bra
                   "is on it.")  # fmt: skip
 ON_PUSH_HELP = "github: Copilot reviews every push, and merges wait for its review of the latest commit."
 SERVICE_DOCS_HELP = "docs: each listed project keeps its own ADRs (docs/adr/) and SPEC.md."
+SHARED_HELP = ("Monorepo: packages any project may use, comma-separated: listed like --projects, with no ADRs or spec "
+               "of their own.")  # fmt: skip
 START_HELP = ("Start a project first: python, go or rust at the root, or FOLDER=STACK in a folder (repeatable), or "
               "none.")  # fmt: skip
 GO_MODULE_HELP = "With --start: the Go module path of the root, or the prefix of the Go folders started."
@@ -519,6 +521,7 @@ def init(
     projects: Annotated[
         str | None, typer.Option("--projects", help="Monorepo: project folders with CI jobs, comma-separated.")
     ] = None,
+    shared: Annotated[str | None, typer.Option("--shared", help=SHARED_HELP)] = None,
     start_specs: Annotated[list[str] | None, typer.Option("--start", help=START_HELP)] = None,
     go_module: Annotated[str | None, typer.Option("--go-module", help=GO_MODULE_HELP)] = None,
     with_governance: Annotated[
@@ -567,6 +570,7 @@ def init(
         ctx.args,
         only=only,
         projects=projects,
+        shared=shared,
         start_specs=start_specs,
         go_module=go_module,
         with_governance=with_governance,
@@ -622,6 +626,7 @@ def _init(
     services_folder: str | None = None,
     command: str = "init",
     service: _Service | None = None,
+    shared: str | None = None,
 ) -> None:
     """`init`, and `add service` with its own branch (`branch`, offered only from `only_from`), its own pull request
     and records (`service`); `after`: lines printed after the summary."""
@@ -632,8 +637,10 @@ def _init(
         components, skipped = _selection(only, extra)
         # each as `init._listed_projects` reads it: `core/` is `core` (review P12-F12)
         listed = [p.strip().strip("/") for p in projects.split(",") if p.strip()] if projects is not None else None
+        packages = [p.strip().strip("/") for p in shared.split(",") if p.strip()] if shared is not None else None
         chosen = resolve_components(components, skipped)
-        if menu and interactive and not dry_run and not start_specs and not listed and _menu_applies(path, chosen):
+        asked_none = not start_specs and not listed and not packages
+        if menu and interactive and not dry_run and asked_none and _menu_applies(path, chosen):
             answers = _start_menu(
                 path, asks_docs="docs" in chosen
             )  # change F, points 18 to 24: the answers become flags
@@ -645,7 +652,10 @@ def _init(
                                          f"{equals}"]  # fmt: skip
         steps = _plan_starts(path, start_specs, go_module, resolve_components(components, skipped))
         to_start = [step for step in steps if not step.exists]
+        new = {step.start.folder for step in to_start}
         listed, listed_after = _start_listed(path, listed, steps)
+        if listed_after is not None:  # a shared package is listed too (ADR-20261223-8c26)
+            listed_after = list(dict.fromkeys([*listed_after, *(packages or [])]))
         if to_start:  # before any branch or starter: what `init` would refuse once they exist (review P12-F02)
             _check_started(path, steps, listed_after, service_docs, resolve_components(components, skipped))
         options: dict[str, Any] = {
@@ -653,6 +663,7 @@ def _init(
             "skip": skipped,
             "with_governance": with_governance,
             "projects": listed,
+            "shared": [p for p in packages if p not in new] if packages is not None else None,  # those there already
             "mode": mode,
             "code_owner": code_owner,
             "copilot_review": copilot_review,
@@ -689,7 +700,8 @@ def _init(
                 asked["lint"] = _ask_lint()
             if plan.contact_question:
                 asked["contact"] = _ask_contact(path.resolve())
-            if _docs_question(path, plan, to_start, listed_after, service_docs):
+            services_after = [p for p in listed_after or [] if p not in (packages or _recorded_shared(path))]
+            if _docs_question(path, plan, to_start, services_after, service_docs):
                 service_docs = typer.confirm("Give each service its own ADRs and spec?", default=False)
             elif plan.service_docs_question:  # review P10-D, change A: asked once, default no
                 asked["service_docs"] = typer.confirm("Give each service its own ADRs and spec?", default=False)
@@ -716,7 +728,7 @@ def _init(
                 plan = make_plan(path, **options)
         started: list[starting.Started] = []
         if to_start:  # change F: the starters under the one yes, then the plan against the projects they made
-            options["service_docs"] = service_docs
+            options["service_docs"], options["shared"] = service_docs, packages
             plan, started = _start_projects(path, steps, options, listed_after, setup, interactive=interactive,
                                             yes=yes, dry_run=dry_run, as_json=as_json)  # fmt: skip
         if not as_json:
@@ -974,6 +986,14 @@ def _start_listed(path: Path, listed: list[str] | None, steps: list) -> tuple[li
     before = list(dict.fromkeys([*base, *there]))
     after = list(dict.fromkeys([*before, *folders]))
     return (before if listed is not None or there else None), after
+
+
+def _recorded_shared(path: Path) -> list[str]:
+    try:
+        state = State.load(path.resolve())
+    except StateError:
+        return []
+    return state.projects_shared if state else []
 
 
 def _docs_question(path: Path, plan, to_start: list, listed_after: list[str] | None, given: bool | None) -> bool:

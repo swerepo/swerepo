@@ -484,9 +484,9 @@ def _adr_index_finding(root: Path):
     return [f for f in run_check(root).findings if f.item == "seamspec.hygiene.adr-index"]
 
 
-def test_a_locked_adr_index_at_1_is_replaced_by_2_once_services_have_indexes(monorepo: Path, tmp_path, monkeypatch):
-    """PR #40 review: @1 checks only the root's index. With service docs on, init proposes @2 and asks SeamSpec to
-    supersede @1 with it (the person approves the swap in seamspec review); check says @1 doesn't cover the services
+def test_a_locked_adr_index_at_1_is_replaced_once_services_have_indexes(monorepo: Path, tmp_path, monkeypatch):
+    """PR #40 review: @1 checks only the root's index. With service docs on, init proposes the latest and asks SeamSpec
+    to supersede @1 with it (the person approves the swap in seamspec review); check says @1 doesn't cover the services
     meanwhile. @1's own test is never touched."""
     fake = FakeSeamspec(tmp_path / "fake-seamspec", monkeypatch)
     _docs(monorepo)
@@ -504,7 +504,7 @@ def test_a_locked_adr_index_at_1_is_replaced_by_2_once_services_have_indexes(mon
     assert len(asked) == 1 and asked[0][:4] == ["supersede", "inv_0001aaaa", "--request", "--replacement"]
     assert asked[0][4] in ids
     bodies = [json.loads(c["body"]) for c in fake.calls() if c["args"][:1] == ["propose"]]
-    body = [b for b in bodies if b["origin_ref"] == "swerepo:hygiene/adr-index@2"]
+    body = [b for b in bodies if b["origin_ref"] == "swerepo:hygiene/adr-index@3"]
     assert len(body) == 1 and "**/*.md" in body[0]["scope_paths"]
     assert (monorepo / ".seamspec/tests/test_inv_0001aaaa.py").read_text() == before
     # nothing proposed or asked twice while @2 waits; check names it
