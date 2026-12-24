@@ -36,7 +36,7 @@ TYPECHECK_CHOICES = ("ty", "pyright", "mypy", "none")  # `[ci] typecheck` (ADR-2
 # `[github]`'s true-or-false settings; `copilot_advisory` from Phase 10 (review P10-D01 point 4)
 GITHUB_FLAGS = ("applied", "copilot_review", "copilot_review_on_push", "copilot_advisory")
 # The hygiene rules SWERepo proposes as SeamSpec rules (spec §6.8, ADR-20261124-cd64).
-HYGIENE_RULES = ("privacy", "adr-index", "changelog", "ci-tests")
+HYGIENE_RULES = ("privacy", "adr-index", "changelog", "ci-tests", "service-boundaries", "charts")
 # `[adopted]` keys that name a repository-relative path: two folders and the spec file (ADR-20261124-4d76).
 ADOPTED_PATHS = ("adr_dir", "progress_dir", "spec")
 # a listed project's own conventions, relative to the project (`[projects.adopted."<project>"]`, review P10-D03)

@@ -1,0 +1,32 @@
+{
+  "schema_version": "1",
+  "id": "inv_73907857",
+  "title": "SWERepo never deploys: nothing it ships or writes installs a chart or reaches a cluster",
+  "assertion": "No file in the `swerepo` package holds a command that deploys or signs in to deploy (`helm install`, `upgrade`, `uninstall`, `rollback`, `push` or `registry login`; `helmfile`; any mention of `kubectl`; `kustomize build`; `argocd`; `flux reconcile` or `bootstrap`; `docker login` or `push`, each also with options before the verb and written as a Python list; a KUBECONFIG; any `azure/`, `aws-actions/` or `google-github-actions/` action), read as text,, and neither does any file `swerepo init --only ci,deploy --projects --charts --yes` writes. The `charts` job it writes uses no secret or token, asks for no permissions, uses no action but `actions/checkout`, and doesn't keep its credentials. `swerepo --help` lists no `deploy`, `release` or `publish` command.",
+  "scope": {
+    "paths": [
+      "swerepo/"
+    ],
+    "tags": []
+  },
+  "status": "LOCKED",
+  "origin": {
+    "type": "manual",
+    "text": "ADR-20261223-8c26, change D, from the rules table of design review P13-D: SWERepo checks charts and starts them, and the team's own pipeline deploys. The owner accepted the design on 2026-12-23. Strengthened after SeamSpec's reviewer read it (2026-12-23).",
+    "ref": "ADR-20261223-8c26"
+  },
+  "verification": {
+    "runner": "pytest",
+    "harness_path": ".seamspec/tests/test_inv_73907857.py",
+    "harness_sha256": "2f8149074298538f22f6346f4f2c6771cb569fb4b5a5ab0c5e15f4804e524dc3",
+    "assertion_sha256": "6fcd4bebca92688d46683e779edd7c184cf919dcfd7b60ff91c4d04b4bc8e20e"
+  },
+  "adr_id": null,
+  "created_at": "2026-12-24T02:08:49.884275Z",
+  "approved_at": "2026-12-24T02:42:50.362623Z",
+  "approved_by": "Vamshidhar Pandrapagada <25401978+vamshidhar-pandrapagada@users.noreply.github.com>",
+  "superseded_by": null,
+  "status_reason": null,
+  "decided_via": "terminal",
+  "critical": true
+}

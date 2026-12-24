@@ -1809,7 +1809,7 @@ def _seamspec_rules(ctx: Context) -> list[Finding]:
         services = (ssc.indexed_services(ctx.root, list(ctx.state.service_adr_dirs().values()),
                                          ctx.state.own_service_adr_dirs()) if ctx.state else [])  # fmt: skip
         if rule.component not in chosen or (
-            status == "missing" and not ssc.applies(ctx.root, rule.name, adr_dir, services)
+            status == "missing" and not ssc.applies(ctx.root, rule.name, adr_dir, services, ctx.detection.files)
         ):
             continue  # no subject here yet: init wouldn't propose it either (review P7-F06)
         item, label = f"seamspec.hygiene.{rule.name}", f"hygiene/{rule.name}"

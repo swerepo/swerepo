@@ -244,6 +244,8 @@ SHARED_HELP = ("Monorepo: packages any project may use, comma-separated: listed 
                "of their own.")  # fmt: skip
 OBSERVABILITY_HELP = ("docs: docs/OBSERVABILITY.md, how every service reports traces, metrics and logs, and a runbook "
                       "for debugging with them.")  # fmt: skip
+CHART_HELP = "With the deploy component: service or cron (a scheduled job) gives it a Helm chart; none: not deployed."
+CHART_ANSWERS = ("service", "cron", "none")
 CHARTS_HELP = ("deploy: the projects deployed with Helm, comma-separated: FOLDER, or FOLDER=cron for a scheduled job; "
                ". is the root. Each gets a starter chart unless it has one; the others are recorded as not "
                "deployed.")  # fmt: skip
@@ -646,6 +648,7 @@ def _init(
     observability: bool | None = None,
     charts: str | None = None,
     helm: str | None = None,
+    chart: tuple[str, str | None] | None = None,
 ) -> None:
     """`init`, and `add service` with its own branch (`branch`, offered only from `only_from`), its own pull request
     and records (`service`); `after`: lines printed after the summary."""
@@ -766,6 +769,7 @@ def _init(
             options["service_docs"], options["shared"] = service_docs, packages
             options["charts"] = wanted if wanted is not None else options["charts"]
             options["helm"] = helm
+            options |= _service_chart(chart)
             options["started"] = [step.start.folder for step in to_start if step.start.stack == "python"]
             plan, started = _start_projects(path, steps, options, listed_after, setup, interactive=interactive,
                                             yes=yes, dry_run=dry_run, as_json=as_json)  # fmt: skip
@@ -920,6 +924,15 @@ def _parse_charts(text: str | None, skipped: list[str]) -> dict[str, str] | None
         return deploy.parse(text)
     except ValueError as error:
         raise UsageError(str(error)) from error
+
+
+def _service_chart(chart: tuple[str, str | None] | None) -> dict[str, Any]:
+    """`add service`'s answer for its new service, as `make_plan` takes it: only that service's (change E.1)."""
+    if chart is None:
+        return {}
+    project, kind = chart
+    return {"deploy_alone": True, "charts": {project: kind} if kind in ("service", "cron") else None,
+            "not_deployed": [project] if kind == "none" else None}  # fmt: skip
 
 
 def _check_charts(
@@ -1684,6 +1697,7 @@ def add_service(
         bool | None, typer.Option("--service-docs/--no-service-docs", help=SERVICE_DOCS_HELP)
     ] = None,
     go_module: Annotated[str | None, typer.Option("--go-module", help=GO_MODULE_HELP)] = None,
+    chart: Annotated[str | None, typer.Option("--chart", help=CHART_HELP)] = None,
     dry_run: Annotated[bool, typer.Option("--dry-run", help="Print the plan and stop.")] = False,
     yes: Annotated[bool, typer.Option("--yes", help="Apply without asking (for scripts).")] = False,
     as_json: Annotated[bool, typer.Option("--json", help="Print one JSON result instead of text.")] = False,
@@ -1705,6 +1719,15 @@ def add_service(
         asks = "docs" in state.components and service_docs is None and state.service_docs_recorded is None
         if asks and interactive and not dry_run:  # only with docs, whose files it changes (review P12-F08)
             service_docs = typer.confirm("Give each service its own ADRs and spec?", default=True)  # P12-D18.2
+        deploys = "deploy" in state.components
+        if chart is not None and chart not in CHART_ANSWERS:
+            raise UsageError(f"--chart {chart}: one of {', '.join(CHART_ANSWERS)}")
+        if chart is not None and not deploys:
+            raise UsageError("--chart needs the deploy component, which this repository doesn't have: "
+                             f"swerepo init --charts {target} once the service is there")  # fmt: skip
+        if deploys and chart is None and interactive and not dry_run:
+            typer.echo("Is it deployed with Helm? service, cron (a scheduled job), or none (not deployed)")
+            chart = _ask_one(f"  {target}", CHART_ANSWERS, "service")
         default = _default_branch(path)
         protected = branches.protected_branches(default, _recorded_protected(path))
     except (UsageError, starting.StartError) as error:
@@ -1720,7 +1743,7 @@ def add_service(
         copilot_advisory=None, service_docs=service_docs, typecheck=None, typecheck_enforce=False,
         changelog_fragments=None, protected_branches=None, adopt=None, editors=None, apply_github=False,
         dry_run=dry_run, yes=yes, as_json=as_json, path=path, branch=f"add-service-{slug}", only_from=protected,
-        menu=False, services_folder=recorded_folder, command="add service", service=service,
+        menu=False, services_folder=recorded_folder, command="add service", service=service, chart=(target, chart),
     )  # fmt: skip
 
 

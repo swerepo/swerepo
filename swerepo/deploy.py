@@ -171,6 +171,59 @@ def commands(charts: dict[str, Chart]) -> list[tuple[str, list[str]]]:
     return found
 
 
+# What makes a chart keep state, and an opt-out of a check, as its templates say it (ADR-20261223-8c26, change D.8)
+_COMMENT = re.compile(r"\{\{-?\s*/\*.*?\*/\s*-?\}\}|(?:^|(?<=\s))#[^\n]*", re.DOTALL | re.MULTILINE)
+_STATEFUL = re.compile(
+    r"^\s*(?:-\s+)?(?:kind:\s*[\"']?(PersistentVolumeClaim|StatefulSet)\b|(volumeClaimTemplates)\s*:)", re.MULTILINE
+)
+_OPT_OUT = re.compile(r"ignore-check\.kube-linter\.io/[\w-]+")
+_KEY = re.compile(r"^( *(?:- +)*)[\"']?([\w./-]+)[\"']?\s*:(?:\s+(.*))?$")
+_ON = re.compile(r"^[\"']?(?:true|yes|on)[\"']?$", re.IGNORECASE)
+_FLOW_ON = re.compile(r"\benabled[\"']?\s*:\s*(?:true|yes|on)\b", re.IGNORECASE)
+
+
+def chart_texts(files: Iterable[str], chart: str, values: Iterable[str] = ()) -> list[str]:
+    """A chart's YAML files and templates among `files`, vendored charts included, and its recorded values files."""
+    own = {path for path in files if path.startswith(f"{chart}/") and path.endswith((".yaml", ".yml", ".tpl"))}
+    return sorted(own | (set(files) & set(values)))
+
+
+def needs_adr(texts: Iterable[str]) -> dict[str, int]:
+    """What in a chart's files needs an ADR when it is new, each with how often it is there: stored state, and a check
+    of kube-linter's opted out of. Comments don't count; values are read by their indentation."""
+    found: dict[str, int] = {}
+    on: set[str] = set()
+    for raw in texts:
+        text = _COMMENT.sub("", raw)
+        for match in _STATEFUL.finditer(text):
+            name = f"a {match[1]}" if match[1] else match[2]
+            found[name] = found.get(name, 0) + 1
+        for name in _OPT_OUT.findall(text):
+            found[name] = found.get(name, 0) + 1
+        on |= _persistence(text)
+    return {**found, **{f"{path} turned on": 1 for path in on}}
+
+
+def _persistence(text: str) -> set[str]:
+    """The keys, by their path, that turn storage on: an `enabled: true` under a key named `persistence`."""
+    found: set[str] = set()
+    above: list[tuple[int, str]] = []
+    for line in text.splitlines():
+        match = _KEY.match(line.rstrip())
+        if match is None:
+            continue
+        indent, key, value = len(match[1]), match[2], (match[3] or "").strip()
+        while above and above[-1][0] >= indent:
+            above.pop()
+        names = [name for _, name in above] + [key]
+        if "persistence" in names[:-1] and key == "enabled" and _ON.match(value):
+            found.add(".".join(names))
+        elif "persistence" in names and value.startswith("{") and _FLOW_ON.search(value):
+            found.add(".".join([*names, "enabled"]))
+        above.append((indent, key))
+    return found
+
+
 def problem(root: Path, project: str, chart: Chart) -> str | None:
     """Why a recorded chart can't be used: a path that isn't safe to write into a workflow, or one that leads out of
     the repository, links followed. The path itself is never repeated."""

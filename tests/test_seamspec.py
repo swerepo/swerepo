@@ -36,6 +36,7 @@ TODAY = datetime.date(2026, 11, 24)
 PYPROJECT = '[project]\nname = "app"\nrequires-python = ">=3.12"\n[dependency-groups]\ndev = ["pytest", "ruff"]\n'
 STORE = TemplateStore()
 SKIP_SEAMSPEC = ("seamspec",)
+DEFAULT_RULES = ("privacy", "adr-index", "changelog", "ci-tests")  # what a repository with one project gets
 
 
 @pytest.fixture
@@ -92,7 +93,7 @@ class TestSetUp:
         assert all("--accept-auto-run" not in call["args"] for call in fake.calls())
         assert "seamspec" in State.load(repo).components
         proposals = [json.loads(call["body"]) for call in fake.calls() if call["args"][:1] == ["propose"]]
-        assert {p["origin_ref"] for p in proposals} == {rule.origin_ref for rule in ssc.HYGIENE.values()}
+        assert {p["origin_ref"] for p in proposals} == {ssc.HYGIENE[name].origin_ref for name in DEFAULT_RULES}
         assert fake.ran("verify") == [["verify", *[a for i in ids for a in ("--proposed", i)]]]
 
     def test_not_installed_says_how_and_never_installs(self, repo: Path):
@@ -229,7 +230,8 @@ class TestBundledRules:
         set_up_seamspec(repo)
         folder = repo / ".seamspec" / "tests"
         folder.mkdir(parents=True)
-        for name, rule in ssc.HYGIENE.items():
+        for name in DEFAULT_RULES:  # Phase 13's two need services and charts: tests/test_phase13_hygiene.py
+            rule = ssc.HYGIENE[name]
             (folder / f"test_hygiene_{name.replace('-', '_')}.py").write_text(STORE.get(rule.template).render({}))
         commit(repo, "the rules")  # the privacy rule reads tracked files
         done = run_rules(repo, folder)

@@ -17,11 +17,11 @@ from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
-from swerepo import standard
+from swerepo import deploy, standard
 from swerepo.check import MISSING, NOT_CHOSEN, OK, UNKNOWN, Finding, UsageError
 from swerepo.detect import cargo_member_folders
 from swerepo.fingerprint import fingerprint
-from swerepo.state import DEFAULT_EXEMPT_AUTHORS
+from swerepo.state import DEFAULT_EXEMPT_AUTHORS, FILE_NAME, State, StateError
 
 if TYPE_CHECKING:
     from swerepo.check import Context
@@ -413,6 +413,55 @@ def _only_commits_by(ctx: Context, merge_base: str, base: str, author: str) -> b
     return names is not None and all(name == author for name in names.splitlines() if name)
 
 
+def _charts(ctx: Context, merge_base: str, changes, adr: bool, adr_in, ok, missing) -> list[Finding]:
+    """A chart that starts to keep state, or opts out of a check, needs an ADR (ADR-20261223-8c26, change D.8): each
+    recorded chart now against the same project's at the merge base. The root's ADR folder satisfies any; a service's
+    own only a chart that service alone uses. A change of what kube-linter requires, other than SWERepo's own, too."""
+    state = ctx.state
+    if state is None:
+        return []
+    found = []
+    services = state.service_adr_dirs()
+    users: dict[str, list[str]] = {}
+    for project, chart in state.charts.items():
+        users.setdefault(chart.path, []).append(project)
+    try:
+        earlier = State.parse(ctx.git("show", f"{merge_base}:{FILE_NAME}") or "").charts if users else {}
+    except StateError:
+        earlier = {}
+    for path, projects in users.items():
+        values = [name for project in projects for name in state.charts[project].values]
+        old = next((earlier[project] for project in projects if project in earlier), state.charts[projects[0]])
+        folders = (f"{path}/", f"{old.path}/")
+        if old.path == path and not any(p.startswith(folders) or p in values for _, p in changes):
+            continue
+        listing = (ctx.git("ls-tree", "-r", "-z", "--name-only", merge_base) or "").split("\0")
+        base = [ctx.git("show", f"{merge_base}:{name}") or ""
+                for name in deploy.chart_texts(listing, old.path, [*old.values, *values])]  # fmt: skip
+        now = [ctx.read(name) or "" for name in deploy.chart_texts(ctx.detection.files, path, values)]
+        before = deploy.needs_adr(base)
+        new = [name for name, count in deploy.needs_adr(now).items() if count > before.get(name, 0)]
+        if not new:
+            continue
+        project = projects[0]
+        item = "pr.deploy" if project == "." else f"pr.deploy.{project}"
+        scoped = len(projects) == 1 and project in services
+        message = f"{path} now has {', '.join(new)}"
+        if adr or (scoped and adr_in(services[project])):
+            found.append(ok(item, f"{message}, with an ADR", path))
+        else:
+            fix = f"record an ADR (swerepo adr new, or swerepo adr new --scope {project})" if scoped else ADR
+            found.append(missing(item, f"{message}: it needs an ADR", path, fix))
+    record = state.files().get(deploy.KUBE_LINTER)
+    if record is not None and deploy.KUBE_LINTER in [p for _, p in changes]:
+        text = ctx.read(deploy.KUBE_LINTER)
+        if text is None or fingerprint(text) != record.written:  # SWERepo's own change isn't one
+            item, message = "pr.deploy.checks", f"what every chart must have changed ({deploy.KUBE_LINTER})"
+            found.append(ok(item, f"{message}, with an ADR", deploy.KUBE_LINTER) if adr else
+                         missing(item, f"{message}: it needs an ADR", deploy.KUBE_LINTER, ADR))  # fmt: skip
+    return found
+
+
 def pr_findings(
     ctx: Context, *, base: str, author: str | None, skip_progress: bool, skip_label: str | None = None
 ) -> list[Finding]:
@@ -494,6 +543,8 @@ def pr_findings(
     for project in state.projects_listed if state else []:
         own = project in services and adr_in(services[project])
         found.extend(_new_dependencies(ctx, merge_base, project, adr_changed or own, ok, missing, project in services))
+
+    found.extend(_charts(ctx, merge_base, changes, adr_changed, adr_in, ok, missing))
 
     recorded = state.files() if state else {}
     workflows = []

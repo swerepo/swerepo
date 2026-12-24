@@ -99,6 +99,7 @@ class _Deploy:
     starters: list[str] = field(default_factory=list)  # projects whose chart SWERepo writes in this run
     actions: list[Action] = field(default_factory=list)
     ask: dict[str, tuple[str, deploy.Found]] = field(default_factory=dict)  # `Plan.deploy_ask`
+    undecided: list[str] = field(default_factory=list)  # neither deployed nor recorded as not
 
 
 @dataclass
@@ -487,6 +488,7 @@ class _Context:
     # component runs, and `--helm` (ADR-20261223-8c26, change D)
     charts: dict[str, Chart] = field(default_factory=dict)
     charts_changed: bool = False
+    undecided: list[str] = field(default_factory=list)  # the projects neither deployed nor recorded as not
     deploying: bool = False
     charts_update: bool = False  # an update brought ci along: the chart tools' pins move, and nothing else of ci
     helm: str | None = None
@@ -3228,11 +3230,12 @@ def _seamspec(
 
 
 def _deploy_choice(
-    ctx: _Context, charts: dict[str, str] | None, paths: dict[str, str], not_deployed: list[str]
+    ctx: _Context, charts: dict[str, str] | None, paths: dict[str, str], not_deployed: list[str], alone: bool = False
 ) -> _Deploy:
     """Which projects are deployed after this run, and with which chart (ADR-20261223-8c26, change D.2 to D.4): the
     recorded ones, those `--charts` or a terminal named, and outside `update` those whose chart is there to be found.
-    With an answer given, the rest are recorded as not deployed, unless one has a chart nobody named."""
+    With an answer given, the rest are recorded as not deployed, unless one has a chart nobody named; `alone`: the
+    answer is only about the projects it names (`add service`), and the rest stay as they are."""
     c, state = "deploy", ctx.state
     deployable = deploy.projects(ctx.root, ctx.listed, ctx.shared, ctx.detection.files)
     for project in charts or {}:
@@ -3273,13 +3276,13 @@ def _deploy_choice(
         ctx.terminal and not paths
     ):  # --charts in a terminal: only which chart is a project's own, where that isn't clear
         result.ask = {p: ((charts or {})[p], found[p]) for p in unclear}
-    if charts is not None:
+    if charts is not None and not alone:
         rest = [p for p in left if not found[p].matches]
         result.not_deployed += rest
         if rest:
             names = ", ".join(deploy.named(p) for p in rest)
             result.actions.append(Action(c, NOTE, None, f"recorded as not deployed: {names}"))
-    elif not ctx.update:
+    elif not ctx.update and not alone:
         if ctx.terminal:
             result.ask = {p: (_asked_kind(ctx, p, found[p], deployable), found[p]) for p in left}
         for project in left:
@@ -3287,6 +3290,7 @@ def _deploy_choice(
                 result.charts[project] = _adopted(result, project, path, deploy.kind_of(ctx.root, path))
     for project in deployable:
         if project not in result.charts and project not in result.not_deployed:
+            result.undecided.append(project)
             result.actions.append(Action(c, NOTE, None, _undecided(project, found[project])))
     return result
 
@@ -3436,6 +3440,14 @@ def _hygiene_applies(ctx: _Context, plan: Plan, name: str, adr_dir: str) -> bool
     subject = {"changelog": "CHANGELOG.md", "ci-tests": standard.CI_WORKFLOW}
     if name in subject and subject[name] in created:
         return True
+    if name == "service-boundaries":  # Phase 13's two as this run leaves things, not as the files are now
+        return ssc.boundaries_hold(ctx.root, ctx.listed, ctx.shared, ctx.detection.files)
+    if name == "charts":
+        ours = next((a for a in plan.actions if a.path == standard.CI_WORKFLOW and a.content is not None), None)
+        workflow = (
+            ours.content if ours else ctx.read(standard.CI_WORKFLOW) if ctx.exists(standard.CI_WORKFLOW) else None
+        )
+        return not ctx.undecided and ssc.charts_hold(ctx.root, ctx.charts, workflow, ctx.state)
     return ssc.applies(ctx.root, name, adr_dir)
 
 
@@ -3541,6 +3553,7 @@ def make_plan(
     chart_paths: dict[str, str] | None = None,
     not_deployed: list[str] | None = None,
     helm: str | None = None,
+    deploy_alone: bool = False,
 ) -> Plan:
     """What `swerepo init` would do. Writes nothing. `lint`: "kept" or "gradual" when other linters are found
     (spec §6.3); `contact`: "github", "placeholder" or an email address for SECURITY.md (ADR-20261122-a48e).
@@ -3566,7 +3579,8 @@ def make_plan(
     (`--observability`, change C); `started`: the projects SWERepo started in this run; `charts`: the projects
     deployed with Helm, each `service` or `cron` (`--charts`, change D), the rest recorded as not deployed;
     `chart_paths` and `not_deployed`: a terminal's answers, the folder of a project's chart and what isn't deployed;
-    `helm`: the major version of Helm CI renders the charts with, `4` or `3` (`--helm`)."""
+    `helm`: the major version of Helm CI renders the charts with, `4` or `3` (`--helm`); `deploy_alone`: those answers
+    are only about the projects they name."""
     call = dict(locals())
     state_for_seamspec = _load_quietly(root)
     recorded_components = state_for_seamspec.components if state_for_seamspec else []
@@ -3687,9 +3701,16 @@ def make_plan(
     computed.update(_service_wording(docs_on, found_spec.name))  # review P10-D, change A.5
     computed.update(_design_wording(_several_projects(detection, ctx.listed), found_spec.name))  # P13-D, change A
     computed["runbooks"] = ", ".join(f"`{Path(runbook).name}`" for runbook in standard.runbooks(ctx.observability))
-    chosen_deploy = _deploy_choice(ctx, charts, chart_paths or {}, not_deployed or []) if ctx.deploying else None
+    chosen_deploy = (
+        _deploy_choice(ctx, charts, chart_paths or {}, not_deployed or [], deploy_alone) if ctx.deploying else None
+    )
     recorded_charts = state.charts if state and "deploy" in state.components else {}
     ctx.charts = chosen_deploy.charts if chosen_deploy else _usable_charts(ctx, recorded_charts)
+    if chosen_deploy is not None:
+        ctx.undecided = chosen_deploy.undecided
+    elif recorded_charts and state is not None:
+        projects_now = deploy.projects(ctx.root, ctx.listed, ctx.shared, ctx.detection.files)
+        ctx.undecided = [p for p in projects_now if p not in recorded_charts and p not in state.not_deployed]
     ctx.charts_changed = deploy.commands(ctx.charts) != deploy.commands(recorded_charts)
     computed["commands"] = with_charts(computed["commands"], ctx.charts)
     computed["deploy_review"] = (
@@ -3736,6 +3757,9 @@ def make_plan(
     plan.observability = observability
     if chosen_deploy is not None:
         plan.deploy, plan.deploy_ask = chosen_deploy, chosen_deploy.ask
+        for project in chosen_deploy.undecided if deploy_alone else []:  # `add service` without an answer (E.1)
+            plan.before_merge.append(f"say whether {project} is deployed: swerepo init --charts {project} (or "
+                                     f"{project}=cron), or not_deployed under [deploy] in {FILE_NAME}")  # fmt: skip
     plan.projects_listed = listed if projects is not None else None
     plan.projects_shared = ctx.shared if projects is not None else None
     recorded_docs = state.service_docs_recorded if state else None

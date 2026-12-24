@@ -1,0 +1,39 @@
+{
+  "schema_version": "1",
+  "id": "inv_7152ab34",
+  "title": "The deploy component is opt-in: a repository that never asked for it gets nothing of it",
+  "assertion": "In a repository with two services and a Helm chart already in `charts/api`, `swerepo init --yes --projects services/api,services/web` records no `deploy` component, table or chart tool, writes no `charts` job (its workflow is `ci/workflow@5` or `@6`), no `.github/swerepo/kube-linter.yaml` and no chart, names Helm and kube-linter in no file it creates or edits, and leaves the existing chart as it was. `swerepo check` reports no `deploy` item, and a second `init --yes` and an `update --yes` change nothing. With SeamSpec set up too, `check` names SWERepo's other hygiene rules and not `hygiene/charts`. Tried without a terminal's questions. `swerepo init --yes --charts services/api` then adds the `charts` job.",
+  "scope": {
+    "paths": [
+      "swerepo/init.py",
+      "swerepo/check.py",
+      "swerepo/cli.py",
+      "swerepo/state.py",
+      "swerepo/standard.py",
+      "swerepo/deploy.py",
+      "swerepo/ci.py",
+      "swerepo/seamspec_component.py"
+    ],
+    "tags": []
+  },
+  "status": "LOCKED",
+  "origin": {
+    "type": "manual",
+    "text": "ADR-20261223-8c26, change D.1, from the rules table of design review P13-D: a repository without deploy is unchanged by it. The owner accepted the design on 2026-12-23. Strengthened after SeamSpec's reviewer read it (2026-12-23).",
+    "ref": "ADR-20261223-8c26"
+  },
+  "verification": {
+    "runner": "pytest",
+    "harness_path": ".seamspec/tests/test_inv_7152ab34.py",
+    "harness_sha256": "08fabdc9a1c738a7a43f59bda4fa57199c379af190e44befbcafa3733ced1611",
+    "assertion_sha256": "f29b9d07f749fe82f1927b90a39afb37a80f07feef22bb6e6438564ee1d84b32"
+  },
+  "adr_id": null,
+  "created_at": "2026-12-24T02:08:50.044019Z",
+  "approved_at": "2026-12-24T02:43:14.215137Z",
+  "approved_by": "Vamshidhar Pandrapagada <25401978+vamshidhar-pandrapagada@users.noreply.github.com>",
+  "superseded_by": null,
+  "status_reason": null,
+  "decided_via": "terminal",
+  "critical": false
+}
