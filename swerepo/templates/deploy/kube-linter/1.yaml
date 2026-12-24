@@ -1,0 +1,35 @@
+# Written by SWERepo (ADR-20261223-8c26): what the `charts` job in swerepo-ci.yml requires of every chart. `swerepo
+# update` keeps it current. An exception belongs on the object in the chart, with its reason, never here:
+#   annotations: {ignore-check.kube-linter.io/no-liveness-probe: "a migration, it runs once and exits"}
+checks:
+  doNotAutoAddDefaults: true
+  include:
+    - cpu-requests-and-limits
+    - memory-requests-and-limits
+    - no-liveness-probe
+    - no-readiness-probe
+    - run-as-non-root
+customChecks:
+  # kube-linter's own two miss a container that sets only one half
+  - name: cpu-requests-and-limits
+    description: every container sets a CPU request and a CPU limit
+    remediation: Set resources.requests.cpu and resources.limits.cpu, from what the service uses under real load.
+    template: cpu-requirements
+    scope:
+      objectKinds:
+        - DeploymentLike
+    params:
+      requirementsType: any
+      lowerBoundMillis: 0
+      upperBoundMillis: 0
+  - name: memory-requests-and-limits
+    description: every container sets a memory request and a memory limit
+    remediation: Set resources.requests.memory and resources.limits.memory, from what the service uses under real load.
+    template: memory-requirements
+    scope:
+      objectKinds:
+        - DeploymentLike
+    params:
+      requirementsType: any
+      lowerBoundMB: 0
+      upperBoundMB: 0

@@ -142,6 +142,35 @@ def chart_name(name: str) -> str:
     return plain[:53].rstrip("-")
 
 
+KUBE_LINTER = ".github/swerepo/kube-linter.yaml"  # what the `charts` job requires; SWERepo keeps it current
+TOOLS = ("helm", "kube-linter")  # what AGENTS.md's chart commands run
+_PROBES = "no-liveness-probe,no-readiness-probe"
+
+
+def checks(charts: dict[str, Chart]) -> list[ci.ChartCheck]:
+    """The charts as the `charts` job checks them, each once: one that serves several projects is a service when any
+    of them is, and enforced when any is."""
+    found: dict[str, ci.ChartCheck] = {}
+    for chart in charts.values():
+        before = found.get(chart.path)
+        kind = SERVICE if before is not None and before.kind == SERVICE else chart.kind
+        values = tuple(dict.fromkeys([*(before.values if before else ()), *chart.values]))
+        enforce = chart.enforce or bool(before and before.enforce)
+        found[chart.path] = ci.ChartCheck(chart.path, kind, enforce, values)
+    return list(found.values())
+
+
+def commands(charts: dict[str, Chart]) -> list[tuple[str, list[str]]]:
+    """Each chart and the commands that check it on a person's machine, for AGENTS.md: with its own values, as the job
+    does first."""
+    found = []
+    for check in checks(charts):
+        skip = f" --exclude {_PROBES}" if check.kind == CRON else ""
+        found.append((check.path, [f"helm lint --strict {check.path}",
+                                   f"kube-linter lint --config {KUBE_LINTER}{skip} {check.path}"]))  # fmt: skip
+    return found
+
+
 def problem(root: Path, project: str, chart: Chart) -> str | None:
     """Why a recorded chart can't be used: a path that isn't safe to write into a workflow, or one that leads out of
     the repository, links followed. The path itself is never repeated."""

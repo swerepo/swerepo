@@ -42,7 +42,7 @@ SWEREPO_OWN_CHECKOUT = "uv run --locked swerepo"
 BASE_JOBS = ("lint", "test", "test-macos", "workflow-audit", "seamspec", "dependency-review")
 SHARED_JOBS = ("workflow-audit", "seamspec", "dependency-review")  # every workflow@5 has these
 # names a project's jobs may never take
-FIXED_JOBS = frozenset({*BASE_JOBS, "typecheck", "governance", "copilot-review", "ci-ok"})
+FIXED_JOBS = frozenset({*BASE_JOBS, "typecheck", "governance", "copilot-review", "charts", "ci-ok"})
 # Kept linters in CI, each told to skip locked SeamSpec tests on its command line (spec §6.3).
 KEPT_LINT = {
     "black": "black --check --extend-exclude '\\.seamspec' .",
@@ -143,6 +143,25 @@ TOOL_PINS = {
     "ruff": "0.17.6", "pytest": "9.2.0", "pytest-xdist": "3.8.0", "mypy": "2.4.1", "pyright": "1.1.414", "ty": "1.3.0",
 }  # fmt: skip
 TYPECHECKERS = ("ty", "pyright", "mypy")
+# The `charts` job's tools: each version SWERepo has pinned, with its Linux download's SHA-256 by processor, the newest
+# last (ADR-20261223-8c26, change D.5). A released version stays here: its workflow is rebuilt from it.
+CHART_TOOLS = {
+    "helm": {
+        "3.22.2": {"amd64": "ceb5ab7ba9f8e973a79c23fe68b5932dbf4f943cb2de0679aaf54e68794a9ffd",
+                   "arm64": "1206981b10ab2ec836a94c9b9041712baf465d58bf89841d57366d4e04c80e7d"},
+        "4.3.3": {"amd64": "6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656",
+                  "arm64": "4df87b2eb63600185b960efb3eb16524e4cc50a0165555943639fae4ca462637"},
+    },
+    "kubeconform": {
+        "0.8.0": {"amd64": "9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883",
+                  "arm64": "1f53fc8e81258197a35e8603054162a5af1de8c5af13746c71ab680d9534ed87"},
+    },
+    "kube-linter": {
+        "0.8.3": {"amd64": "1a6d8419b11971372971fdbc22682b684ebfb7cf1c39591662d1b6ca736c41df",
+                  "arm64": "802e1b09eabd08f6f0a060a6b8ab2bf7bc7e6bf4f673bb2692303704c84b3e22"},
+    },
+}  # fmt: skip
+HELM_MAJORS = ("4", "3")  # `--helm`: the major version that deploys; 4 unless someone says
 # A pip project's requirement files CI installs: the runtime one, then the first development one found (P11-D03)
 RUNTIME_REQUIREMENTS = "requirements.txt"
 DEV_REQUIREMENTS = ("requirements-dev.txt", "dev-requirements.txt", "requirements-test.txt", "requirements/dev.txt")
@@ -1025,6 +1044,41 @@ class Project:
         return self.cargo_root or self.folder
 
 
+def chart_tool(name: str, recorded: str | None = None, *, major: str | None = None, newest: bool = False) -> str:
+    """A chart tool's version: the recorded one while SWERepo knows it, moved to the newest of its own major by
+    `newest` (an update); Helm's `major` when given."""
+    known = list(CHART_TOOLS[name])
+    if name == "helm":
+        wanted = major or (recorded.split(".")[0] if recorded else HELM_MAJORS[0])
+        known = [v for v in known if v.split(".")[0] == wanted] or known
+    return recorded if recorded in known and not newest else known[-1]
+
+
+@dataclass(frozen=True)
+class ChartCheck:
+    """One chart as the `charts` job checks it: its folder, `service` or `cron`, whether its problems fail the job, and
+    values files kept outside it. Written into the workflow as one line of plain words."""
+
+    path: str
+    kind: str
+    enforce: bool
+    values: tuple[str, ...] = ()
+
+    @property
+    def line(self) -> str:
+        return " ".join([self.path, self.kind, "enforce" if self.enforce else "warn", *self.values])
+
+    @classmethod
+    def from_line(cls, line: str) -> ChartCheck:
+        """The chart from its line. Raises ValueError for one standard 1 doesn't write."""
+        path, kind, enforce, *values = line.split(" ")
+        if kind not in ("service", "cron") or enforce not in ("enforce", "warn"):
+            raise ValueError("a chart's line isn't one standard 1 writes")
+        if not all(valid_folder(name) for name in (path, *values)):
+            raise ValueError("a chart's path isn't one standard 1 writes")
+        return cls(path, kind, enforce == "enforce", tuple(values))
+
+
 @dataclass
 class Inputs:
     """What swerepo-ci.yml is rendered from (recorded in `.swerepo.toml` so `update` can rebuild it)."""
@@ -1054,6 +1108,9 @@ class Inputs:
     seamspec_project: str = ""  # the listed project the rootless seamspec job installs (review P11-D13)
     # From workflow@6 (ADR-20261208-4d3b): the root's project when it is Go or Rust, not Python
     root_other: Project | None = None
+    # From workflow@7 (ADR-20261223-8c26): the Helm charts checked, and the versions of the tools that check them
+    charts: list[ChartCheck] = field(default_factory=list)
+    chart_tools: dict[str, str] = field(default_factory=dict)
 
     @property
     def root_project(self) -> Project:
@@ -1090,7 +1147,7 @@ class Inputs:
             names += [f"lint-{project.job}", f"test-{project.job}"]
             names += [f"test-macos-{project.job}"] if not self.root else []
             names += [f"typecheck-{project.job}"] if self.typecheck and project.stack == "python" else []
-        return names
+        return [*names, *(["charts"] if self.charts else [])]
 
     def macos_jobs(self) -> list[str]:
         """The macOS jobs, by name: the root's, or each listed project's without one. Never told by the `test-macos-`
@@ -1273,6 +1330,8 @@ PYTHON_WORKFLOW = 5  # the newest workflow a Python-only repository is given (AD
 
 
 def workflow_version(inputs: Inputs) -> int:
+    if inputs.charts:
+        return 7
     return 6 if inputs.stacks - {"python"} else PYTHON_WORKFLOW
 
 
@@ -1689,6 +1748,8 @@ def _render_v5(store: TemplateStore, template: Template, inputs: Inputs) -> str:
         raise TemplateError("a workflow without a root project needs listed projects (review P11-D02)")
     if version < 6 and inputs.stacks - {"python"}:
         raise TemplateError(f"{template.id} has no Go or Rust jobs: they come with ci/workflow@6")
+    if version < 7 and inputs.charts:
+        raise TemplateError(f"{template.id} has no charts job: it comes with ci/workflow@7")
     names = inputs.job_names()
     if len(set(names)) != len(names):
         raise TemplateError("two jobs would have the same name")
@@ -1704,6 +1765,8 @@ def _render_v5(store: TemplateStore, template: Template, inputs: Inputs) -> str:
             jobs.append(_fragment(store, "job-copilot-review", version, {"protected": " ".join(inputs.protected)}))
     for project in inputs.projects:
         jobs += _render_project_jobs(store, version, inputs, project, f"-{project.job}")
+    if inputs.charts:
+        jobs.append(_fragment(store, "job-charts", version, _chart_values(inputs)))
     return template.render(
         {
             "default_branch": inputs.default_branch,
@@ -1717,6 +1780,18 @@ def _render_v5(store: TemplateStore, template: Template, inputs: Inputs) -> str:
             "macos_jobs": json.dumps(inputs.macos_jobs(), separators=(",", ":")),
         }
     )
+
+
+def _chart_values(inputs: Inputs) -> dict[str, str]:
+    """The `charts` job's values: a line for each chart, and each tool's version and sums."""
+    values = {"charts": "\n".join(f"            {chart.line}" for chart in inputs.charts)}
+    for tool, versions in CHART_TOOLS.items():
+        version, name = inputs.chart_tools.get(tool, ""), tool.replace("-", "_")
+        if version not in versions:
+            raise TemplateError(f"{tool} {version or '(no version)'}: not one SWERepo has pinned")
+        values |= {name: version, f"{name}_amd64": versions[version]["amd64"],
+                   f"{name}_arm64": versions[version]["arm64"]}  # fmt: skip
+    return values
 
 
 def settings_version(dropped_errors: bool) -> int:

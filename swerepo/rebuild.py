@@ -58,6 +58,15 @@ def workflow_inputs(inputs: ci.Inputs) -> dict[str, str]:
             if inputs.root_other is not None
             else {}
         ),
+        # workflow@7's (ADR-20261223-8c26): the charts it checks and the tools' versions, only with charts
+        **(
+            {
+                "charts": json.dumps([chart.line for chart in inputs.charts], separators=(",", ":")),
+                **{tool: version for tool, version in inputs.chart_tools.items()},
+            }
+            if inputs.charts
+            else {}
+        ),
     }
 
 
@@ -95,12 +104,17 @@ def workflow_from(inputs: Mapping[str, str]) -> ci.Inputs:
     args, project = inputs.get("typecheck_args", ""), inputs.get("seamspec_project", "")
     if args not in ("", ".") or (project and project not in [p.folder for p in projects]):
         raise ValueError("a workflow's inputs aren't ones standard 1 writes")
+    lines = json.loads(inputs.get("charts", "[]"))
+    if not isinstance(lines, list) or not all(isinstance(line, str) for line in lines):
+        raise ValueError("a workflow's charts aren't ones standard 1 writes")
+    charts = [ci.ChartCheck.from_line(line) for line in lines]
+    tools = {tool: inputs[tool] for tool in ci.CHART_TOOLS} if charts else {}
     return ci.Inputs(
         inputs["default_branch"], inputs["install"], python, inputs["lint"],
         _listed(inputs["linters"]), inputs["swerepo"], inputs["seamspec"], projects,
         inputs["copilot_review"] == "true", _listed(inputs.get("protected", "")),
         inputs.get("copilot_advisory", "false") == "true", root == "true", checker, pin,
-        _true(inputs, "typecheck_advisory"), _true(inputs, "typecheck_add"), args, project, other,
+        _true(inputs, "typecheck_advisory"), _true(inputs, "typecheck_add"), args, project, other, charts, tools,
     )  # fmt: skip
 
 

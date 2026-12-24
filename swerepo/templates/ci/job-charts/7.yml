@@ -1,0 +1,138 @@
+  # Every Helm chart, with its own values and then with each environment's: linted, rendered, compared with Kubernetes'
+  # own schemas, then checked for limits, probes and a user that isn't root (ADR-20261223-8c26). It deploys nothing.
+  charts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      # Downloaded from each project and checked against the sum pinned here, with no third-party action.
+      - name: install Helm, kubeconform and kube-linter
+        run: |
+          set -eu
+          case "$(uname -m)" in
+            x86_64)
+              helm="linux-amd64 @@helm_amd64@@"
+              kubeconform="linux-amd64 @@kubeconform_amd64@@"
+              linter="linux @@kube_linter_amd64@@"
+              ;;
+            aarch64)
+              helm="linux-arm64 @@helm_arm64@@"
+              kubeconform="linux-arm64 @@kubeconform_arm64@@"
+              linter="linux_arm64 @@kube_linter_arm64@@"
+              ;;
+            *)
+              echo "::error::no pinned chart tools for this runner's processor ($(uname -m))"
+              exit 1
+              ;;
+          esac
+          bin="$RUNNER_TEMP/chart-tools"
+          mkdir -p "$bin"
+          cd "$bin"
+          fetch() {
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o "$1" "$2"
+            echo "$3  $1" | sha256sum -c -
+          }
+          fetch helm.tar.gz "https://get.helm.sh/helm-v@@helm@@-${helm% *}.tar.gz" "${helm#* }"
+          fetch kubeconform.tar.gz "https://github.com/yannh/kubeconform/releases/download/v@@kubeconform@@/kubeconform-${kubeconform% *}.tar.gz" "${kubeconform#* }"
+          fetch kube-linter.tar.gz "https://github.com/stackrox/kube-linter/releases/download/v@@kube_linter@@/kube-linter-${linter% *}.tar.gz" "${linter#* }"
+          tar -xzf helm.tar.gz --strip-components=1 "${helm% *}/helm"
+          tar -xzf kubeconform.tar.gz kubeconform
+          tar -xzf kube-linter.tar.gz kube-linter
+          echo "$bin" >> "$GITHUB_PATH"
+      - name: check every chart
+        env:
+          # each chart's folder, service or cron, whether its problems fail the job, and its other values files
+          CHARTS: |
+@@charts@@
+          KUBERNETES: "1.37.3"
+          SCHEMAS: "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/d1c4696e4196b30341bd6831f1eaead0585ce936/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}.json"
+          # Kubernetes' own API groups: an unknown kind in one is a misspelling; in any other it is a custom resource
+          BUILT_IN: >-
+            admission admissionregistration apidiscovery authentication authorization certificates coordination
+            discovery events flowcontrol.apiserver imagepolicy internal.apiserver lifecycle networking node
+            rbac.authorization resource scheduling storage storagemigration
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          work="$(mktemp -d)"
+          export HELM_REPOSITORY_CONFIG="$work/repositories.yaml" HELM_REPOSITORY_CACHE="$work/cache"
+          failed=0
+
+          report() {
+            if [ "$enforce" = enforce ]; then
+              failed=1
+              echo "::error file=$chart/Chart.yaml,title=charts::$chart: $1"
+            else
+              echo "::warning file=$chart/Chart.yaml,title=charts::$chart: $1"
+            fi
+          }
+
+          # The charts this one needs, when they aren't in its charts/ folder. Helm downloads only from repositories it
+          # was told about, so each one Chart.lock names is added first.
+          dependencies() {
+            local needed url number=0
+            needed="$(helm dependency list "$chart")" || return 1
+            grep -qE '(missing|wrong version)[[:space:]]*$' <<< "$needed" || return 0
+            if [ -f "$chart/Chart.lock" ]; then
+              while read -r url; do
+                [ -n "$url" ] || continue
+                number=$((number + 1))
+                helm repo add "repository-$number" "$url" || return 1
+              done <<< "$(sed -nE 's/^[ -]*repository: *"?(https:[^" ]+)"?.*$/\1/p' "$chart/Chart.lock" | sort -u)"
+            fi
+            helm dependency build "$chart"
+          }
+
+          # $1: the values' name; the rest: Helm's own arguments for them
+          check() {
+            local label="$1" valid=1 wrong line
+            shift
+            echo "--- $label"
+            helm lint --strict --kube-version "$KUBERNETES" "$chart" "$@" \
+              || report "helm lint --strict fails with $label"
+            if ! helm template check "$chart" --kube-version "$KUBERNETES" "$@" > "$work/objects.yaml"; then
+              report "Helm can't render it with $label"
+              return 0
+            fi
+            kubeconform -strict -ignore-missing-schemas -verbose -output json -kubernetes-version "$KUBERNETES" \
+              -schema-location "$SCHEMAS" "$work/objects.yaml" > "$work/schemas.json" || valid=0
+            wrong="$(jq -r --arg built_in "$BUILT_IN" '
+              ($built_in | split(" ") | map(. + ".k8s.io")) as $own
+              | .resources[]
+              | (.version | if contains("/") then split("/")[0] else "" end) as $group
+              | if .status == "statusValid" then empty
+                elif .status != "statusSkipped" then "\(.kind) \(.name): \(.msg | sub("^problem validating schema.*? with \\S+ *"; "") | gsub("\\s+"; " "))"
+                elif ($group | contains(".") | not) or any($own[]; . == $group) then
+                  "\(.kind) \(.name): Kubernetes has no kind \(.kind) in \(.version)"
+                else empty end' "$work/schemas.json")" || wrong="kubeconform's answer can't be read"
+            if [ -n "$wrong" ]; then
+              while IFS= read -r line; do report "$line (with $label)"; done <<< "$wrong"
+            elif [ "$valid" = 0 ]; then
+              report "kubeconform fails with $label"
+            fi
+            kube-linter lint --fail-if-no-objects-found --config .github/swerepo/kube-linter.yaml \
+              ${probes:+--exclude "$probes"} - < "$work/objects.yaml" \
+              || report "kube-linter finds problems with $label: they are in this job's log"
+          }
+
+          while read -r chart kind enforce files; do
+            [ -n "$chart" ] || continue
+            echo "=== $chart ($kind)"
+            probes=""
+            [ "$kind" != cron ] || probes="no-liveness-probe,no-readiness-probe"
+            if [ ! -f "$chart/Chart.yaml" ]; then
+              report "there is no Chart.yaml in this folder"
+              continue
+            fi
+            if ! dependencies; then
+              report "the charts it depends on can't be downloaded: a repository with a login or an alias (@name) can't be reached from here"
+              continue
+            fi
+            check values.yaml
+            for file in "$chart"/values-*.yaml $files; do
+              check "$file" --values "$file"
+            done
+          done <<< "$CHARTS"
+          exit "$failed"

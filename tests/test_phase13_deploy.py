@@ -188,7 +188,7 @@ def test_an_existing_chart_is_adopted_and_only_recorded(shop: Path):
     commit(shop, "charts")
     plan = make_plan(shop, only=["deploy"])  # found, so no --charts needed
     assert {a.path for a in plan.actions if a.verb == ADOPT} == {"charts/api", "deploy/helm/nightly"}
-    assert not [a for a in plan.actions if a.component == "deploy" and a.verb == CREATE]
+    assert [a.path for a in plan.actions if a.component == "deploy" and a.verb == CREATE] == [deploy.KUBE_LINTER]
     apply(plan, shop)
     assert table(shop)["charts"] == {
         API: {"path": "charts/api", "kind": "service", "enforce": False},

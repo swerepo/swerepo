@@ -24,7 +24,7 @@ from swerepo.commands import uv_run_tools
 from swerepo.detect import Detection, detect
 from swerepo.fingerprint import HASH, HTML, BlockError, comment_style, find_block, fingerprint
 from swerepo.render import TemplateError, TemplateStore, parse_id
-from swerepo.state import COMPONENTS, FILE_NAME, OPT_IN, Record, State, StateError
+from swerepo.state import COMPONENTS, FILE_NAME, OPT_IN, Chart, Record, State, StateError
 
 OK, MISSING, CHANGED, OUTDATED, UNKNOWN, NOT_CHOSEN = "ok", "missing", "changed", "outdated", "unknown", "not-chosen"
 SYMBOL = {OK: "✓", MISSING: "✗", CHANGED: "~", OUTDATED: "↑", UNKNOWN: "?", NOT_CHOSEN: "–"}
@@ -2025,6 +2025,29 @@ def _without_comments(text: str | None) -> str:
     return "\n".join(lines)
 
 
+def _charts_job(ctx: Context, charts: dict[str, Chart]) -> Finding:
+    """The `charts` job is in swerepo-ci.yml, `ci-ok` waits for it, and it checks each recorded chart as recorded."""
+    c, item, path = "deploy", "deploy.job", standard.CI_WORKFLOW
+    fix = "swerepo update --only ci,deploy"
+    text = ctx.read(path)
+    if text is None:
+        message = f"nothing checks the charts: {path} is missing"
+        return _missing(c, item, message, path, fix="swerepo init --only ci,deploy")
+    jobs = workflow_jobs(text)
+    if "charts" not in jobs:
+        return _missing(c, item, f"{path} has no charts job: nothing checks the charts ({fix})", path, fix=fix)
+    if "charts" not in jobs.get("ci-ok", []):
+        return _missing(
+            c, item, "ci-ok doesn't wait for charts: a broken chart wouldn't block a merge", path, fix=CI_OK
+        )
+    lines = {line.strip() for line in job_blocks(text)["charts"].splitlines()}
+    behind = [check.path for check in deploy.checks(charts) if check.line not in lines]
+    if behind:
+        message = f"the charts job doesn't check {', '.join(behind)} as {FILE_NAME} records ({fix})"
+        return _missing(c, item, message, path, fix=fix)
+    return _ok(c, item, "the charts job checks every chart", path)
+
+
 def _deploy(ctx: Context) -> list[Finding]:
     """What is deployed with Helm (ADR-20261223-8c26, change D.7): each chart is there, every project is deployed or
     recorded as not, and which charts' problems still only warn. A chart's content is the `charts` job's work."""
@@ -2057,10 +2080,17 @@ def _deploy(ctx: Context) -> list[Finding]:
         found.append(_missing(c, "deploy.undecided", message, FILE_NAME, blocking=False, fix=fix))
     elif not charts:
         found.append(_ok(c, "deploy.undecided", "every project is recorded as not deployed", FILE_NAME))
+    if charts:
+        found.append(_charts_job(ctx, charts))
+    lacking = [tool for tool in deploy.TOOLS if charts and ctx.local and shutil.which(tool) is None]
+    if lacking:
+        fix = f"install {' and '.join(lacking)}"
+        message = f"{' and '.join(lacking)} not on this machine's PATH: AGENTS.md's chart commands need {fix[8:]}"
+        found.append(_missing(c, "deploy.tools", message, blocking=False, fix=fix))
     warning = [p for p, chart in charts.items() if not chart.enforce]
     if warning:
         fix = (f"once the charts job shows no problem, set enforce = true in {FILE_NAME}, then run swerepo update "
-               "--only deploy")  # fmt: skip
+               "--only ci,deploy")  # fmt: skip
         message = f"chart problems only warn for {', '.join(deploy.named(p) for p in warning)}: {fix}"
         found.append(_missing(c, "deploy.enforce", message, FILE_NAME, blocking=False, fix=fix))
     return found

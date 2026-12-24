@@ -247,6 +247,9 @@ OBSERVABILITY_HELP = ("docs: docs/OBSERVABILITY.md, how every service reports tr
 CHARTS_HELP = ("deploy: the projects deployed with Helm, comma-separated: FOLDER, or FOLDER=cron for a scheduled job; "
                ". is the root. Each gets a starter chart unless it has one; the others are recorded as not "
                "deployed.")  # fmt: skip
+HELM_HELP = (
+    "deploy: the major version of Helm CI checks the charts with, the one you deploy with: 4 (the default) or 3."
+)
 START_HELP = ("Start a project first: python, go or rust at the root, or FOLDER=STACK in a folder (repeatable), or "
               "none.")  # fmt: skip
 GO_MODULE_HELP = "With --start: the Go module path of the root, or the prefix of the Go folders started."
@@ -561,6 +564,7 @@ def init(
     observability: Annotated[
         bool | None, typer.Option("--observability/--no-observability", help=OBSERVABILITY_HELP)
     ] = None,
+    helm: Annotated[str | None, typer.Option("--helm", help=HELM_HELP)] = None,
     protected_branches: Annotated[str | None, typer.Option("--protected-branches", help=PROTECTED_HELP)] = None,
     adopt: Annotated[
         list[str] | None,
@@ -581,6 +585,7 @@ def init(
         projects=projects,
         shared=shared,
         charts=charts,
+        helm=helm,
         start_specs=start_specs,
         go_module=go_module,
         with_governance=with_governance,
@@ -640,6 +645,7 @@ def _init(
     shared: str | None = None,
     observability: bool | None = None,
     charts: str | None = None,
+    helm: str | None = None,
 ) -> None:
     """`init`, and `add service` with its own branch (`branch`, offered only from `only_from`), its own pull request
     and records (`service`); `after`: lines printed after the summary."""
@@ -653,6 +659,8 @@ def _init(
         packages = [p.strip().strip("/") for p in shared.split(",") if p.strip()] if shared is not None else None
         chosen = resolve_components(components, skipped)
         wanted = _parse_charts(charts, skipped)
+        if helm not in (None, *ci.HELM_MAJORS):  # before anything starts
+            raise UsageError(f"--helm: one of {', '.join(ci.HELM_MAJORS)}")
         asked_none = not start_specs and not listed and not packages
         if menu and interactive and not dry_run and asked_none and _menu_applies(path, chosen):
             # change F, points 18 to 24: the answers become flags; Helm only where nobody chose components (Phase 13)
@@ -691,6 +699,7 @@ def _init(
             "typecheck_enforce": typecheck_enforce,
             "changelog_fragments": changelog_fragments,
             "observability": observability,
+            "helm": helm if wanted is None or any(p not in new for p in wanted) else None,
             # those there already; the started ones' once they exist
             "charts": {p: kind for p, kind in (wanted or {}).items() if p not in new} or None,
             "protected_branches": _parse_protected(protected_branches),
@@ -756,6 +765,7 @@ def _init(
         if to_start:  # change F: the starters under the one yes, then the plan against the projects they made
             options["service_docs"], options["shared"] = service_docs, packages
             options["charts"] = wanted if wanted is not None else options["charts"]
+            options["helm"] = helm
             options["started"] = [step.start.folder for step in to_start if step.start.stack == "python"]
             plan, started = _start_projects(path, steps, options, listed_after, setup, interactive=interactive,
                                             yes=yes, dry_run=dry_run, as_json=as_json)  # fmt: skip
@@ -1514,6 +1524,7 @@ def update(
     observability: Annotated[
         bool | None, typer.Option("--observability/--no-observability", help=OBSERVABILITY_HELP)
     ] = None,
+    helm: Annotated[str | None, typer.Option("--helm", help=HELM_HELP)] = None,
     as_json: Annotated[bool, typer.Option("--json", help="Print one JSON result instead of text.")] = False,
     path: Annotated[Path, typer.Option("--path", help="The repository to update.")] = Path("."),
 ) -> None:
@@ -1532,7 +1543,7 @@ def update(
                             service_docs=service_docs,  # change A
                             typecheck=typecheck, typecheck_enforce=typecheck_enforce,  # ADR-20261207-7a95
                             changelog_fragments=changelog_fragments,
-                            observability=observability)  # fmt: skip
+                            observability=observability, helm=helm)  # fmt: skip
     except UsageError as error:
         raise _fail(error, 2, "update") from error
     except InitError as error:
