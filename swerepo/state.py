@@ -366,6 +366,17 @@ class State:
         table["changelog"] = "fragments" if on else "file"
 
     @property
+    def observability(self) -> bool | None:
+        """`[docs] observability`: the telemetry contract and the debugging runbook (ADR-20261223-8c26, change C);
+        None until someone says."""
+        table = self.doc.get("docs")
+        value = table.get("observability") if table is not None else None
+        return value if isinstance(value, bool) else None
+
+    def set_observability(self, on: bool) -> None:
+        self._table("docs")["observability"] = bool(on)
+
+    @property
     def skip_progress_label(self) -> str | None:
         """`[pr] skip_progress_label`: a pull request with this label needs no progress entry; blank means unset
         (review P11-D04)."""
@@ -801,6 +812,8 @@ def _validate(doc: TOMLDocument, running: str = __version__) -> None:
     if "changelog" in docs_table and not (isinstance(docs_table["changelog"], str) if newer
                                           else docs_table["changelog"] in ("file", "fragments")):  # fmt: skip
         raise StateError('docs.changelog: "file" or "fragments"')
+    if "observability" in docs_table and not isinstance(docs_table["observability"], bool):
+        raise StateError("docs.observability: must be true or false")
     tools = data.get("tools", {})
     if not isinstance(tools, dict):
         raise StateError("tools: must be a table of versions")

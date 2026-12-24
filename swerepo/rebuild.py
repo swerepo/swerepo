@@ -104,9 +104,13 @@ def workflow_from(inputs: Mapping[str, str]) -> ci.Inputs:
     )  # fmt: skip
 
 
-def settings_block_inputs(*, ruff: bool, pytest: bool, ruff_line_length: str | None) -> dict[str, str]:
-    """The pyproject.toml settings block's inputs, as text."""
-    return {"ruff": _flag(ruff), "pytest": _flag(pytest), "ruff_line_length": ruff_line_length or ""}
+def settings_block_inputs(
+    *, ruff: bool, pytest: bool, ruff_line_length: str | None, dropped_errors: bool = False
+) -> dict[str, str]:
+    """The pyproject.toml settings block's inputs, as text; `dropped_errors` recorded only when on, so every earlier
+    record stays as it was."""
+    inputs = {"ruff": _flag(ruff), "pytest": _flag(pytest), "ruff_line_length": ruff_line_length or ""}
+    return {**inputs, "dropped_errors": "true"} if dropped_errors else inputs
 
 
 def github_inputs(settings: github.Settings) -> dict[str, str]:
@@ -199,9 +203,12 @@ def rebuild(store: TemplateStore, template_id: str, inputs: Mapping[str, str]) -
         if family == ci.WORKFLOW:
             return ci.render_workflow(store, workflow_from(inputs), version)[1]
         if family == ci.PYPROJECT:
+            strict = _true(inputs, "dropped_errors")
+            if version != ci.settings_version(strict):
+                return None
             block = ci.settings_block(
                 store, ruff=inputs["ruff"] == "true", pytest=inputs["pytest"] == "true",
-                ruff_line_length=inputs["ruff_line_length"] or None, version=version,
+                ruff_line_length=inputs["ruff_line_length"] or None, dropped_errors=strict,
             )  # fmt: skip
             return block[1] if block else None
         if github.is_builder(template_id):

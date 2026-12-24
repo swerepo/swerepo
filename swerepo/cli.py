@@ -242,6 +242,8 @@ ON_PUSH_HELP = "github: Copilot reviews every push, and merges wait for its revi
 SERVICE_DOCS_HELP = "docs: each listed project keeps its own ADRs (docs/adr/) and SPEC.md."
 SHARED_HELP = ("Monorepo: packages any project may use, comma-separated: listed like --projects, with no ADRs or spec "
                "of their own.")  # fmt: skip
+OBSERVABILITY_HELP = ("docs: docs/OBSERVABILITY.md, how every service reports traces, metrics and logs, and a runbook "
+                      "for debugging with them.")  # fmt: skip
 START_HELP = ("Start a project first: python, go or rust at the root, or FOLDER=STACK in a folder (repeatable), or "
               "none.")  # fmt: skip
 GO_MODULE_HELP = "With --start: the Go module path of the root, or the prefix of the Go folders started."
@@ -552,6 +554,9 @@ def init(
     changelog_fragments: Annotated[
         bool | None, typer.Option("--changelog-fragments/--no-changelog-fragments", help=FRAGMENTS_HELP)
     ] = None,
+    observability: Annotated[
+        bool | None, typer.Option("--observability/--no-observability", help=OBSERVABILITY_HELP)
+    ] = None,
     protected_branches: Annotated[str | None, typer.Option("--protected-branches", help=PROTECTED_HELP)] = None,
     adopt: Annotated[
         list[str] | None,
@@ -583,6 +588,7 @@ def init(
         typecheck=typecheck,
         typecheck_enforce=typecheck_enforce,
         changelog_fragments=changelog_fragments,
+        observability=observability,
         protected_branches=protected_branches,
         adopt=adopt,
         editors=editors,
@@ -627,6 +633,7 @@ def _init(
     command: str = "init",
     service: _Service | None = None,
     shared: str | None = None,
+    observability: bool | None = None,
 ) -> None:
     """`init`, and `add service` with its own branch (`branch`, offered only from `only_from`), its own pull request
     and records (`service`); `after`: lines printed after the summary."""
@@ -674,6 +681,7 @@ def _init(
             "typecheck": typecheck,
             "typecheck_enforce": typecheck_enforce,
             "changelog_fragments": changelog_fragments,
+            "observability": observability,
             "protected_branches": _parse_protected(protected_branches),
             "adopt": _parse_adopt(adopt),
             "terminal": interactive and not dry_run,
@@ -705,6 +713,9 @@ def _init(
                 service_docs = typer.confirm("Give each service its own ADRs and spec?", default=False)
             elif plan.service_docs_question:  # review P10-D, change A: asked once, default no
                 asked["service_docs"] = typer.confirm("Give each service its own ADRs and spec?", default=False)
+            docs_on = asked.get("service_docs", service_docs)
+            if observability is None and _observability_question(path, plan, docs_on):
+                asked["observability"] = typer.confirm(OBSERVABILITY_ASK, default=True)
             if plan.github_question:
                 refuse = lambda owner: code_owner_refusal(path, owner)  # noqa: E731
                 ask, teams = _owner_default(path, plan.github_ask)
@@ -729,6 +740,7 @@ def _init(
         started: list[starting.Started] = []
         if to_start:  # change F: the starters under the one yes, then the plan against the projects they made
             options["service_docs"], options["shared"] = service_docs, packages
+            options["started"] = [step.start.folder for step in to_start if step.start.stack == "python"]
             plan, started = _start_projects(path, steps, options, listed_after, setup, interactive=interactive,
                                             yes=yes, dry_run=dry_run, as_json=as_json)  # fmt: skip
         if not as_json:
@@ -994,6 +1006,20 @@ def _recorded_shared(path: Path) -> list[str]:
     except StateError:
         return []
     return state.projects_shared if state else []
+
+
+OBSERVABILITY_ASK = "Add an OpenTelemetry guide for the services, with a runbook for debugging by trace?"
+
+
+def _observability_question(path: Path, plan, service_docs: object) -> bool:
+    """Whether to offer observability: once, with service docs on or being turned on (ADR-20261223-8c26, change C)."""
+    try:
+        state = State.load(path.resolve())
+    except StateError:
+        return False
+    if "docs" not in plan.components or (state is not None and state.observability is not None):
+        return False
+    return bool(service_docs if service_docs is not None else state is not None and state.service_docs)
 
 
 def _docs_question(path: Path, plan, to_start: list, listed_after: list[str] | None, given: bool | None) -> bool:
@@ -1404,6 +1430,9 @@ def update(
     changelog_fragments: Annotated[
         bool | None, typer.Option("--changelog-fragments/--no-changelog-fragments", help=FRAGMENTS_HELP)
     ] = None,
+    observability: Annotated[
+        bool | None, typer.Option("--observability/--no-observability", help=OBSERVABILITY_HELP)
+    ] = None,
     as_json: Annotated[bool, typer.Option("--json", help="Print one JSON result instead of text.")] = False,
     path: Annotated[Path, typer.Option("--path", help="The repository to update.")] = Path("."),
 ) -> None:
@@ -1421,7 +1450,8 @@ def update(
                             copilot_advisory=copilot_advisory,  # review P10-D, change E
                             service_docs=service_docs,  # change A
                             typecheck=typecheck, typecheck_enforce=typecheck_enforce,  # ADR-20261207-7a95
-                            changelog_fragments=changelog_fragments)  # fmt: skip
+                            changelog_fragments=changelog_fragments,
+                            observability=observability)  # fmt: skip
     except UsageError as error:
         raise _fail(error, 2, "update") from error
     except InitError as error:

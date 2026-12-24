@@ -29,7 +29,8 @@ def terminal(monkeypatch):
 def test_the_menu_starts_a_monorepo_and_prints_the_command_it_equals(tmp_path, staged, terminal):  # noqa: F811
     root = tmp_path / "shop"
     root.mkdir()
-    answers = "\n".join(["2", "", "orders", "", "pay", "go", "", "", "", "y"]) + "\n"
+    # the last Enter before "Apply?": yes to the observability guide (ADR-20261223-8c26)
+    answers = "\n".join(["2", "", "orders", "", "pay", "go", "", "", "", "", "y"]) + "\n"
     done = CliRunner().invoke(app, ["init", "--path", str(root), *ONLY], input=answers)
     assert done.exit_code == 0, done.output
     equals = "swerepo init --start services/orders=python --start services/pay=go --go-module shop --service-docs"

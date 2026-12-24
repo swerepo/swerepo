@@ -43,6 +43,29 @@ RUNBOOKS = (
     "docs/agents/record-adr.md",
     "docs/agents/update-spec.md",
 )
+OBSERVABILITY = "docs/OBSERVABILITY.md"  # the telemetry contract, a starter (ADR-20261223-8c26, change C)
+TRACE_RUNBOOK = "docs/agents/debug-and-trace.md"  # with `[docs] observability` only
+
+
+def runbooks(observability: bool) -> tuple[str, ...]:
+    """The runbooks a repository has: debugging by trace only where it keeps the telemetry contract."""
+    return (*RUNBOOKS, TRACE_RUNBOOK) if observability else RUNBOOKS
+
+
+def telemetry_names(repository: str, projects: list[str]) -> dict[str, str]:
+    """Each project's `OTEL_SERVICE_NAME`: the last part of its folder, with the parts before it added while two would
+    share a name; the repository's name for the root (`.`). The charts use the same (review P13-D07)."""
+    names = {}
+    for project in projects:
+        parts = [repository] if project == "." else project.split("/")
+        others = [[repository] if other == "." else other.split("/") for other in projects if other != project]
+        length = 1
+        while length < len(parts) and any(other[-length:] == parts[-length:] for other in others):
+            length += 1
+        names[project] = "-".join(parts[-length:])
+    return names
+
+
 # Each editor's name, as init's plan and check's findings say it
 HOST_NAMES = {
     "claude": "Claude Code", "cursor": "Cursor", "vscode": "VS Code Copilot", "antigravity": "Antigravity",
@@ -63,13 +86,14 @@ COMMAND_DESCRIPTIONS = {
     "address-review": "Answer every review thread on the pull request, as the address-review runbook says",
     "record-adr": "Record a decision as an ADR, as the record-adr runbook says",
     "update-spec": "Update the spec for a change to behaviour, as the update-spec runbook says",
+    "debug-and-trace": "Find the cause of a failure across functions or services, as the debug-and-trace runbook says",
 }
 
 
-def editor_commands(hosts: list[str]) -> list[tuple[str, str, str]]:
+def editor_commands(hosts: list[str], observability: bool = False) -> list[tuple[str, str, str]]:
     """(host, runbook path, command path) for each chosen editor's command for each runbook, in the editors' order."""
     return [(host, runbook, EDITOR_COMMANDS[host].format(name=Path(runbook).stem))
-            for host in EDITOR_COMMANDS if host in hosts for runbook in RUNBOOKS]  # fmt: skip
+            for host in EDITOR_COMMANDS if host in hosts for runbook in runbooks(observability)]  # fmt: skip
 
 
 CI_WORKFLOW = ".github/workflows/swerepo-ci.yml"

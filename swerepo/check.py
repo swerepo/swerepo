@@ -308,6 +308,8 @@ def _docs(ctx: Context) -> list[Finding]:
     found.extend(_service_docs(ctx))
     found.extend(_grown_services(ctx))
     found.extend(_boundaries(ctx))
+    if ctx.state is not None and ctx.state.observability:
+        found.append(_present(ctx, c, "docs.observability", standard.OBSERVABILITY))
 
     changelog = d.documents.get("changelog")
     if not changelog:
@@ -451,7 +453,8 @@ def _agents(ctx: Context) -> list[Finding]:
         else:
             found.append(_missing(c, "agents.gemini", "GEMINI.md missing or doesn't point to AGENTS.md", "GEMINI.md"))
     found.extend(_agents_tools(ctx))
-    absent = [path for path in standard.RUNBOOKS if not ctx.exists(path)]
+    observability = bool(ctx.state and ctx.state.observability)
+    absent = [path for path in standard.runbooks(observability) if not ctx.exists(path)]
     if absent:
         names = ", ".join(Path(p).name for p in absent)
         found.append(_missing(c, "agents.runbooks", f"docs/agents/ runbooks missing: {names}", "docs/agents"))
@@ -464,7 +467,7 @@ def _agents(ctx: Context) -> list[Finding]:
 def _editor_commands(ctx: Context, hosts: list[str]) -> list[Finding]:
     """The chosen editors' commands for the runbooks (v0.4): starter files, so only whether they exist, and never
     blocking, since a repository set up before v0.4 has none until `init` writes them (review P11-D07)."""
-    commands = standard.editor_commands(hosts)
+    commands = standard.editor_commands(hosts, bool(ctx.state and ctx.state.observability))
     if not commands:
         return []
     absent = [path for _, _, path in commands if not ctx.exists(path)]
@@ -2102,6 +2105,9 @@ def _applicable(store: TemplateStore, component: str, name: str, record: Record,
     versions = store.versions(component, name)
     if f"{component}/{name}" == "security/gitignore":
         return [v for v in versions if v <= ci.gitignore_version(ctx.detection)]
+    if f"{component}/{name}" == ci.PYPROJECT:  # @2 only where SWERepo started the project (ADR-20261223-8c26)
+        strict = (record.inputs or {}).get("dropped_errors") == "true"
+        return [v for v in versions if v <= ci.settings_version(strict)]
     if f"{component}/{name}" == ci.WORKFLOW and record.inputs is not None:
         try:
             newest = ci.workflow_version(rebuild.workflow_from(record.inputs))

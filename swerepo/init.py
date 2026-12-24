@@ -127,6 +127,7 @@ class Plan:
     service_docs_question: bool = False  # asked in a terminal: --projects lists two or more, nothing given or recorded
     service_adopt: dict[str, str] = field(default_factory=dict)  # a project's own spec to record, relative to it
     service_adopt_adr: dict[str, str] = field(default_factory=dict)  # its own ADR folder, likewise (P10-F02)
+    observability: bool | None = None  # to record as `[docs] observability` (ADR-20261223-8c26, change C)
     projects_shared: list[str] | None = None  # to record as `[projects] shared` (ADR-20261223-8c26, change B)
     projects_listed: list[str] | None = None  # --projects, recorded as `[projects] listed` whichever component runs
     # GitHub's first refusal, in plain words (`github.Explained`, review P10-D02, P10-D09): read when the plan was made,
@@ -453,6 +454,9 @@ class _Context:
     typecheck: str | None = None  # --typecheck given in this run (ADR-20261207-7a95, change C)
     typecheck_enforce: bool = False  # --typecheck-enforce: the type check fails the job (review P11-D01)
     changelog_fragments: bool = False  # given or recorded: changelog.d/ and its README (change E)
+    observability: bool = False  # given or recorded: docs/OBSERVABILITY.md and the debugging runbook (Phase 13)
+    observability_changed: bool = False  # given, and not what was recorded: the agents' files move with it
+    started: list[str] = field(default_factory=list)  # the projects SWERepo started in this run
     changelog_fragments_given: bool = False  # --changelog-fragments or its --no-: the agents' files say so (P11-F03)
 
     def exists(self, path: str) -> bool:
@@ -865,9 +869,32 @@ def _docs(
     actions.append(_spec(ctx, found_spec, services or []))
     if ctx.changelog_fragments:  # change E: what the folder is for, and it stays in git (review P11-D06 point 2)
         actions.append(_starter(ctx, c, "changelog.d/README.md", "docs/changelog-fragments", ctx.values))
+    if ctx.observability:  # the team's from then on (ADR-20261223-8c26, change C)
+        actions.append(_starter(ctx, c, standard.OBSERVABILITY, "docs/observability", _telemetry(ctx)))
     if not d.documents.get("license"):
         actions.append(Action(c, NOTE, None, "no LICENSE: init never picks one; add the license you choose"))
     return actions
+
+
+# OpenTelemetry's own status per language (opentelemetry.io, 2026-12-23), with where to start
+TELEMETRY_LANGUAGES = {
+    "python": "| Python | stable | stable | development | [Python](https://opentelemetry.io/docs/languages/python/) |",
+    "go": "| Go | stable | stable | stable | [Go](https://opentelemetry.io/docs/languages/go/) |",
+    "rust": "| Rust | beta | stable | stable | [Rust](https://opentelemetry.io/docs/languages/rust/) |",
+}
+
+
+def _telemetry(ctx: _Context) -> dict[str, str]:
+    """`docs/OBSERVABILITY.md`'s values: the languages here, and each project's `OTEL_SERVICE_NAME`."""
+    projects = [p for p in ctx.listed if p not in ctx.shared]
+    if any(p.path == "." for p in ctx.detection.projects):
+        projects.insert(0, ".")
+    kinds = {ci.stack_of(ctx.root, project) for project in projects}
+    languages = [row for kind, row in TELEMETRY_LANGUAGES.items() if kind in kinds]
+    names = standard.telemetry_names(ctx.values["project"], projects)
+    listed = [f"- `{name}`: {'the root' if project == '.' else f'`{project}`'}" for project, name in names.items()]
+    return {**ctx.values, "languages": "\n".join(languages or TELEMETRY_LANGUAGES.values()),
+            "names": "\n".join(listed) or "- (service name): (its folder)"}  # fmt: skip
 
 
 def _project_adr_dir(ctx: _Context, project: str) -> tuple[str, bool]:
@@ -1003,20 +1030,31 @@ def _agents(ctx: _Context, hosts: list[str]) -> list[Action]:
     # ... and the type check and changelog fragments they name, when given (review P11-F03)
     asked = (ctx.protected_given or ctx.service_docs_given or ctx.projects_changed or ctx.typecheck is not None
              or ctx.changelog_fragments_given)  # fmt: skip
-    actions = [_rewrite_block_if_asked(ctx, block, _latest(ctx, "agents/block"), asked)]
+    moved = asked or ctx.observability_changed  # the block names the runbooks there are
+    actions = [_rewrite_block_if_asked(ctx, block, _latest(ctx, "agents/block"), moved)]
     if standard.editor_chosen("CLAUDE.md", hosts):
         actions.append(_managed_block(ctx, c, "CLAUDE.md", "agents/claude"))
     if standard.editor_chosen("GEMINI.md", hosts):
         actions.append(_managed_block(ctx, c, "GEMINI.md", "agents/gemini"))
-    for path in standard.RUNBOOKS:
+    for path in standard.runbooks(ctx.observability):
         template = f"agents/{Path(path).stem}"
         action = _managed_file(ctx, c, path, template)
         actions.append(_rewrite_if_asked(ctx, action, _latest(ctx, template), asked))
-    for host, runbook, path in standard.editor_commands(hosts):  # starter files: written when missing, never changed
+    for host, runbook, path in standard.editor_commands(
+        hosts, ctx.observability
+    ):  # starter files: written when missing, never changed
         name = Path(runbook).stem  # (review P11-D07)
         values = {"name": name, "runbook": runbook, "description": standard.COMMAND_DESCRIPTIONS[name]}
         actions.append(_starter(ctx, c, path, f"agents/command-{host}", values))
     return actions
+
+
+def _agents_for_observability(ctx: _Context, hosts: list[str]) -> list[Action]:
+    """What the agents component has to change for a new `--observability` answer when it isn't asked for itself: the
+    block's Runbooks line, the debugging runbook and its commands, and nothing else of its own (review P13-D09)."""
+    mine = {"AGENTS.md", standard.TRACE_RUNBOOK}
+    mine |= {path for _, runbook, path in standard.editor_commands(hosts, True) if runbook == standard.TRACE_RUNBOOK}
+    return [a for a in _agents(dataclasses.replace(ctx, update=False), hosts) if a.path in mine]
 
 
 def _service_wording(on: bool, spec: str) -> dict[str, str]:
@@ -1218,7 +1256,10 @@ def _settings(ctx: _Context, folder: str, lint: str) -> list[Action]:
     length = ci.line_length(ctx.root, folder) if lint == "gradual" else None
     if ci.manager(ctx.root, folder) == "pip" and not ctx.exists(path) and not (ctx.root / path).is_symlink():
         return _pip_settings(ctx, folder, ruff=ruff, pytest=pytest, length=length)
-    return [_settings_block(ctx, path, ruff=ruff, pytest=pytest, length=length)]
+    record = ctx.state.blocks().get(path) if ctx.state else None
+    # errors caught and dropped are reported in a project SWERepo starts, and stay so (ADR-20261223-8c26, change C.5)
+    strict = ruff and (folder in ctx.started or bool(record and (record.inputs or {}).get("dropped_errors") == "true"))
+    return [_settings_block(ctx, path, ruff=ruff, pytest=pytest, length=length, dropped_errors=strict)]
 
 
 def _pip_settings(ctx: _Context, folder: str, *, ruff: bool, pytest: bool, length: str | None) -> list[Action]:
@@ -1236,9 +1277,13 @@ def _pip_settings(ctx: _Context, folder: str, *, ruff: bool, pytest: bool, lengt
     return actions  # both configured already: nothing to say, as no file of SWERepo's is involved
 
 
-def _settings_block(ctx: _Context, path: str, *, ruff: bool, pytest: bool, length: str | None) -> Action:
+def _settings_block(
+    ctx: _Context, path: str, *, ruff: bool, pytest: bool, length: str | None, dropped_errors: bool = False
+) -> Action:
     c = "ci"
-    render = ci.settings_block(ctx.store, ruff=ruff, pytest=pytest, ruff_line_length=length)
+    render = ci.settings_block(
+        ctx.store, ruff=ruff, pytest=pytest, ruff_line_length=length, dropped_errors=dropped_errors
+    )
     if render is None:
         return Action(c, KEEP, path, "ruff and pytest settings: yours")
     foreign = _foreign_in_block(ctx, path)
@@ -1250,7 +1295,9 @@ def _settings_block(ctx: _Context, path: str, *, ruff: bool, pytest: bool, lengt
         path,
         render[0],
         render=render,
-        inputs=rebuild.settings_block_inputs(ruff=ruff, pytest=pytest, ruff_line_length=length),
+        inputs=rebuild.settings_block_inputs(
+            ruff=ruff, pytest=pytest, ruff_line_length=length, dropped_errors=dropped_errors
+        ),
     )
     if action.verb == ADD_BLOCK:
         problem = _toml_problem(ctx.read(path), action.content or "", path, ruff, pytest)
@@ -3314,6 +3361,8 @@ def make_plan(
     typecheck_enforce: bool = False,
     changelog_fragments: bool | None = None,
     shared: list[str] | None = None,
+    observability: bool | None = None,
+    started: list[str] | None = None,
 ) -> Plan:
     """What `swerepo init` would do. Writes nothing. `lint`: "kept" or "gradual" when other linters are found
     (spec §6.3); `contact`: "github", "placeholder" or an email address for SECURITY.md (ADR-20261122-a48e).
@@ -3335,7 +3384,8 @@ def make_plan(
     `typecheck`: the type checker CI runs (`ty`, `pyright`, `mypy`, or `none`), and `typecheck_enforce` makes its
     check fail the job (ADR-20261207-7a95, change C); `changelog_fragments`: entries in `changelog.d/`, compiled at
     release (change E). `shared`: the listed projects any other may use (`--shared`), listed too when they aren't yet
-    (ADR-20261223-8c26, change B)."""
+    (ADR-20261223-8c26, change B); `observability`: the telemetry contract and the debugging runbook
+    (`--observability`, change C); `started`: the projects SWERepo started in this run."""
     call = dict(locals())
     components = resolve_components(only, skip)
     state_for_seamspec = _load_quietly(root)
@@ -3355,6 +3405,9 @@ def make_plan(
         raise UsageError("--typecheck and --typecheck-enforce change swerepo-ci.yml: they need the ci component")
     if changelog_fragments is not None and "docs" not in components:
         raise UsageError("--changelog-fragments changes how CHANGELOG.md is kept: it needs the docs component")
+    if observability is not None and "docs" not in components:
+        flag = "--observability" if observability else "--no-observability"
+        raise UsageError(f"{flag} decides whether docs/OBSERVABILITY.md is kept: it needs the docs component")
     unknown_hosts = [h for h in hosts or [] if h not in HOSTS]
     if unknown_hosts:
         raise UsageError(f"unknown editor {', '.join(unknown_hosts)} (known: {', '.join(HOSTS)})")
@@ -3382,6 +3435,10 @@ def make_plan(
     ctx.default_branch = default_branch or branches.default_branch(root, recorded.get("default_branch")).name
     ctx.allow_privacy = list(dict.fromkeys(allow_privacy or []))
     ctx.skip = list(skip)
+    ctx.started = list(started or [])
+    told = state.observability if state else None
+    ctx.observability = observability if observability is not None else bool(told)
+    ctx.observability_changed = observability is not None and observability != bool(told)
     ctx.typecheck, ctx.typecheck_enforce = typecheck, typecheck_enforce
     if protected_branches is not None:
         if problem := branches.protected_problem(protected_branches):
@@ -3431,7 +3488,7 @@ def make_plan(
     computed.update(branches.wording(ctx.default_branch, ctx.protected))  # every render has them (P9-D05 point 1)
     computed.update(_service_wording(docs_on, found_spec.name))  # review P10-D, change A.5
     computed.update(_design_wording(_several_projects(detection, ctx.listed), found_spec.name))  # P13-D, change A
-    computed["runbooks"] = ", ".join(f"`{Path(runbook).name}`" for runbook in standard.RUNBOOKS)
+    computed["runbooks"] = ", ".join(f"`{Path(runbook).name}`" for runbook in standard.runbooks(ctx.observability))
     computed["deploy_review"] = ""
     checker = typecheck if typecheck is not None else (state.typecheck if state else None)
     if checker in ci.TYPECHECKERS:  # the type check CI runs, for agents too (change C)
@@ -3466,6 +3523,7 @@ def make_plan(
     plan.service_docs = service_docs
     plan.services_folder = services_folder
     plan.changelog_fragments = changelog_fragments
+    plan.observability = observability
     plan.projects_listed = listed if projects is not None else None
     plan.projects_shared = ctx.shared if projects is not None else None
     recorded_docs = state.service_docs_recorded if state else None
@@ -3580,6 +3638,8 @@ def make_plan(
                 plan.actions.append(Action("agents", NOTE, None, note))
         elif component == "seamspec":
             plan.actions += _seamspec(ctx, plan, components, shared, chosen_hosts, adr_dir)
+    if ctx.observability_changed and "agents" not in [*components, *skip] and state and "agents" in state.components:
+        plan.actions += _agents_for_observability(ctx, chosen_hosts)
     services = [p for p in ctx.listed if p not in ctx.shared]
     owners = next((a for a in plan.actions if a.component == "github" and a.path == (
         detection.documents.get("codeowners") or github.CODEOWNERS)), None)  # fmt: skip
@@ -3747,6 +3807,10 @@ def _new_state(
             state.set_service_docs(plan.service_docs)
         if plan.changelog_fragments is not None and state.changelog_fragments != plan.changelog_fragments:
             state.set_changelog_fragments(plan.changelog_fragments)
+        if plan.observability is not None and state.observability != plan.observability:
+            state.set_observability(plan.observability)
+            if not plan.observability:  # the runbook stays, the team's from now on
+                state.remove_file(standard.TRACE_RUNBOOK)
         for name, adopt in (("spec", plan.service_adopt), ("adr_dir", plan.service_adopt_adr)):
             for project, value in adopt.items():
                 if state.project_adopted.get(project, {}).get(name) != value:

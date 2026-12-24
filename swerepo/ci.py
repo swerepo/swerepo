@@ -1719,11 +1719,17 @@ def _render_v5(store: TemplateStore, template: Template, inputs: Inputs) -> str:
     )
 
 
+def settings_version(dropped_errors: bool) -> int:
+    """`ci/pyproject@2` also reports errors caught and dropped: only for a project SWERepo starts, so no existing
+    project's lint turns red (ADR-20261223-8c26, change C.5)."""
+    return 2 if dropped_errors else 1
+
+
 def settings_block(
-    store: TemplateStore, *, ruff: bool, pytest: bool, ruff_line_length: str | None, version: int | None = None
+    store: TemplateStore, *, ruff: bool, pytest: bool, ruff_line_length: str | None, dropped_errors: bool = False
 ) -> tuple[str, str] | None:
     """(template id, block content) of SWERepo's settings in a pyproject.toml, or None when it needs none."""
-    template = store.get(f"{PYPROJECT}@{version}") if version else store.latest(*PYPROJECT.split("/"))
+    template = store.get(f"{PYPROJECT}@{settings_version(dropped_errors)}")
     tables = []
     if ruff:
         length = f"line-length = {ruff_line_length}" if ruff_line_length else "# line-length: ruff's default"

@@ -125,10 +125,11 @@ def _inputs(template_id: str) -> list[dict[str, str]]:
         return [rebuild.workflow_inputs(inputs) for inputs in _workflows()]
     if template_id.startswith(ci.PYPROJECT + "@"):
         return [
-            rebuild.settings_block_inputs(ruff=ruff, pytest=pytest, ruff_line_length=length)
+            rebuild.settings_block_inputs(ruff=ruff, pytest=pytest, ruff_line_length=length, dropped_errors=strict)
             for ruff in (True, False)
             for pytest in (True, False)
             for length in ((None, "100") if ruff else (None,))  # a line length is ruff's setting
+            for strict in ((False, True) if ruff else (False,))  # @2: a project SWERepo started (ADR-20261223-8c26)
             if ruff or pytest  # neither: no block at all
         ]
     if template_id == github.DEPENDABOT_V3:  # one ecosystem or both, one folder or several (review P10-D13)
