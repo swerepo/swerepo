@@ -42,6 +42,10 @@ RUST_MEMBER = ci.Project("services/billing", "", [], "strict", stack="rust", loc
 RUST_CLI = ci.Project("cli", "", [], "gradual", stack="rust", msrv="1.75", toolchain_file=True)
 
 
+def _chart_tools(helm: str) -> dict[str, str]:
+    return {tool: ci.chart_tool(tool, major=helm) for tool in ci.CHART_TOOLS}
+
+
 def _workflows() -> list[ci.Inputs]:
     """One base case, then each branch of the workflow changed on its own, then all of them together."""
     base = ci.Inputs("main", "uv sync --locked", ["3.11", "3.12", "3.13", "3.14"], "ruff")
@@ -88,6 +92,13 @@ def _workflows() -> list[ci.Inputs]:
         ci.Inputs("main", "", [], "ruff", swerepo="uvx swerepo==0.5.0", projects=[RUST_CLI, GO_SERVICE, PROJECT],
                   root=False, typecheck="ty", typecheck_pin=ci.TOOL_PINS["ty"], protected=["develop"]),
         ci.Inputs("main", "uv sync --locked", base.python, "ruff", projects=[GO_SERVICE]),
+        # Phase 13 (ADR-20261223-8c26): the charts job, for a root's own chart, and for services' charts with a
+        # scheduled job, a chart that only warns, a values file kept elsewhere, and Helm 3
+        ci.Inputs("main", "uv sync --locked", base.python, "ruff", charts=[ci.ChartCheck("chart", "service", True)],
+                  chart_tools=_chart_tools("4")),
+        ci.Inputs("main", "", [], "ruff", projects=[PROJECT, GO_SERVICE], root=False, copilot_review=True,
+                  charts=[ci.ChartCheck("services/api/chart", "service", True, ("deploy/env/prod.yaml",)),
+                          ci.ChartCheck("charts/go-api", "cron", False)], chart_tools=_chart_tools("3")),
     ]  # fmt: skip
 
 

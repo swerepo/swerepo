@@ -3343,8 +3343,11 @@ def _deploy(ctx: _Context, plan: Plan, chosen: _Deploy) -> list[Action]:
             actions.append(_starter(ctx, c, f"{chart.path}/{name}", template, values))
     if chosen.starters:
         files = ", ".join(f"{chosen.charts[project].path}/values.yaml" for project in chosen.starters)
-        what = "the image, and the port and health paths (or the schedule)"
-        plan.before_merge.append(f'set what only you know in each new chart, marked "change me" ({what}): {files}')
+        kinds = {chosen.charts[project].kind for project in chosen.starters}
+        what = ["the image", *(["a service's port and health paths"] if deploy.SERVICE in kinds else []),
+                *(["a scheduled job's schedule"] if deploy.CRON in kinds else [])]  # fmt: skip
+        plan.before_merge.append(f'set what only you know in each new chart, marked "change me" ({", ".join(what)}): '
+                                 f"{files}")  # fmt: skip
     return actions
 
 

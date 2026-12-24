@@ -10,7 +10,7 @@ What is being built now and next. The log of what each change did is in [progres
 - SWERepo's own release workflow (ADR-20261124-4699) and two rules guarding the shipped package (ADR-20261124-41e9);
 - dogfooding on two established repositories and a fresh copy, which shaped the setup flow (PRs #23 to #29: ADR-20261125-5f22, ADR-20261126-c228, ADR-20261126-a7ce, ADR-20261126-df4d, ADR-20261201-dc05).
 
-37 SeamSpec rules are in force (after Phase 12).
+40 SeamSpec rules are in force (after Phase 13's build).
 
 **v0.2 is released:** `swerepo 0.2.0` is on PyPI and GitHub (2026-12-05; [release v0.2.0](https://github.com/swerepo/swerepo/releases/tag/v0.2.0), from [PR #38](https://github.com/swerepo/swerepo/pull/38)), published after the owner's approval. Phase 9 and the changes first planned as 0.1.1 (ADR-20261203-5e26) are merged ([PR #33](https://github.com/swerepo/swerepo/pull/33), 2026-12-04): protected `develop` and `release` branches with two rulesets, Copilot on every push, Copilot detection, and the security settings through the API. The design was reviewed as P9-D and accepted (ADR-20261203-f409); Gemini's code review (P9-F, two rounds) and Copilot's review of the pull request are closed ([review](reviews/phase-9.md)). The owner approved `inv_ebe83d45` and `inv_e2e894f0` in place of `inv_58e3f45e` and `inv_b5d32550`, and the locked rules now run in parallel with pytest-xdist (ADR-20261204-6772), each locked test writing only in its own temporary folder (SeamSpec decision ADR-20261204-6669, accepted). Checked in the owner's trial runs and fixed before release ([PR #37](https://github.com/swerepo/swerepo/pull/37), ADR-20261204-6fe7); `filelock` moved to 4.3.0 for its advisories ([PR #34](https://github.com/swerepo/swerepo/pull/34)). The version is now `0.3.0.dev0`.
 
@@ -24,11 +24,13 @@ What is being built now and next. The log of what each change did is in [progres
 
 **On `main`, not released yet** (version `0.6.0.dev0`): the working rules ask agents for a test with every change to behaviour ([PR #58](https://github.com/swerepo/swerepo/pull/58), ADR-20261213-ee68). This repository follows them since its own `swerepo update`. SeamSpec is at 0.1.3 here, and is the version `init` pins when none is installed (ADR-20261222-6753). The third trial's small findings are fixed (ADR-20261223-1f92).
 
+**v0.6, Phase 13, is built** on `phase-13/design` and not merged: design rules for agents, service boundaries, an observability contract, and Helm charts checked in CI (the opt-in `deploy` component). Gemini's design review P13-D is closed (two rounds, 16 findings), and the owner accepted the design (ADR-20261223-8c26; Helm 4 by default) and approved four SeamSpec rules. Next comes Gemini's code review, P13-F.
+
 ## Next
 
 - **Later, from the organisation trial:** a setting for enterprises that allow only GitHub's own actions (`astral-sh/setup-uv` and `golangci/golangci-lint-action` are refused there), and checking that a code-owner team exists.
 - **Dependabot:** [#56](https://github.com/swerepo/swerepo/pull/56) (`setup-uv`) and [#62](https://github.com/swerepo/swerepo/pull/62) (pytest-xdist, ruff and uv-build) are open. [#12](https://github.com/swerepo/swerepo/pull/12) was brought up to date with a merge commit that isn't Dependabot's, so its `governance` and `copilot-review` jobs no longer treat it as Dependabot's: it needs Dependabot to recreate it.
-- **v0.6: Phase 13,** production-ready services and DDD; **v0.7: Phase 14,** TypeScript and polyglot monorepos (the owner's order, spec §20). SeamSpec's place in Phases 12 and 13 follows SeamSpec's own support for monorepos with services, which the owner is building. SeamSpec's OpenSpec importer is under Later, with no phase (ADR-20261206-d2d7).
+- **v0.6: Phase 13:** the code review P13-F, the pull request, a trial on GitHub (where the `charts` job downloads its tools for the first time), then the release; this repository's own `swerepo update` after it. **v0.7: Phase 14,** TypeScript and polyglot monorepos (the owner's order, spec §20). SeamSpec's place in Phases 12 and 13 follows SeamSpec's own support for monorepos with services, which the owner is building. SeamSpec's OpenSpec importer is under Later, with no phase (ADR-20261206-d2d7).
 - **Owner:**
   - pin the repository on your profile;
   - delete the merged `phase-0/skeleton` branch on GitHub.
@@ -56,7 +58,7 @@ What is being built now and next. The log of what each change did is in [progres
 | | **v0.5** (spec §20) | |
 | 12 | Go and Rust stacks, and starting a new project | done ([PR #51](https://github.com/swerepo/swerepo/pull/51), [review](reviews/phase-12.md)); trial fixes in [PR #52](https://github.com/swerepo/swerepo/pull/52) ([review](reviews/phase-12-trial.md)); released as 0.5.0 ([PR #53](https://github.com/swerepo/swerepo/pull/53)); 0.5.1 fix ([PR #54](https://github.com/swerepo/swerepo/pull/54)) |
 | | **v0.6** (spec §20) | |
-| 13 | Production-ready services, observability and modular design (DDD) | |
+| 13 | Production-ready services, observability and modular design (DDD) | built, in review (ADR-20261223-8c26) |
 | | **v0.7** (spec §20) | |
 | 14 | TypeScript and polyglot monorepos | |
 | | **Later** (spec §20) | |

@@ -2,7 +2,7 @@
 
 # Spec: what this code guarantees
 
-37 rules in force. A person approved each one, and each has a test that must keep passing. This document is generated from the SeamSpec ledger: it lists what was approved, and nothing else.
+40 rules in force. A person approved each one, and each has a test that must keep passing. This document is generated from the SeamSpec ledger: it lists what was approved, and nothing else.
 
 ## Rules in force
 
@@ -29,7 +29,7 @@ Every ADR file (ADR-YYYYMMDD-xxxx-title.md) in the ADR folder ([adopted] adr_dir
 - **Test:** `.seamspec/tests/test_inv_5c45ea08.py` (pytest)
 - **Id:** `inv_5c45ea08`
 
-### `swerepo` (29 rules)
+### `swerepo` (31 rules)
 
 #### A fingerprint ignores only line endings, trailing whitespace, trailing blank lines and a BOM
 
@@ -317,6 +317,25 @@ In the swerepo-ci.yml that `swerepo init` writes: a Go project at the root has `
 - **Test:** `.seamspec/tests/test_inv_bba29144.py` (pytest)
 - **Id:** `inv_bba29144`
 
+#### SWERepo never deploys: nothing it ships or writes installs a chart or reaches a cluster
+
+No file in the `swerepo` package holds a command that deploys or signs in to deploy (`helm install`, `upgrade`, `uninstall`, `rollback`, `push` or `registry login`; `helmfile`; any mention of `kubectl`; `kustomize build`; `argocd`; `flux reconcile` or `bootstrap`; `docker login` or `push`, each also with options before the verb and written as a Python list; a KUBECONFIG; any `azure/`, `aws-actions/` or `google-github-actions/` action), read as text,, and neither does any file `swerepo init --only ci,deploy --projects --charts --yes` writes. The `charts` job it writes uses no secret or token, asks for no permissions, uses no action but `actions/checkout`, and doesn't keep its credentials. `swerepo --help` lists no `deploy`, `release` or `publish` command.
+
+- **Applies to:** `swerepo/`
+- **Approved by:** Vamshidhar Pandrapagada, 2026-12-24, in the terminal
+- **Test:** `.seamspec/tests/test_inv_73907857.py` (pytest)
+- **Critical:** always shown to the agent in full
+- **Id:** `inv_73907857`
+
+#### The deploy component is opt-in: a repository that never asked for it gets nothing of it
+
+In a repository with two services and a Helm chart already in `charts/api`, `swerepo init --yes --projects services/api,services/web` records no `deploy` component, table or chart tool, writes no `charts` job (its workflow is `ci/workflow@5` or `@6`), no `.github/swerepo/kube-linter.yaml` and no chart, names Helm and kube-linter in no file it creates or edits, and leaves the existing chart as it was. `swerepo check` reports no `deploy` item, and a second `init --yes` and an `update --yes` change nothing. With SeamSpec set up too, `check` names SWERepo's other hygiene rules and not `hygiene/charts`. Tried without a terminal's questions. `swerepo init --yes --charts services/api` then adds the `charts` job.
+
+- **Applies to:** `swerepo/init.py`, `swerepo/check.py`, `swerepo/cli.py`, `swerepo/state.py`, `swerepo/standard.py`, `swerepo/deploy.py`, `swerepo/ci.py`, `swerepo/seamspec_component.py`
+- **Approved by:** Vamshidhar Pandrapagada, 2026-12-24, in the terminal
+- **Test:** `.seamspec/tests/test_inv_7152ab34.py` (pytest)
+- **Id:** `inv_7152ab34`
+
 ### `swerepo/templates` (1 rule)
 
 #### What a release shipped never changes: its templates and the renders built in code
@@ -340,6 +359,17 @@ Where `swerepo init --copilot-advisory` set the repository up (solo mode, `ci` a
 - **Test:** `.seamspec/tests/test_inv_3004a3b8.py` (pytest)
 - **Id:** `inv_3004a3b8`
 
+### `swerepo/templates/ci/job-charts` (1 rule)
+
+#### The charts job fails on an enforced chart without limits, probes or a non-root user
+
+In the repository `swerepo init --yes --only ci,deploy --projects --charts services/api,services/nightly=cron` sets up, the `charts` job's check step, run as written with bash and jq on stand-ins for Helm, kubeconform and kube-linter (kube-linter's does only what the `.github/swerepo/kube-linter.yaml` SWERepo writes says: the checks it includes, and how strict its CPU and memory settings are), passes when both charts have CPU and memory requests and limits, a liveness and a readiness probe and a non-root user. It exits 1 with an `::error` when any one of these is missing from the service's chart, or only with its `values-prod.yaml`, and when a request, a limit or the non-root user is missing from the scheduled job's; a scheduled job needs no probes. A chart recorded with `enforce = false`, as one that was there before SWERepo is, gets a `::warning` instead and the job passes. `ci-ok` needs the `charts` job.
+
+- **Applies to:** `swerepo/templates/ci/job-charts/`, `swerepo/templates/deploy/kube-linter/`, `swerepo/ci.py`, `swerepo/deploy.py`, `swerepo/init.py`
+- **Approved by:** Vamshidhar Pandrapagada, 2026-12-24, in the terminal
+- **Test:** `.seamspec/tests/test_inv_15cd3b49.py` (pytest)
+- **Id:** `inv_15cd3b49`
+
 ### `swerepo/templates/github/dependabot` (1 rule)
 
 #### Dependabot's version updates wait a week, and SWERepo's settings turn auto-merge off
@@ -356,12 +386,13 @@ In what `swerepo init --only github` writes, for a uv project and a pip project 
 
 #### The bundled hygiene tests use only the standard library and pytest, pass ruff, and pass where init set things up
 
-Each of SWERepo's four hygiene rule tests (privacy, adr-index, changelog, ci-tests), as SWERepo renders them for `seamspec propose`, imports only the Python standard library and pytest, passes `ruff check` and `ruff format --check` with this repository's settings, and, run alone with pytest (no conftest) from `.seamspec/tests/` of a git repository that `swerepo init --yes` set up and committed, passes: on that layout as `init` left it, and with its security policy moved to `.github/SECURITY.md` holding a contact address. Each exits with failures, run alone, on the breakage it guards: a home-folder path in a tracked file, an ADR left out of the index, a changelog without `[Unreleased]`, `ci-ok` no longer needing `test`, `test`'s pytest step allowed to fail (`continue-on-error: true`), masked (`|| true`) or masked across a folded `run: >` block, `ci-ok`'s step that judges the jobs' results replaced with `echo ok`, and `ci-ok` no longer running `if: always()`.
+Each of SWERepo's six hygiene rule tests (privacy, adr-index, changelog, ci-tests, service-boundaries, charts), as SWERepo renders them for `seamspec propose`, imports only the Python standard library and pytest, and passes `ruff check` and `ruff format --check` with this repository's settings. The first four, run alone with pytest (no conftest) from `.seamspec/tests/` of a git repository that `swerepo init --yes` set up and committed, passes: on that layout as `init` left it, and with its security policy moved to `.github/SECURITY.md` holding a contact address. Each of the four exits with failures, run alone, on the breakage it guards: a home-folder path in a tracked file, an ADR left out of the index, a changelog without `[Unreleased]`, `ci-ok` no longer needing `test`, `test`'s pytest step allowed to fail (`continue-on-error: true`), masked (`|| true`) or masked across a folded `run: >` block, `ci-ok`'s step that judges the jobs' results replaced with `echo ok`, and `ci-ok` no longer running `if: always()`. All six, run alone, pass in a repository of two services that `swerepo init --yes --projects --charts` set up and committed. There `service-boundaries` fails when one service's requirements install the other by path, and passes again once the other is recorded as shared; `charts` fails when the `charts` job is gone, not needed by `ci-ok`, allowed to fail, with kube-linter's failure masked (`|| true`), with a chart that only warns or with `exit 0` at its end, when the kube-linter file loses any one of its five required checks or gains an `exclude`, and when a chart's `enforce` is false in `.swerepo.toml`.
 
-- **Applies to:** `swerepo/templates/seamspec/`, `swerepo/seamspec_component.py`
-- **Approved by:** Vamshidhar Pandrapagada, 2026-11-25, in the terminal
-- **Test:** `.seamspec/tests/test_inv_4eaaa886.py` (pytest)
-- **Id:** `inv_4eaaa886`
+- **Applies to:** `swerepo/templates/seamspec/`, `swerepo/seamspec_component.py`, `swerepo/boundaries.py`, `swerepo/deploy.py`, `swerepo/templates/ci/job-charts/`, `swerepo/templates/deploy/kube-linter/`
+- **Approved by:** Vamshidhar Pandrapagada, 2026-12-24, in the terminal
+- **Test:** `.seamspec/tests/test_inv_db08a94a.py` (pytest)
+- **Replaces:** The bundled hygiene tests use only the standard library and pytest, pass ruff, and pass where init set things up (`inv_4eaaa886`)
+- **Id:** `inv_db08a94a`
 
 ### `(repository root)` (2 rules)
 
@@ -412,6 +443,9 @@ These were approved once and are no longer checked.
 - **update --dry-run writes nothing, update writes only what SWERepo wrote, and a second update writes nothing** (`inv_9265607a`): In a repository with files of the person's own (CLAUDE.md with CRLF line endings, README.md, a hand-made `.github/swerepo/ruleset.json`), set up by `swerepo init`, with a line of the person's after SWERepo's block in AGENTS.md, and whose AGENTS.md block was written by an older template so there is an update to apply: `swerepo update --dry-run` exits 0, names the update, and leaves every file unchanged (none added or removed; modification times, sizes and bytes, `.git` included). `swerepo update --yes` changes AGENTS.md, whose SWERepo block becomes exactly the new template's render while the text before and after the block (the person's line after it included) stays as it was, and changes, adds or removes nothing else but `.swerepo.toml`; the person's files are byte for byte as `init` left them. A second `swerepo update --yes` says "Nothing to do." and leaves every file unchanged.
   - Retired because: Phase 8 adds agents/block@3 (the spec rule, ADR-20261124-4d76). The locked test names agents/block@2 as the version update moves an @1 block to, so it fails now that @3 is the latest, although update behaves exactly as the rule says. The replacement inv_4a53ca43 has the same title and the same assertion word for word; its test takes the latest agents/block version from the template store (and asserts it isn't @1) instead of naming @2, so later block versions don't break it either. Planned in Gemini's design review (P8-D02), and the owner agreed on 2026-11-24. Checked: with block/3.md removed both tests pass; with it, only the replacement does.
   - Replaced by update --dry-run writes nothing, update writes only what SWERepo wrote, and a second update writes nothing (`inv_4a53ca43`).
+- **The bundled hygiene tests use only the standard library and pytest, pass ruff, and pass where init set things up** (`inv_4eaaa886`): Each of SWERepo's four hygiene rule tests (privacy, adr-index, changelog, ci-tests), as SWERepo renders them for `seamspec propose`, imports only the Python standard library and pytest, passes `ruff check` and `ruff format --check` with this repository's settings, and, run alone with pytest (no conftest) from `.seamspec/tests/` of a git repository that `swerepo init --yes` set up and committed, passes: on that layout as `init` left it, and with its security policy moved to `.github/SECURITY.md` holding a contact address. Each exits with failures, run alone, on the breakage it guards: a home-folder path in a tracked file, an ADR left out of the index, a changelog without `[Unreleased]`, `ci-ok` no longer needing `test`, `test`'s pytest step allowed to fail (`continue-on-error: true`), masked (`|| true`) or masked across a folded `run: >` block, `ci-ok`'s step that judges the jobs' results replaced with `echo ok`, and `ci-ok` no longer running `if: always()`.
+  - Retired because: Its test names exactly four hygiene rules, and Phase 13 adds two (service-boundaries and charts, ADR-20261223-8c26, design review P13-D06). The replacement keeps every check for the four and adds the same checks for the two new ones.
+  - Replaced by The bundled hygiene tests use only the standard library and pytest, pass ruff, and pass where init set things up (`inv_db08a94a`).
 - **CI still runs the tests, and ci-ok still needs them** (`inv_c78fcca0`): In .github/workflows/swerepo-ci.yml, a test job, and a test-<project> job for every folder in .swerepo.toml's [projects] listed, each runs `uv run pytest`, is not switched off (if: false) and not allowed to fail (continue-on-error: true) at job or step level, and isn't masked (|| or ;, &, --version, --help, --collect-only). ci-ok's needs names each of them, and ci-ok still fails when one fails: it runs if: always(), isn't allowed to fail, and has a step that reads the jobs' results (NEEDS: ${{ toJSON(needs) }}) and can exit non-zero.
   - Retired because: Copilot's review of PR #20 found two ways round the locked copy: it checks each command alone, so `set +e` before `uv run pytest`, or `uv run pytest && echo passed` followed by another command, still passes while failed tests leave the step green; and in ci-ok it only looks for `$NEEDS`, `.result` and an `exit 1` somewhere, so `if false; then` or a leading `exit 0` still passes. The replacement (inv_11ce8c5b, the updated seamspec/hygiene-ci-tests@1) reads the whole script: pytest must be a top-level command, not piped, not followed by `&&` unless last, with no `set +e`, no earlier `exit` and no custom shell; ci-ok must assign the results from `$NEEDS` to a variable, then `if [ -n "$var" ]; then` with a non-zero `exit` before any other. It still passes on this repository's swerepo-ci.yml and on what init writes.
   - Replaced by CI still runs the tests, and ci-ok still needs them (`inv_11ce8c5b`).

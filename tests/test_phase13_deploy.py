@@ -119,6 +119,7 @@ def test_a_starter_chart_for_a_service_and_for_a_scheduled_job(shop: Path):
     done = run(shop, "--only", "deploy", "--charts", f"{API},{NIGHTLY}=cron", "--yes")
     assert done.exit_code == 0, done.output
     assert "change me" in done.output and f"{API}/chart/values.yaml, {NIGHTLY}/chart/values.yaml" in done.output
+    assert "(the image, a service's port and health paths, a scheduled job's schedule)" in done.output
     files = {p.relative_to(shop).as_posix() for p in shop.rglob("chart/**/*") if p.is_file()}
     assert files == {
         *(f"{API}/chart/{f}" for f in ("Chart.yaml", "values.yaml", "templates/deployment.yaml",

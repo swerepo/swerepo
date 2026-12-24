@@ -4,8 +4,18 @@
 
 ## Done
 
-<!-- What this pull request did, one line each: the change, the ADRs it records, the rules it locks. -->
+- Phase 13 is designed and built (ADR-20261223-8c26). Gemini's design review P13-D is closed after two rounds (16 findings), and the owner accepted the design, with Helm 4 the default in CI.
+- **Design rules** for agents, reviewers and new specs: reuse before adding, the domain apart from transport and storage, services only through their contracts.
+- **Service boundaries:** `check` warns when one project uses another's code; `--shared` names the packages they may all use.
+- **Observability** (`--observability`): a telemetry contract and a runbook from a trace ID to a tested fix.
+- **The opt-in `deploy` component** (`--charts`): existing Helm charts adopted and never edited, a starter for a service without one, and a `charts` job in CI (`ci/workflow@7`). A chart that starts to keep state, or opts out of a check, needs an ADR. SWERepo never deploys.
+- **Two hygiene rules,** `service-boundaries` and `charts`, and `hygiene/adr-index@3`.
+- **SeamSpec,** approved by the owner: `inv_db08a94a` in place of `inv_4eaaa886`, and `inv_73907857`, `inv_7152ab34` and `inv_15cd3b49`. 40 rules are locked.
+- **Trials** on a blank repository and on a copy of an established monorepo, with the real Helm, kubeconform and kube-linter. They led to clearer steps for a new chart, and older workflow templates now refuse charts instead of dropping them.
+- Spec 0.33, README, changelog.
 
 ## Next
 
-<!-- What comes after it, or "Nothing." -->
+- Gemini's code review, P13-F (`CODE_REVIEW.md`), then the pull request.
+- A trial on GitHub before the release: the `charts` job downloads its tools there for the first time.
+- After the release: this repository's own `swerepo update` (`agents/block@8`, `github/copilot-instructions@3`).

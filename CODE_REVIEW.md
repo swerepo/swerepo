@@ -1,8 +1,8 @@
-# Code Review · Phase 13: production-ready services, observability and modular design (review P13-D)
+# Code Review · Phase 13: production-ready services, observability and modular design (reviews P13-D and P13-F)
 
 SWERepo 0.6.0 is Phase 13 (spec §20): rules that keep services modular, a telemetry contract with a debugging runbook, and Helm charts checked from the first day. This round designs the changes before any code.
 
-**Status:** open · **Rounds:** design closed after two rounds (P13-D01 to D16; Gemini: ready to build); the owner accepted it with the three proposed choices (2026-12-23) · **Developer:** Claude · **Reviewer:** Gemini · **Owner decides:** the options, ties, merges, SeamSpec approvals
+**Status:** open · **Rounds:** design closed after two rounds (P13-D01 to D16; Gemini: ready to build); the owner accepted it with the three proposed choices (2026-12-23); built, code review P13-F round 1 open (see Developer summary (implementation) at the end) · **Developer:** Claude · **Reviewer:** Gemini · **Owner decides:** the options, ties, merges, SeamSpec approvals
 **Process:** ADR-20261119-9f87. Finding IDs `P13-D<nn>` (design) and later `P13-F<nn>` (implementation); severities `blocker | should-fix | suggestion | question`; responses Fix / Push back / Defer, then Accept / Maintain. Branch `phase-13/design`. Design ADR: ADR-20261223-8c26 (ACCEPTED).
 
 Points the owner has already decided are marked **(decided)**. For those, this round designs how, not whether.
@@ -564,3 +564,70 @@ Every finding is answered under it. Nine are fixed, two of them by a different r
 ## Developer response (design round 2)
 
 All four new findings are fixed in the design above, so nothing is left for the build to remember. D16's list is corrected. No finding is open. The design's ADR is written once the owner settles the three choices, and the build starts after that.
+
+---
+
+## Developer summary (implementation)
+
+**Developer:** Claude · **Branch:** `phase-13/design`, in the worktree `.claude/worktrees/v0.2-design`. The design commit is `250048d`; the build is the commits after it, one per step. Read it as `git diff 250048d`, or step by step with `git log --reverse 250048d..`.
+
+Built as designed, with the owner's three choices. What the build added is under **As built** in ADR-20261223-8c26. **First, please say Accept or Maintain on P13-D13 to D16**; each is built as the developer response says.
+
+### Step 1: design rules (d13c313, Change A)
+
+- `agents/block@8`: rules 12 and 13 for everyone, 14 with two or more projects (listed ones, and the root when it holds one). `github/copilot-instructions@3`, `docs/spec@2`, `docs/spec-system@2`.
+
+### Step 2: service boundaries (a6c8f73, Change B)
+
+- `swerepo/boundaries.py` (new): `crossings()` (line 43) reads Python manifests, uv sources (the workspace root's too), requirement files and pytest's `pythonpath`; Go imports (`go_imports()`, line 208), not `go.mod`; Cargo paths, inherited ones included. `check._boundaries()` (line 1093) only warns.
+- `--shared` is recorded in `[projects] shared`. **`hygiene/adr-index@3`** leaves shared packages out, since `@2` would ask them for an index they don't have.
+
+### Step 3: observability (00bb236, Change C)
+
+- `docs/observability@1`, `agents/debug-and-trace@1`, `standard.runbooks()` (line 50). The answer refreshes `AGENTS.md` in the same run. `ci/ruff@2` adds S110 and S112 only to Python projects SWERepo starts, recorded with the block's inputs.
+
+### Step 4: the `deploy` component (ed4d19a, Change D.1 to D.4, D.6, D.7)
+
+- `swerepo/deploy.py` (new): `chart_folders()` (line 77) and `find()` (line 94) decide which chart is whose; `init._deploy()` (line 3330) adopts or starts one. `DEFAULT_COMPONENTS` stays the six.
+- Starter charts: `deploy/chart`, `deployment`, `service`, `cronjob`, `values-service`, `values-cron`, all `@1`.
+
+### Step 5: the `charts` job (668429b, Change D.5)
+
+- `ci/workflow@7`, with the job in `ci/job-charts@7`. `ci.CHART_TOOLS` (line 148) holds each version's SHA-256 sums for `amd64` and `arm64`; `ChartCheck` (line 1058) is one chart's line in the workflow, validated both ways. Without charts, `workflow_version()` (line 1332) still gives `@5` or `@6`.
+- `init` or `update` of `deploy` alone brings the job, `AGENTS.md`'s commands and Copilot's line along, and nothing else of those components (P13-D14).
+
+### Step 6: rules (cba450e, Change D.8, D.9, E.1)
+
+- `prrules._charts()` (line 416): `pr.deploy.<project>` compares the chart recorded at the merge base with the chart now. **`pr.deploy.checks`** is a separate finding for a change to the kube-linter file other than SWERepo's own, since that file covers every chart: it needs a root ADR.
+- `swerepo add service --chart`. `hygiene/service-boundaries@1` carries the code of `boundaries.py` word for word (tested), and `hygiene/charts@1` guards the job and the kube-linter file; both are proposed only where they pass.
+
+### Step 7: spec, trials and this file
+
+- Spec 0.33 (new §6.9; §3, §6 to §9, §11, §15, §17, §20, Appendix A), README, changelog, `docs/PROGRESS.md`, the progress entry and the earned spec.
+- `tools/released_snapshot.py` covers `@7`, for `tests/released/0.6.0.json` at the release. Doing so showed that `ci/workflow@1` to `@4` took charts and dropped them silently; every version before `@7` now refuses them.
+
+### SeamSpec
+
+SeamSpec's reviewer read the first proposals and asked for stronger tests on all of them; they were strengthened, and the owner then approved them in `seamspec review` (2026-12-23). 40 rules are locked.
+
+| Rule | What it holds |
+|---|---|
+| `inv_db08a94a`, in place of `inv_4eaaa886` | the six hygiene rules; every check of the old rule is kept |
+| `inv_73907857` (critical) | nothing SWERepo ships or writes deploys |
+| `inv_7152ab34` | a repository that never asked for `deploy` gets nothing of it |
+| `inv_15cd3b49` | the `charts` job fails on an enforced chart without limits, probes or a non-root user |
+
+### What was run
+
+- **The chart tools for real** (macOS builds): Helm 4.3.3 and 3.22.2, kubeconform 0.8.0, kube-linter 0.8.3, against the job's own script. Starter charts pass on both Helms. These fail: missing limits, probes or non-root user, a misspelled kind or field, a chart that doesn't render, bad values in one environment only. Custom resources pass; an adopted chart only warns.
+- **Trial on a blank repository:** a Python service, a Go scheduled job and a shared package started in one command with service docs, observability and charts. Their tests pass, as does ruff (golangci-lint wasn't run: it isn't installed here), a second `init` and `update` write nothing, the charts pass on both Helms, and zizmor finds nothing. Then `add service` with and without `--chart`, and `--helm 3`.
+- **Trial on a copy of an established monorepo** (five services in Python, Rust and Go, set up with 0.5): `update` brings rule 14 and the review instructions. Two charts of its own are adopted byte for byte and only warn. A branch where one service uses another's code and adds a `PersistentVolumeClaim` gets the boundary warning and the ADR finding, and an ADR in that service's folder satisfies it.
+- 105 new tests in `tests/test_phase13_*.py`. The full suite, `ruff check` and `ruff format --check`, and the 40 locked rules pass.
+
+### Not verified here, and for the reviewer
+
+1. **The job's download step has never run.** The Linux builds' addresses answer, and the step is tested with stand-ins, but the first real run is on GitHub. It is planned as a trial there before the release.
+2. **A shared package and the new-dependency rule.** A Python service that starts using the repository's own shared package gets "new dependency … needs an ADR"; a Rust one doesn't, since a `path`-only entry is left out. Now that rule 14 sends shared code to such packages, should Python's path dependencies on a shared package be left out too? I'd say yes, in this phase. It changes §6.5, so I left it for this round.
+3. **`pr.deploy` reads YAML as text.** `enabled: true` under a `persistence` key is found by its indentation. Is there a common chart layout it misses that Copilot's instructions don't cover?
+4. **`hygiene/service-boundaries@1` holds a copy of the check.** A locked rule can't import SWERepo, so a fix to `boundaries.py` needs a new version of the rule. A test keeps the two the same until a release. Acceptable?
+5. **The hygiene pack is fixed at six by name** in `inv_db08a94a`, as four were before, so a seventh needs a supersede. I kept it: adding a rule teams will lock should be the owner's decision.

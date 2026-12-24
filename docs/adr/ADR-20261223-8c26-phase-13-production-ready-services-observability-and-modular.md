@@ -4,7 +4,7 @@ title: "Phase 13: production-ready services, observability and modular design"
 status: ACCEPTED            # PROPOSED | ACCEPTED | SUPERSEDED | REJECTED
 date: 2026-12-23
 scopes: [swerepo/state.py, swerepo/standard.py, swerepo/init.py, swerepo/cli.py, swerepo/check.py, swerepo/ci.py, swerepo/rebuild.py, swerepo/prrules.py, swerepo/seamspec_component.py, swerepo/templates/]
-invariants: []              # SeamSpec rule ids that enforce it, if any
+invariants: [inv_db08a94a, inv_73907857, inv_7152ab34, inv_15cd3b49] # SeamSpec rule ids that enforce it, if any
 supersedes: null
 superseded_by: null
 ---
@@ -44,7 +44,21 @@ Accepted after Gemini's design review (P13-D, two rounds: P13-D01 to D16) and th
 
 ## Enforced Invariants
 
-`inv_4eaaa886` names the four hygiene rules exactly, so the build supersedes it with one that covers all six. The build also proposes: no shipped template or command deploys; a repository without `deploy` is unchanged by it; and the `charts` job failing on a chart without limits, probes or a non-root user.
+Approved by the owner in `seamspec review` (2026-12-23), after SeamSpec's reviewer had the first proposals strengthened:
+
+- `inv_db08a94a`, in place of `inv_4eaaa886`: the six hygiene rules (it named four exactly);
+- `inv_73907857`: nothing SWERepo ships or writes deploys;
+- `inv_7152ab34`: a repository without `deploy` is unchanged by it;
+- `inv_15cd3b49`: the `charts` job fails on an enforced chart without limits, probes or a non-root user.
+
+## As built
+
+What the build added to the design:
+
+- `hygiene/adr-index@3`: a shared package has no ADRs of its own, and `@2` would ask it for an index.
+- `pr.deploy.checks`: a change to `.github/swerepo/kube-linter.yaml` other than SWERepo's own is a finding of its own, since the file covers every chart, and needs an ADR at the root.
+- The starter charts came with the `deploy` component (step 4) and the `charts` job after them (step 5).
+- A dependency repository named by an alias, or that isn't `https://`, is reported instead of fetched.
 
 ## Consequences
 

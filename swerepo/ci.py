@@ -1344,6 +1344,8 @@ def render_workflow(store: TemplateStore, inputs: Inputs, version: int | None = 
     template = store.get(f"{WORKFLOW}@{version}")
     if inputs.protected and template.version < 3:
         raise TemplateError(f"{template.id} protects the default branch alone: protected branches come with @3")
+    if inputs.charts and template.version < 7:
+        raise TemplateError(f"{template.id} has no charts job: it comes with ci/workflow@7")
     if template.version >= 5:
         return template.id, _render_v5(store, template, inputs)
     new_shape = (not inputs.root or inputs.typecheck or inputs.lint not in ("ruff", "kept", "gradual")
@@ -1748,8 +1750,6 @@ def _render_v5(store: TemplateStore, template: Template, inputs: Inputs) -> str:
         raise TemplateError("a workflow without a root project needs listed projects (review P11-D02)")
     if version < 6 and inputs.stacks - {"python"}:
         raise TemplateError(f"{template.id} has no Go or Rust jobs: they come with ci/workflow@6")
-    if version < 7 and inputs.charts:
-        raise TemplateError(f"{template.id} has no charts job: it comes with ci/workflow@7")
     names = inputs.job_names()
     if len(set(names)) != len(names):
         raise TemplateError("two jobs would have the same name")
