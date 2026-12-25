@@ -28,6 +28,7 @@ PYTEST_FILES = (
 )
 CARGO_TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
 _NAME = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*(?:@\s*(\S+))?")
+_REQUIREMENT = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*(?:@\s*(\S+)|(?=[<>=!~(\s]|$))")
 _MODULE = re.compile(r'^\s*module\s+"?([^\s"]+)', re.MULTILINE)
 _GO_TOKEN = re.compile(r'//[^\n]*|/\*.*?\*/|"[^"\n]*"|`[^`]*`|\w+|[().;]|\S', re.DOTALL)
 _ROOT_VARIABLE = re.compile(r"^/?(?:\$\{PROJECT_ROOT\}|\{root:uri\})/?")
@@ -138,8 +139,8 @@ class Repository:
         for name, path in _poetry_sources(data):
             yield name, self.leads_to(project, path) if path is not None else None, manifest
         for path in self._requirement_files(project):
-            for name, target in _requirement_paths(self.text(path)):
-                yield name, self.leads_to(project, target), path  # pip reads them from where it runs
+            for name, target in _requirement_sources(self.text(path)):  # pip reads a path from where it runs
+                yield name, self.leads_to(project, target) if target is not None else None, path
 
     def _uv_sources(self, project: str, data: dict[str, Any]) -> dict[str, list[tuple[str, dict[str, Any]]]]:
         """uv's sources by package name, each with the folder its path is relative to: the project's own, else those of
@@ -297,20 +298,24 @@ def _poetry_sources(data: dict[str, Any]) -> Iterator[tuple[str, str | None]]:
                 yield _normal(name), path if isinstance(path, str) else None
 
 
-def _requirement_paths(text: str) -> Iterator[tuple[str, str]]:
-    """(normalised name or "", the path or `file:` URL) for each one a requirements file installs from."""
+def _requirement_sources(text: str) -> Iterator[tuple[str, str | None]]:
+    """(normalised name or "", the path or `file:` URL, None for an index or another address) for each requirement of a
+    requirements file; an address with no name before it is left out."""
     for raw in re.sub(r"\\\r?\n", " ", text).splitlines():
         line = re.split(r"(?:^|\s)#", raw, maxsplit=1)[0].split(";")[0].strip()
         editable = re.match(r"(?:-e|--editable)(?:\s+|=)(.+)", line)
         target = editable[1].strip() if editable else line
-        if named := re.match(r"([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*@\s*(file:\S+)", target):
-            yield _normal(named[1]), named[2]
+        named = _REQUIREMENT.match(target)
+        if named and named[2]:
+            yield _normal(named[1]), named[2] if named[2].startswith("file:") else None
         elif (
             target.startswith(("./", "../", "/", "file:"))
             or target in (".", "..")
             or (editable and "://" not in target)
         ):
             yield "", re.sub(r"\[[^\]]*\]$", "", target.split()[0])
+        elif named:
+            yield _normal(named[1]), None
 
 
 def _cargo_paths(

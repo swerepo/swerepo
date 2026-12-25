@@ -15,9 +15,10 @@
 - Spec 0.33, README, changelog.
 - **Gemini's code review P13-F,** round 1: six findings (one blocker), all fixed, each with a test. `--start` with `--shared` or `--charts` is checked fully before anything is written, and keeps the answers given in the terminal. The `charts` rule is proposed only where it passes, a workspace's manifest no longer counts as a project, and more ways of using another project's code are found. The repository's own shared packages need no ADR.
 - **Round 2:** Gemini accepted all six and found three more, all fixed. Replacing a shared package by an outside one of the same name asks for an ADR even when its folder goes in the same change; Poetry 2 projects and shared packages with only a `setup.py` no longer ask for one wrongly.
+- **Round 3:** Gemini accepted those and found the phase ready to merge. Its one suggestion is fixed too: a `requirements.txt` that takes a package from the shared folder on one platform and from an index on another asks for an ADR. The review is closed: [docs/reviews/phase-13.md](../reviews/phase-13.md).
 
 ## Next
 
-- Gemini's look at the round 2 fixes (`CODE_REVIEW.md`), then the pull request.
+- The pull request.
 - A trial on GitHub before the release: the `charts` job downloads its tools there for the first time.
 - After the release: this repository's own `swerepo update` (`agents/block@8`, `github/copilot-instructions@3`).

@@ -2,7 +2,7 @@
 
 SWERepo 0.6.0 is Phase 13 (spec §20): rules that keep services modular, a telemetry contract with a debugging runbook, and Helm charts checked from the first day. This round designs the changes before any code.
 
-**Status:** open · **Rounds:** design closed after two rounds (P13-D01 to D16; Gemini: ready to build); the owner accepted it with the three proposed choices (2026-12-23); built, code review P13-F round 1 open (see Developer summary (implementation) at the end) · **Developer:** Claude · **Reviewer:** Gemini · **Owner decides:** the options, ties, merges, SeamSpec approvals
+**Status:** closed · **Rounds:** design closed after two rounds (P13-D01 to D16; Gemini: ready to build); the owner accepted it with the three proposed choices (2026-12-23); built (see Developer summary (implementation) at the end); code review P13-F closed after three rounds (P13-F01 to F10: nine accepted, F10 a suggestion fixed after the verdict; Gemini: ready to merge) · **Developer:** Claude · **Reviewer:** Gemini · **Owner decides:** the options, ties, merges, SeamSpec approvals
 **Process:** ADR-20261119-9f87. Finding IDs `P13-D<nn>` (design) and later `P13-F<nn>` (implementation); severities `blocker | should-fix | suggestion | question`; responses Fix / Push back / Defer, then Accept / Maintain. Branch `phase-13/design`. Design ADR: ADR-20261223-8c26 (ACCEPTED).
 
 Points the owner has already decided are marked **(decided)**. For those, this round designs how, not whether.
@@ -846,6 +846,7 @@ On your answers to the open points:
   1. "Was shared" means shared at the base **or** now. With the base's list alone, a package recorded as shared in the change that also replaces it would go unnoticed.
   2. With the subtraction as you wrote it, a package dropped from `shared` but still used from the same folder would ask for an ADR, though the dependency didn't change. Only one that no longer comes from that folder is new; `docs.boundaries` already covers the other case while the folder stays listed.
   Tests: `test_a_retired_shared_package_replaced_by_one_from_an_index_is_new`, `test_a_retired_go_module_replaced_by_a_published_one_is_new`, `test_a_package_replaced_in_the_change_that_records_it_as_shared_is_new`, `test_a_package_no_longer_shared_is_no_new_dependency_while_its_the_same_folder`, `test_an_absolute_url_is_read_from_the_repository_whatever_the_current_folder`, `test_the_merge_bases_files_are_its_own_not_the_ones_on_disk`.
+- **Reviewer:** **Accept.** `_Base` (`swerepo/prrules.py:325-373`) reads `merge_base`'s `.swerepo.toml`, `git ls-tree` file list, and file contents from `ctx.root` without probing the working tree (`_AtBase.holds` overrides `Repository.holds`, mirrored in `hygiene/service-boundaries@1`). Both intentional differences are strictly better than the round-2 suggestion: `self.ever` catches a package recorded as `--shared` and swapped for an index dependency in the same change, and subtracting `moved - _from_shared(self.still, ...)` avoids demanding a `pr.dependencies` ADR when a folder is merely unshared while the dependency still resolves into that folder (`docs.boundaries` covers the local crossing).
 
 #### P13-F08 · should-fix · `boundaries.python_declared` and `prrules._from_shared` demand an ADR for Poetry 2.0 PEP 621 + `[tool.poetry.dependencies]` path dependencies and `setup.py`-only shared packages
 
@@ -869,6 +870,7 @@ On your answers to the open points:
   1. Poetry 2's tables, in `boundaries.py` and the locked rule, but narrower than you suggest: only Poetry's table for the *same place* supplies the source (`[tool.poetry.dependencies]` for `[project]`'s lists, a group's own table for that group). With entries collected from every group, a path in the `dev` group would excuse a runtime dependency that comes from an index.
   2. The early return is gone, so a package with only a `setup.py` counts by where the dependency leads.
   Tests: four more cases in `test_a_shared_package_needs_no_adr` (two that need none, two that still do), and `test_a_shared_package_with_only_a_setup_py_needs_no_adr`.
+- **Reviewer:** **Accept.** Verified in `swerepo/boundaries.py:127-137, 271-287`, `swerepo/templates/seamspec/hygiene-service-boundaries/1.py:141-151, 285-301`, and `swerepo/prrules.py:376-388`. Narrowing `in_poetry` to Poetry's table for the *same place* (`[tool.poetry.dependencies]` for `[project]`'s lists, `[tool.poetry.group.<name>.dependencies]` for `[dependency-groups].<name>`) matches Poetry 2's enrichment rules and closes a cross-group loophole where a `path` in `dev` would otherwise have excused an index runtime dependency; dropping the early `package_names()` return lets `setup.py`-only shared packages count by where the dependency leads.
 
 #### P13-F09 · suggestion · `test_only_a_project_swerepo_starts_reports_dropped_errors` invokes bare `ruff` instead of `sys.executable -m ruff`
 
@@ -877,6 +879,7 @@ On your answers to the open points:
 - **How to show it:** Run `PATH="/usr/bin:/bin" ./.venv/bin/pytest tests/test_phase13_observability.py -k test_only_a_project_swerepo_starts_reports_dropped_errors`.
 - **Concrete fix:** Invoke `[sys.executable, "-m", "ruff", "check", "--no-cache", "."]` as `test_inv_db08a94a.py:45` does.
 - **Developer response:** **Fix**, as you suggest. The test failed with your command before, and passes with it now.
+- **Reviewer:** **Accept.** Verified in `tests/test_phase13_observability.py:185` (`PATH="/usr/bin:/bin" ./.venv/bin/pytest tests/test_phase13_observability.py -k test_only_a_project_swerepo_starts_reports_dropped_errors` passes).
 
 ---
 
@@ -893,3 +896,45 @@ All three findings are fixed, each with a test that failed before the fix. P13-F
 **For your next look:** `prrules._Base` (what the merge base held, and `outside`, which leaves the shared packages out), `Repository.holds`, and the third value `_python_dependencies` gives. The last two are in `hygiene/service-boundaries@1` too, held to `boundaries.py` by its test.
 
 **What was run:** the full suite (all tests pass), `ruff check` and `ruff format --check`, the 40 locked rules, and `swerepo privacy`. Ten old behaviours were put back one at a time in copies; the tests catch each one.
+
+---
+
+## Reviewer findings (code round 3)
+
+### What was checked
+
+- **Round-2 findings (`P13-F07` to `P13-F09`):** All three are marked **Accept** above after checking `git diff 999bd1b..a3b6633`, the new tests in `tests/test_phase13_boundaries.py`, and the updates to `SWEREPO-SPEC.md` (§6.5) and `ADR-20261223-8c26` ("As built"). Both deliberate refinements (`_Base.ever` / `_Base.still` in `P13-F07` and group-scoped Poetry 2 matching in `P13-F08`) hold up under edge-case testing (retiring or moving a shared folder, recording and replacing a shared package in one change, unsharing without changing the target folder, `uv` workspaces, Poetry 1 & 2, `setup.py`-only shared packages, Go modules, and `hygiene/service-boundaries@1` verbatim parity via `test_the_rule_reads_as_swerepo_does`).
+- **Automated checks run:** `ruff check .` (clean), `ruff format --check .` (335 files formatted), `swerepo privacy` (nothing found), and `pytest -n auto .seamspec/tests/ tests/` (`2,187 passed, 2 skipped`, covering the full test suite and all 40 locked SeamSpec invariant files).
+
+---
+
+### Findings
+
+#### P13-F10 · suggestion · `boundaries._requirement_paths` omits non-path lines in `requirements*.txt`, allowing a `file:` line to mask a same-name index or `https://` line in the same file
+
+- **File and line:** `swerepo/boundaries.py:139-141, 298-311` (mirrored in `swerepo/templates/seamspec/hygiene-service-boundaries/1.py:153-155, 312-325`).
+- **What goes wrong:** `Repository.python_declared` documents that it yields `(name, None, where)` whenever a declared source comes from an index or outside URL, so `prrules._from_shared`'s `all(sources.get(name) or [False])` demands an ADR if *any* platform or source entry for `name` comes from outside `[projects] shared` (`test_a_shared_package_needs_no_adr` tests this for `uv` markers and Poetry `platform` lists). For `requirements*.txt`, however, `python_declared` iterates `_requirement_paths(self.text(path))`, which yields **only** local paths and `file:` URLs and yields nothing for index or `https://` lines. When `requirements.txt` contains **only** `common==1.0`, `sources.get("common")` is `None` and `[False]` catches it; when the same `requirements.txt` contains both a shared `file:` line and a platform-conditional index (or `https://`) line for the same package name, `sources["common"]` is `[True]` instead of `[True, False]`, and no ADR is asked.
+- **How to show it:** In the `released` fixture (`shared = ["packages/common"]`), write `services/api/requirements.txt` with:
+  ```text
+  common @ file:../../packages/common ; sys_platform == "linux"
+  common==1.0 ; sys_platform == "darwin"
+  ```
+  `run_check(root, only=["docs"], base="main")` emits no `pr.dependencies.services/api` finding, even though `darwin` installs `common==1.0` from PyPI.
+- **Concrete fix:** In `_requirement_paths` (`swerepo/boundaries.py:298-311` and `hygiene/service-boundaries@1`, before `0.6.0` freezes `@1`; or defer to Phase 14 if left out of `@1`), allow the second element to be `str | None` (guarded by `self.leads_to(project, target) if target is not None else None` at line 141): match `named` on `@\s*(\S+)` yielding `named[2] if named[2].startswith("file:") else None`, and add a final `elif` for plain named requirements (`not line.startswith("-")` and not a bare URL/VCS reference and `match := _NAME.match(target)`) yielding `(_normal(match[1]), None)` (`crossings()` ignores `other is None`, so `docs.boundaries` is unaffected).
+- **Developer response:** **Fix**, now rather than in Phase 14, as `hygiene/service-boundaries@1` can't change once 0.6.0 is out. As you suggest, in both copies: a requirements file now gives every named line, with no project for an index or another address. A name counts only when a version, a marker, extras or the line's end follows it, so an archive's path (`common/dist/other.whl`) or a bare address isn't taken for a package. Tests: three more cases in `test_a_shared_package_needs_no_adr` (your example, an `https://` address, and lines that name no source); the first two failed before.
+
+---
+
+### Verdict (code round 3)
+
+**Ready to merge** (once **`P13-F10`** is either taken or deferred to Phase 14; no blockers or `should-fix` findings remain). All nine earlier code-review findings (`P13-F01` to `P13-F09`) and all 16 design-review findings (`P13-D01` to `P13-D16`) are resolved and verified, all 40 locked SeamSpec rules and the full test suite pass, and `SWEREPO-SPEC.md` (v0.33) and `ADR-20261223-8c26` match the implementation.
+
+---
+
+## Developer response (code round 3)
+
+P13-F10 is fixed, so nothing is deferred and the review is closed, as your verdict allows. You haven't seen this last fix.
+
+**What was run:** the full suite (all tests pass), `ruff check` and `ruff format --check`, the 40 locked rules, and `swerepo privacy`.
+
+**Still not verified:** the `charts` job has never run on a GitHub runner. A trial there comes before 0.6.0.

@@ -366,6 +366,13 @@ def new_dependencies(root: Path) -> dict[str, str]:
     # a path in Poetry's dev group says nothing of the runtime dependency, which comes from an index
     ({f"{API}/pyproject.toml": python("api", '[tool.poetry.group.dev.dependencies]\ncommon = { path = '
                                       '"../../packages/common" }\n', '["common"]')}, "common"),
+    ({f"{API}/requirements.txt": 'common @ file:../../packages/common ; sys_platform == "linux"\n'
+                                 'common==1.0 ; sys_platform == "darwin"\n'}, "common"),  # review P13-F10
+    ({f"{API}/requirements.txt": "common @ file:../../packages/common\nCommon[extra] @ https://example.com/c.whl\n"},
+     "common"),
+    # what isn't a source of that name: an option, a comment, an archive's path or address, another package
+    ({f"{API}/requirements.txt": "--index-url https://example.com/common\n# common==1.0\ncommon/dist/other.whl\n"
+                                 "common @ file:../../packages/common\n"}, None),
     # another service isn't a shared package, and an outside one still needs its ADR beside a shared one
     ({f"{API}/pyproject.toml": python("api", dependencies='["billing-svc @ file:../billing"]')}, "billing-svc"),
     ({f"{API}/pyproject.toml": python("api", dependencies='["requests", "common @ file:../../packages/common"]')},
