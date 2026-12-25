@@ -54,15 +54,23 @@ def runbooks(observability: bool) -> tuple[str, ...]:
 
 def telemetry_names(repository: str, projects: list[str]) -> dict[str, str]:
     """Each project's `OTEL_SERVICE_NAME`: the last part of its folder, with the parts before it added while two would
-    share a name; the repository's name for the root (`.`). The charts use the same (review P13-D07)."""
-    names = {}
-    for project in projects:
-        parts = [repository] if project == "." else project.split("/")
-        others = [[repository] if other == "." else other.split("/") for other in projects if other != project]
-        length = 1
-        while length < len(parts) and any(other[-length:] == parts[-length:] for other in others):
-            length += 1
-        names[project] = "-".join(parts[-length:])
+    share a name as written (`services/foo-bar` and `a/foo/bar`; Copilot on PR #64); the repository's name for the
+    root (`.`). Two whole paths that still read the same get a number. The charts use the same (review P13-D07)."""
+    parts = {project: [repository] if project == "." else project.split("/") for project in projects}
+    length = dict.fromkeys(parts, 1)
+    while True:
+        names = {project: "-".join(own[-length[project] :]) for project, own in parts.items()}
+        used = list(names.values())
+        longer = [p for p, name in names.items() if used.count(name) > 1 and length[p] < len(parts[p])]
+        if not longer:
+            break
+        for project in longer:
+            length[project] += 1
+    for project in sorted(names):
+        base, number = names[project], 2
+        while any(names[other] == names[project] for other in names if other < project):
+            names[project] = f"{base}-{number}"
+            number += 1
     return names
 
 

@@ -244,7 +244,10 @@ case "$1 $2" in
   "template check") last="${@: -1}"; cat "$3/rendered.yaml"; [ "$last" = "$KUBERNETES" ] || cat "$last" ;;
   "dependency list") cat "$3/needs" 2>/dev/null || echo "WARNING: no dependencies" ;;
   "dependency build") [ ! -f "$3/unreachable" ] ;;
-  "repo add") ;;
+  "repo add")  # as Helm does: a name already there with another address is refused
+    known="$(sed -n "s|^$3 ||p" "$HELM_REPOSITORY_CONFIG" 2>/dev/null)"
+    [ -z "$known" ] || [ "$known" = "$4" ] || exit 1
+    echo "$3 $4" >> "$HELM_REPOSITORY_CONFIG" ;;
   *) exit 9 ;;
 esac
 """
@@ -353,6 +356,18 @@ def test_missing_dependencies_are_fetched_from_the_locked_repositories(charts: P
     added = [f"helm repo add repository-{n} https://charts.example.com/{x}" for n, x in enumerate("wxz", start=1)]
     assert [c for c in calls if "repo add" in c] == added
     assert [c for c in calls if "dependency build" in c] == ["helm dependency build a"]
+
+
+def test_two_charts_with_a_repository_each(charts: Path, tmp_path: Path):
+    """The charts share Helm's list of repositories, so no name is used twice (Copilot on PR #64)."""
+    for name in ("a", "b"):
+        lock = f"dependencies:\n- name: x\n  repository: https://charts.example.com/{name}\n  version: 1.0.0\n"
+        make(charts, {f"{name}/needs": "NAME\tSTATUS\nx\tmissing\n", f"{name}/Chart.lock": lock})
+    code, problems, calls = check_charts(charts, tmp_path, "a service enforce\nb service enforce\n")
+    assert (code, problems) == (0, [])
+    added = [f"helm repo add repository-{n} https://charts.example.com/{x}" for n, x in enumerate("ab", start=1)]
+    assert [c for c in calls if "repo add" in c] == added
+    assert [c for c in calls if "dependency build" in c] == ["helm dependency build a", "helm dependency build b"]
 
 
 @pytest.mark.parametrize(("machine", "good"), [("x86_64", True), ("aarch64", True), ("x86_64", False), ("s390x", True)])

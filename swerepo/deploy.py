@@ -133,6 +133,12 @@ def starter_folder(project: str) -> str:
     return "chart" if project == "." else f"{project}/chart"
 
 
+def holds_chart(root: Path, folder: str) -> bool:
+    """Whether `folder` has a Chart.yaml, whatever kind of chart it is, a link that leads nowhere included."""
+    path = root / folder / "Chart.yaml"
+    return path.is_symlink() or path.exists()
+
+
 def chart_name(name: str) -> str:
     """`name` as Helm and Kubernetes allow it: lower-case letters, digits and `-`, a letter first, at most 53
     characters, and never a word YAML reads as something else (`on`, `null`)."""

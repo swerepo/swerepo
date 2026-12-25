@@ -123,9 +123,18 @@ def test_it_needs_docs_and_a_true_or_false(shop: Path):
     (["services/api", "admin/api"], {"services/api": "services-api", "admin/api": "admin-api"}),
     ([".", "apps/shop"], {".": "shop", "apps/shop": "apps-shop"}),
     (["a/x/api", "b/x/api"], {"a/x/api": "a-x-api", "b/x/api": "b-x-api"}),
+    # unique as written, whatever hyphens the folders have (Copilot on PR #64)
+    (["services/foo-bar", "a/foo/bar", "b/bar"],
+     {"services/foo-bar": "services-foo-bar", "a/foo/bar": "a-foo-bar", "b/bar": "b-bar"}),
+    ([".", "a/my/shop", "b/shop", "my-shop"],
+     {".": "shop", "a/my/shop": "a-my-shop", "b/shop": "b-shop", "my-shop": "my-shop"}),
+    # two whole paths that read the same, whatever the order they are listed in
+    (["a-b/c", "a/b-c", "x/c", "y/b-c"], {"a-b/c": "a-b-c", "a/b-c": "a-b-c-2", "x/c": "x-c", "y/b-c": "y-b-c"}),
+    (["y/b-c", "x/c", "a/b-c", "a-b/c"], {"a-b/c": "a-b-c", "a/b-c": "a-b-c-2", "x/c": "x-c", "y/b-c": "y-b-c"}),
 ])  # fmt: skip
 def test_service_names(projects, names):
-    assert standard.telemetry_names("shop", projects) == names
+    found = standard.telemetry_names("shop", projects)
+    assert found == names and len(set(found.values())) == len(projects)
 
 
 # --- the question -------------------------------------------------------------------------------------------------

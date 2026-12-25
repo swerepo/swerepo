@@ -59,6 +59,7 @@
           work="$(mktemp -d)"
           export HELM_REPOSITORY_CONFIG="$work/repositories.yaml" HELM_REPOSITORY_CACHE="$work/cache"
           failed=0
+          number=0  # of the Helm repositories added: they share one list, whichever chart needs them
 
           report() {
             if [ "$enforce" = enforce ]; then
@@ -72,7 +73,7 @@
           # The charts this one needs, when they aren't in its charts/ folder. Helm downloads only from repositories it
           # was told about, so each one Chart.lock names is added first.
           dependencies() {
-            local needed url number=0
+            local needed url
             needed="$(helm dependency list "$chart")" || return 1
             grep -qE '(missing|wrong version)[[:space:]]*$' <<< "$needed" || return 0
             if [ -f "$chart/Chart.lock" ]; then

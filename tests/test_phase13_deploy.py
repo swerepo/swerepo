@@ -200,6 +200,19 @@ def test_an_existing_chart_is_adopted_and_only_recorded(shop: Path):
     assert not make_plan(shop, only=["deploy"]).changes
 
 
+@pytest.mark.parametrize("args", [["--charts", API], ["--charts", f"{API}=cron"]])
+def test_a_starter_never_goes_into_a_chart_thats_there(shop: Path, args):
+    """A library chart is never deployed by itself, nor turned into a service's chart (Copilot on PR #64)."""
+    make(shop, {f"{API}/chart/Chart.yaml": CHART.format("common") + "type: library\n"})
+    commit(shop, "a library chart")
+    before = {path: path.read_bytes() for path in shop.rglob("*") if path.is_file() and ".git/" not in str(path)}
+    done = run(shop, *args, "--yes")
+    assert done.exit_code == 2 and f"{API}/chart already holds a chart" in done.output, done.output
+    assert {
+        path: path.read_bytes() for path in shop.rglob("*") if path.is_file() and ".git/" not in str(path)
+    } == before
+
+
 def test_whose_chart_it_is():
     projects = [".", "services/api", "admin/api", "services/web"]
     folders = ["charts/api", "charts/web", "services/api/deploy", "deploy/helm", "charts/shop", "charts/other"]

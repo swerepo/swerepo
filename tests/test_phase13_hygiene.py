@@ -126,6 +126,14 @@ def weaken(old: str, new: str):
     return lambda job: job.replace(old, new, 1)
 
 
+def around_the_loop(before: str, after: str, then: str = ""):
+    """The job with a line before its loop over the charts, and one after it."""
+    start, end = "          while read -r chart kind enforce files; do\n", '          done <<< "$CHARTS"\n'
+    lead = "".join(f"          {line}\n" for line in (before, then) if line)
+    tail = f"          {after}\n" if after else ""
+    return lambda job: job.replace(start, lead + start, 1).replace(end, end + tail, 1)
+
+
 @pytest.mark.parametrize(("change", "says"), [
     (weaken('|| report "kube-linter finds', "|| true  # report \"kube-linter finds"), "kube-linter lint is gone"),
     (weaken("helm lint --strict --kube", "helm lint --kube"), "helm lint --strict is gone"),
@@ -145,6 +153,40 @@ def weaken(old: str, new: str):
     (weaken('[ "$kind" != cron ] || probes=', "probes="), "more than scheduled jobs"),
     (weaken("$files; do", "; do"), "the script lost"),
     (weaken("check every chart\n        env:", "check every chart\n        environment:"), None),
+    # every line is still there, but the loop doesn't run, runs over something else, or its failures go nowhere
+    # (Copilot on PR #64)
+    (around_the_loop("if false; then", "fi"), "doesn't always run"),
+    (around_the_loop("if false", "fi", then="then"), "doesn't always run"),
+    (around_the_loop("if true; then :; else", "fi"), "doesn't always run"),
+    (around_the_loop("if true; then :; fi; if false; then", "fi"), "doesn't always run"),
+    (around_the_loop('if false && echo "; fi"; then', "fi"), "doesn't always run"),
+    (around_the_loop("while false; do", "done"), "doesn't always run"),
+    (around_the_loop("later() {", "}"), "doesn't always run"),
+    (around_the_loop("(", ")"), "doesn't always run"),
+    (around_the_loop(": '", "'"), "doesn't always run"),
+    (around_the_loop("cat <<'EOF'", "EOF"), "doesn't always run"),
+    (around_the_loop("false &&", ""), "doesn't always run"),
+    (around_the_loop('CHARTS=""', ""), "changes what the loop checks"),
+    (around_the_loop("unset CHARTS", ""), "changes what the loop checks"),
+    (around_the_loop("read -r CHARTS < /dev/null", ""), "changes what the loop checks"),
+    (around_the_loop("", "failed=0"), "changes what the loop checks"),
+    (around_the_loop("exec true", ""), "leaves something unchecked"),
+    (around_the_loop("trap 'exit 0' EXIT", ""), "the script has `trap"),
+    (around_the_loop("set -n", ""), "runs nothing"),
+    (around_the_loop("check() { :; }", ""), "replaces a command"),
+    (around_the_loop("kube-linter() { :; }", ""), "replaces a command"),
+    (weaken('            [ -n "$chart" ] ||', '            continue\n            [ -n "$chart" ] ||'),
+     "leaves something unchecked"),
+    (weaken('            [ -n "$chart" ] ||', '            enforce=warn\n            [ -n "$chart" ] ||'),
+     "changes what the loop checks"),
+    (weaken("            shift\n", "            shift\n            return 0\n"), "leaves something unchecked"),
+    (weaken('            wrong="$(jq', '            valid=1\n            wrong="$(jq'), "changes what the loop checks"),
+    (weaken('              report "kubeconform fails', '              echo "kubeconform fails'), "reports nothing"),
+    (weaken('              report "Helm can', '              echo "Helm can'), "reports nothing"),
+    # the team's own additions beside the checks are fine
+    (around_the_loop('echo "$CHARTS" | wc -l', 'if [ "$failed" = 1 ]; then\n            ls\n          fi'), None),
+    (around_the_loop("ours() {\n            [ -d x ] || return 0\n            ls x\n          }", "ours"), None),
+    (weaken("            check values.yaml\n", '            ls "$chart"\n            check values.yaml\n'), None),
 ])  # fmt: skip
 def test_a_weakened_job_fails(shop: Path, change, says):
     module, text = rule(shop, "charts"), (shop / CI_WORKFLOW).read_text()

@@ -61,6 +61,8 @@ What the build added to the design:
 - A dependency repository named by an alias, or that isn't `https://`, is reported instead of fetched.
 - The repository's own shared packages are left out of the new-dependency rule (`pr.dependencies`), as Rust's `path`-only entries already were: rule 14 sends shared code there, and the ADR is for what comes from outside. In Python only where the manifest's sources lead into the shared folder, so a package of the same name from an index still needs one (code review P13-F). What was shared then is read from the merge base's own `.swerepo.toml` and files, so retiring a shared package for an outside one of the same name is seen (P13-F07).
 - `swerepo/chartrule.py` holds the charts rule's reading, and `hygiene/charts@1` a copy of it, as `boundaries.py` and `hygiene/service-boundaries@1` do: SWERepo proposes the rule only where that reading passes (P13-F02).
+- The charts rule also reads what each line of the job's script is inside of (a condition, a loop, a function, quoted text), since the same lines inside `if false` check nothing (Copilot on PR #64). It is a guard against a check lost by accident or shortcut, not a shell: a script written to deceive it still needs a reviewer.
+- `OTEL_SERVICE_NAME`s are unique as written, not only as paths: `services/foo-bar` and `a/foo/bar` get a longer name each, and two whole paths that read the same a number (Copilot on PR #64).
 
 ## Consequences
 

@@ -132,6 +132,82 @@ def test_values_kept_outside_the_chart_count(shop: Path):
     assert "db.persistence.enabled" in pr(shop)[f"pr.deploy.{API}"].message
 
 
+def _values(root: Path, project: str, *names: str) -> None:
+    path = f'path = "{project}/chart"\n'
+    edit(root, ".swerepo.toml", path, f"{path}values = [{', '.join(repr(n) for n in names)}]\n")
+
+
+def _to_main(root: Path) -> None:
+    commit(root, "on main")
+    git(root, "branch", "-f", "main")
+
+
+def test_registering_a_values_file_that_was_there_counts(shop: Path):
+    """Only `.swerepo.toml` changes, and the chart now keeps state (Copilot on PR #64)."""
+    make(shop, {"env/prod.yaml": "persistence: {enabled: true}\n", "env/eu.yaml": "a: 1\n"})
+    _to_main(shop)
+    _values(shop, API, "env/eu.yaml")
+    assert pr(shop) == {}
+    edit(shop, ".swerepo.toml", "env/eu.yaml", "env/prod.yaml")
+    found = pr(shop)[f"pr.deploy.{API}"]
+    assert found.status == MISSING and "persistence.enabled turned on" in found.message
+
+
+def test_a_values_file_recorded_before_and_moved_needs_none(shop: Path):
+    make(shop, {"env/prod.yaml": "persistence: {enabled: true}\n"})
+    _values(shop, API, "env/prod.yaml")
+    _to_main(shop)
+    (shop / "env").rename(shop / "environments")
+    edit(shop, ".swerepo.toml", "env/prod.yaml", "environments/prod.yaml")
+    assert pr(shop) == {}
+
+
+def test_taking_over_anothers_chart_compares_that_chart(shop: Path):
+    """The web's own chart kept state, which says nothing of the API's when it moves there."""
+    make(shop, {f"{WEB}/chart/templates/data.yaml": PVC})
+    _to_main(shop)
+    edit(shop, ".swerepo.toml", f'path = "{WEB}/chart"', f'path = "{API}/chart"')
+    assert pr(shop) == {}
+    make(shop, {f"{API}/chart/templates/data.yaml": PVC})
+    assert [f.status for f in pr(shop).values()] == [MISSING]
+
+
+def test_adopting_a_chart_that_keeps_state_already_needs_none(tmp_path: Path):
+    chart = {"chart/Chart.yaml": "name: x\n", "chart/values.yaml": "a: 1\n", "chart/templates/data.yaml": PVC}
+    root = make(git_init(tmp_path / "one"), {"pyproject.toml": PYPROJECT.format("one"), **chart})
+    apply(make_plan(root, only=["docs", "ci"]), root)
+    commit(root, "set up")
+    git(root, "checkout", "-q", "-b", "feature")
+    apply(make_plan(root, only=["deploy"]), root)
+    assert State.load(root).charts["."].path == "chart" and pr(root) == {}
+
+
+def test_a_kube_linter_file_from_before_swerepo_counts_too(tmp_path: Path):
+    """It is kept without a record, and still says what every chart must have (Copilot on PR #64)."""
+    theirs = "checks:\n  include:\n    - run-as-non-root\n    - no-read-only-root-fs\n"
+    root = make(git_init(tmp_path / "one"), {"pyproject.toml": PYPROJECT.format("one"), LINTER: theirs})
+    apply(make_plan(root, only=["docs", "ci", "deploy"], charts={".": "service"}), root)
+    assert LINTER not in State.load(root).files()
+    commit(root, "set up")
+    git(root, "checkout", "-q", "-b", "feature")
+    make(root, {"README.md": "# one\n"})
+    assert pr(root) == {}
+    edit(root, LINTER, "    - run-as-non-root\n", "")
+    assert pr(root)["pr.deploy.checks"].status == MISSING
+    (root / LINTER).unlink()
+    assert pr(root)["pr.deploy.checks"].status == MISSING
+
+
+def test_a_kube_linter_file_that_comes_with_deploy_is_no_change(tmp_path: Path):
+    root = make(git_init(tmp_path / "one"), {"pyproject.toml": PYPROJECT.format("one")})
+    apply(make_plan(root, only=["docs", "ci"]), root)
+    commit(root, "set up")
+    git(root, "checkout", "-q", "-b", "feature")
+    make(root, {LINTER: "checks:\n  include:\n    - run-as-non-root\n"})
+    apply(make_plan(root, only=["deploy"], charts={".": "service"}), root)
+    assert LINTER not in State.load(root).files() and pr(root) == {}
+
+
 def test_a_change_of_what_every_chart_must_have(shop: Path):
     edit(shop, LINTER, "    - run-as-non-root\n", "")
     assert pr(shop)["pr.deploy.checks"].status == MISSING

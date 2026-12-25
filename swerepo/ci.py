@@ -115,10 +115,20 @@ def _git(root: Path, *args: str) -> str | None:
     return done.stdout.strip() if done.returncode == 0 else None
 
 
+def new_branch(root: Path) -> str:
+    """The branch a new repository starts on: the person's own `init.defaultBranch`, else `main`. Without one, git's
+    answer depends on who built it (`master` on Linux, `main` in Apple's), so `git_init` names it."""
+    name = _git(root, "config", "--get", "init.defaultBranch") or ""
+    return name if _SAFE_NAME.fullmatch(name) else "main"
+
+
 def default_branch(root: Path) -> str:
     """The branch pushes are checked on: the remote's default branch, else `main` or `master` if that is the
     branch checked out, else the first of `main` and `master` the clone has (on `swerepo-setup` or a feature branch
-    cut from `master`, review P8-S08), else `main`. Only plain names are written into the workflow."""
+    cut from `master`, review P8-S08), else `main`; before `git init`, the one it will start. Only plain names are
+    written into the workflow."""
+    if _git(root, "rev-parse", "--git-dir") is None:
+        return new_branch(root)
     remote = _git(root, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD") or ""
     if remote.startswith("origin/"):
         name = remote.removeprefix("origin/")

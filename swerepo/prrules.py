@@ -479,8 +479,9 @@ def _only_commits_by(ctx: Context, merge_base: str, base: str, author: str) -> b
 
 def _charts(ctx: Context, merge_base: str, changes, adr: bool, adr_in, ok, missing) -> list[Finding]:
     """A chart that starts to keep state, or opts out of a check, needs an ADR (ADR-20261223-8c26, change D.8): each
-    recorded chart now against the same project's at the merge base. The root's ADR folder satisfies any; a service's
-    own only a chart that service alone uses. A change of what kube-linter requires, other than SWERepo's own, too."""
+    recorded chart now against what was recorded at the merge base, its values files included, so registering one that
+    was there already counts (Copilot on PR #64). The root's ADR folder satisfies any; a service's own only a chart
+    that service alone uses. A change of what kube-linter requires, other than SWERepo's own, too."""
     state = ctx.state
     if state is None:
         return []
@@ -492,14 +493,19 @@ def _charts(ctx: Context, merge_base: str, changes, adr: bool, adr_in, ok, missi
     recorded = _state_at(ctx, merge_base) if users else None
     earlier = recorded.charts if recorded else {}
     for path, projects in users.items():
-        values = [name for project in projects for name in state.charts[project].values]
-        old = next((earlier[project] for project in projects if project in earlier), state.charts[projects[0]])
-        folders = (f"{path}/", f"{old.path}/")
-        if old.path == path and not any(p.startswith(folders) or p in values for _, p in changes):
+        values = {name for project in projects for name in state.charts[project].values}
+        # this chart as recorded then, by whichever project; else, moved, its projects' own; else, just adopted, as now
+        old = ([chart for chart in earlier.values() if chart.path == path]
+               or [earlier[project] for project in projects if project in earlier]
+               or [state.charts[project] for project in projects])  # fmt: skip
+        old_values = {name for chart in old for name in chart.values}
+        folders = tuple({f"{path}/", *(f"{chart.path}/" for chart in old)})
+        same = values == old_values and all(chart.path == path for chart in old)
+        if same and not any(p.startswith(folders) or p in values for _, p in changes):
             continue
         listing = (ctx.git("ls-tree", "-r", "-z", "--name-only", merge_base) or "").split("\0")
-        base = [ctx.git("show", f"{merge_base}:{name}") or ""
-                for name in deploy.chart_texts(listing, old.path, [*old.values, *values])]  # fmt: skip
+        then = {name for chart in old for name in deploy.chart_texts(listing, chart.path, chart.values)}
+        base = [ctx.git("show", f"{merge_base}:{name}") or "" for name in sorted(then)]
         now = [ctx.read(name) or "" for name in deploy.chart_texts(ctx.detection.files, path, values)]
         before = deploy.needs_adr(base)
         new = [name for name, count in deploy.needs_adr(now).items() if count > before.get(name, 0)]
@@ -515,9 +521,11 @@ def _charts(ctx: Context, merge_base: str, changes, adr: bool, adr_in, ok, missi
             fix = f"record an ADR (swerepo adr new, or swerepo adr new --scope {project})" if scoped else ADR
             found.append(missing(item, f"{message}: it needs an ADR", path, fix))
     record = state.files().get(deploy.KUBE_LINTER)
-    if record is not None and deploy.KUBE_LINTER in [p for _, p in changes]:
+    changed = {p: status for status, p in changes}.get(deploy.KUBE_LINTER)
+    # a file kept from before SWERepo has no record, and counts once it changes; one just added has nothing to compare
+    if changed and (record is not None or ("deploy" in state.components and changed != "A")):
         text = ctx.read(deploy.KUBE_LINTER)
-        if text is None or fingerprint(text) != record.written:  # SWERepo's own change isn't one
+        if text is None or record is None or fingerprint(text) != record.written:  # SWERepo's own change isn't one
             item, message = "pr.deploy.checks", f"what every chart must have changed ({deploy.KUBE_LINTER})"
             found.append(ok(item, f"{message}, with an ADR", deploy.KUBE_LINTER) if adr else
                          missing(item, f"{message}: it needs an ADR", deploy.KUBE_LINTER, ADR))  # fmt: skip

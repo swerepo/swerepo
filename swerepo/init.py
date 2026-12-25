@@ -3266,6 +3266,11 @@ def _deploy_choice(
             result.charts[project] = _adopted(result, project, str(path), kind)
         elif found[project].unclear and path != new:
             unclear.append(project)
+        elif deploy.holds_chart(ctx.root, new):  # a library chart, one among tests: never written into
+            raise UsageError(f"--charts: {new} already holds a chart SWERepo doesn't deploy by itself (a library "
+                             f"chart, or one among tests or examples), so {deploy.named(project)} gets no new one "
+                             f"there: move it, or record the chart to use in {FILE_NAME} under "
+                             f'[deploy.charts."{project}"]')  # fmt: skip
         else:
             result.charts[project] = Chart(new, kind, True)
             result.starters.append(project)
@@ -4299,10 +4304,13 @@ def _check_targets(plan: Plan, root: Path) -> None:
         raise InitError(f"{FILE_NAME} changed since the plan was made: nothing written; run init again")
 
 
-def git_init(root: Path) -> None:
-    """`git init` in `root`; the error names neither the folder nor git's output, which hold the absolute path."""
+def git_init(root: Path, branch: str = "") -> None:
+    """`git init` in `root`, on `branch` (the one the plan's files name) or `ci.new_branch`'s; the error names neither
+    the folder nor git's output, which hold the absolute path."""
+    start = f"init.defaultBranch={branch or ci.new_branch(root)}"
     try:
-        done = subprocess.run(["git", "init", "-q", str(root)], check=False, capture_output=True, timeout=60)
+        done = subprocess.run(["git", "-c", start, "init", "-q", str(root)], check=False, capture_output=True,
+                              timeout=60)  # fmt: skip
     except (OSError, subprocess.SubprocessError) as error:
         reason = error.strerror if isinstance(error, OSError) and error.strerror else type(error).__name__
         raise InitError(f"git init failed ({reason})") from error
@@ -4320,7 +4328,7 @@ def apply(plan: Plan, root: Path, *, writing: Callable[[], None] | None = None) 
         writing()
     for action in plan.actions:
         if action.verb == GIT_INIT:
-            git_init(root)
+            git_init(root, plan.default_branch)
     for action in plan.actions:
         if action.verb not in WRITES or action.path is None or action.content is None:
             continue
