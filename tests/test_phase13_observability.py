@@ -2,6 +2,7 @@
 (`--observability`), and dropped errors reported in the Python projects SWERepo starts."""
 
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -181,8 +182,8 @@ def test_only_a_project_swerepo_starts_reports_dropped_errors(shop: Path, staged
     assert not [f for f in run_check(shop, only=["ci"]).findings if f.status == "outdated"]
     # ruff itself reads the block, and says so for a dropped error
     (shop / "services/new/src/new/drop.py").write_text("try:\n    print()\nexcept Exception:\n    pass\n")
-    lint = subprocess.run(["ruff", "check", "--no-cache", "."], cwd=shop / "services/new", capture_output=True,
-                          text=True, check=False)  # fmt: skip
+    lint = subprocess.run([sys.executable, "-m", "ruff", "check", "--no-cache", "."], cwd=shop / "services/new",
+                          capture_output=True, text=True, check=False)  # fmt: skip
     assert lint.returncode == 1 and "S110" in lint.stdout
 
 

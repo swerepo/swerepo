@@ -71,7 +71,10 @@ class Repository:
             return None
         parts = [] if path in ("", ".") else path.split("/")
         between = ("/".join(parts[:n]) for n in range(1, len(parts) + 1))
-        return None if any((self.root / f / name).is_file() for f in between for name in MANIFESTS) else "."
+        return None if any(self.holds(f"{f}/{name}") for f in between for name in MANIFESTS) else "."
+
+    def holds(self, path: str) -> bool:
+        return (self.root / path).is_file()
 
     def text(self, path: str) -> str:
         try:
@@ -121,10 +124,12 @@ class Repository:
         manifest = _join(project, "pyproject.toml")
         data = self.toml(manifest)
         sources = self._uv_sources(project, data)
-        for name, url in _python_dependencies(data):
+        for name, url, in_poetry in _python_dependencies(data):
             if url is not None:
                 yield name, self.leads_to(project, url) if url.startswith("file:") else None, manifest
                 continue
+            if in_poetry and name not in sources:
+                continue  # Poetry's own table says where it comes from, below
             for folder, source in sources.get(name) or [(project, {})]:
                 if isinstance(source.get("path"), str):
                     yield name, self.leads_to(folder, source["path"]), manifest
@@ -263,16 +268,22 @@ def _cargo_workspace(data: dict[str, Any]) -> bool:
     return "workspace" in data
 
 
-def _python_dependencies(data: dict[str, Any]) -> Iterator[tuple[str, str | None]]:
-    """(normalised name, its URL or None) for each requirement of a pyproject.toml's standard and uv tables."""
+def _python_dependencies(data: dict[str, Any]) -> Iterator[tuple[str, str | None, bool]]:
+    """(normalised name, its URL or None, whether Poetry's own table for the same place has it too) for each
+    requirement of a pyproject.toml's standard and uv tables. Poetry 2 takes the source of a standard dependency from
+    `[tool.poetry.dependencies]`, and that of a group's from the same group's table, never from another's."""
     project = _table(data, "project")
-    lists = [project.get("dependencies"), _table(data, "build-system").get("requires"),
-             _table(data, "tool", "uv").get("dev-dependencies"), *_table(project, "optional-dependencies").values(),
-             *_table(data, "dependency-groups").values()]  # fmt: skip
-    for entries in lists:
+    main = _table(data, "tool", "poetry", "dependencies")
+    lists = [(project.get("dependencies"), main), (_table(data, "build-system").get("requires"), {}),
+             (_table(data, "tool", "uv").get("dev-dependencies"), {})]  # fmt: skip
+    lists += [(entries, main) for entries in _table(project, "optional-dependencies").values()]
+    lists += [(entries, _table(data, "tool", "poetry", "group", name, "dependencies"))
+              for name, entries in _table(data, "dependency-groups").items()]  # fmt: skip
+    for entries, poetry in lists:
+        described = {_normal(name) for name in poetry}
         for entry in entries if isinstance(entries, list) else []:
             if isinstance(entry, str) and (match := _NAME.match(entry)):
-                yield _normal(match[1]), match[2]
+                yield _normal(match[1]), match[2], _normal(match[1]) in described
 
 
 def _poetry_sources(data: dict[str, Any]) -> Iterator[tuple[str, str | None]]:

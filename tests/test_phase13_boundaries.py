@@ -1,5 +1,6 @@
 """Phase 13, change B (ADR-20261223-8c26): which project uses another's code, and shared packages (`--shared`)."""
 
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -15,6 +16,7 @@ from swerepo.check import MISSING, OK, UsageError, run_check
 from swerepo.cli import app
 from swerepo.detect import list_files
 from swerepo.init import InitError, apply, make_plan
+from swerepo.prrules import _AtBase
 from swerepo.render import TemplateStore
 from swerepo.state import State
 
@@ -345,12 +347,25 @@ def new_dependencies(root: Path) -> dict[str, str]:
     ({f"{API}/pyproject.toml": '[tool.poetry]\nname = "api"\n[tool.poetry.dependencies]\npython = "^3.12"\n'
                                'common = { path = "../../packages/common" }\n'}, None),
     ({f"{API}/requirements.txt": "common @ file:../../packages/common\n"}, None),
+    # Poetry 2: the standard table names it, Poetry's own table for the same place says where it is (review P13-F08)
+    ({f"{API}/pyproject.toml": python("api", '[tool.poetry.dependencies]\ncommon = { path = "../../packages/common", '
+                                      'develop = true }\n', '["common (>=0.1.0,<0.2.0)"]')}, None),
+    ({f"{API}/pyproject.toml": python("api", '[dependency-groups]\ndev = ["common"]\n[tool.poetry.dependencies]\n'
+                                      'common = { path = "../../packages/common" }\n'
+                                      '[tool.poetry.group.dev.dependencies]\n'
+                                      'common = { path = "../../packages/common" }\n', '["common"]')}, None),
     # the same name from an index is somebody else's package, for one platform only too
     ({f"{API}/pyproject.toml": python("api", dependencies='["common"]')}, "common"),
     ({f"{API}/pyproject.toml": python("api", '[tool.uv.sources]\ncommon = [{ path = "../../packages/common", marker = '
                                       '"os_name" }, { index = "pypi" }]\n', '["common"]')}, "common"),
     ({f"{API}/pyproject.toml": python("api", dependencies='["common @ file:../../packages/common"]'),
       f"{API}/requirements.txt": "common==1.0\n"}, "common"),
+    ({f"{API}/pyproject.toml": python("api", '[tool.poetry.dependencies]\ncommon = [{ path = "../../packages/common", '
+                                      'platform = "linux" }, { version = "^1", platform = "darwin" }]\n',
+                                      '["common"]')}, "common"),
+    # a path in Poetry's dev group says nothing of the runtime dependency, which comes from an index
+    ({f"{API}/pyproject.toml": python("api", '[tool.poetry.group.dev.dependencies]\ncommon = { path = '
+                                      '"../../packages/common" }\n', '["common"]')}, "common"),
     # another service isn't a shared package, and an outside one still needs its ADR beside a shared one
     ({f"{API}/pyproject.toml": python("api", dependencies='["billing-svc @ file:../billing"]')}, "billing-svc"),
     ({f"{API}/pyproject.toml": python("api", dependencies='["requests", "common @ file:../../packages/common"]')},
@@ -371,6 +386,92 @@ def test_a_shared_package_replaced_by_one_from_an_index_is_new(released: Path):
     assert new_dependencies(released) == {}
     make(released, {f"{API}/pyproject.toml": python("api", dependencies='["common"]')})
     assert "new dependency common in" in new_dependencies(released)[API]
+
+
+USES_COMMON = python("api", dependencies='["common @ file:../../packages/common"]')
+FROM_INDEX = python("api", dependencies='["common>=2.0"]')
+
+
+def _on_main(root: Path, files: dict[str, str]) -> None:
+    """Commit `files` on `main`, and leave a new branch checked out."""
+    make(root, files)
+    commit(root, "uses common")
+    git(root, "checkout", "-q", "-B", "main")
+    git(root, "checkout", "-q", "-b", "later")
+
+
+def _record(root: Path, projects: list[str], shared: list[str]) -> None:
+    apply(make_plan(root, only=["docs", "ci"], projects=projects, shared=shared), root)
+
+
+def test_a_retired_shared_package_replaced_by_one_from_an_index_is_new(released: Path):
+    """What was shared is read at the merge base: the folder and its record can go in the same change (P13-F07)."""
+    _on_main(released, {f"{API}/pyproject.toml": USES_COMMON})
+    shutil.rmtree(released / COMMON)
+    _record(released, [API, BILLING], [])
+    make(released, {f"{API}/pyproject.toml": FROM_INDEX})
+    assert State.load(released).projects_listed == [API, BILLING]
+    assert "new dependency common in" in new_dependencies(released)[API]
+
+
+def test_a_package_replaced_in_the_change_that_records_it_as_shared_is_new(tmp_path: Path):
+    root = layout(tmp_path)
+    _record(root, [API, BILLING], [])
+    _on_main(root, {f"{API}/pyproject.toml": USES_COMMON})
+    _record(root, [API, BILLING, COMMON], [COMMON])
+    assert new_dependencies(root) == {}
+    make(root, {f"{API}/pyproject.toml": FROM_INDEX})
+    assert "new dependency common in" in new_dependencies(root)[API]
+
+
+@pytest.mark.parametrize("listed", [[API, BILLING, COMMON], [API, BILLING]])
+def test_a_package_no_longer_shared_is_no_new_dependency_while_its_the_same_folder(released: Path, listed):
+    _on_main(released, {f"{API}/pyproject.toml": USES_COMMON})
+    _record(released, listed, [])
+    assert State.load(released).projects_shared == []
+    assert new_dependencies(released) == {}
+
+
+def test_the_merge_bases_files_are_its_own_not_the_ones_on_disk(tmp_path: Path):
+    make(tmp_path, {"added/pyproject.toml": python("added")})
+    base = _AtBase(tmp_path, ["."], ["pyproject.toml", "gone/pyproject.toml"], lambda path: None)
+    assert base.owner("gone") is None  # a project nobody listed, there at the merge base only
+    assert base.owner("added") == "."
+
+
+def test_an_absolute_url_is_read_from_the_repository_whatever_the_current_folder(released: Path, monkeypatch, tmp_path):
+    uses = python("api", dependencies=f'["common @ {(released / COMMON).as_uri()}"]')
+    _on_main(released, {f"{API}/pyproject.toml": uses})
+    make(released, {f"{API}/pyproject.toml": FROM_INDEX})
+    monkeypatch.chdir(tmp_path)
+    assert "new dependency common in" in new_dependencies(released)[API]
+
+
+def test_a_shared_package_with_only_a_setup_py_needs_no_adr(tmp_path: Path):
+    """Its name is only in code, so where the dependency leads is what counts (review P13-F08)."""
+    root = layout(tmp_path)
+    (root / COMMON / "pyproject.toml").unlink()
+    make(root, {f"{COMMON}/setup.py": 'from setuptools import setup\n\nsetup(name="common", version="0.1.0")\n'})
+    _record(root, [API, BILLING, COMMON], [COMMON])
+    _on_main(root, {})
+    make(root, {f"{API}/pyproject.toml": USES_COMMON})
+    assert new_dependencies(root) == {}
+    make(root, {f"{API}/pyproject.toml": FROM_INDEX})
+    assert "new dependency common in" in new_dependencies(root)[API]
+
+
+def test_a_retired_go_module_replaced_by_a_published_one_is_new(tmp_path: Path):
+    needed = "module example.com/shop/api\n\ngo 1.27\n\nrequire example.com/shop/common v1.0.0\n"
+    root = make(git_init(tmp_path / "shop"), {
+        f"{API}/go.mod": needed + "replace example.com/shop/common => ../../packages/common\n",
+        f"{COMMON}/go.mod": "module example.com/shop/common\n\ngo 1.27\n",
+    })  # fmt: skip
+    _record(root, [API, COMMON], [COMMON])
+    _on_main(root, {})
+    shutil.rmtree(root / COMMON)
+    _record(root, [API], [])
+    make(root, {f"{API}/go.mod": needed})
+    assert "new dependency example.com/shop/common in" in new_dependencies(root)[API]
 
 
 def test_a_shared_go_module_needs_no_adr(tmp_path: Path):

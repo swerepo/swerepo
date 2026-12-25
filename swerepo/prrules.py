@@ -6,6 +6,7 @@ index rule needs no diff: the `docs` component checks it on every run.
 
 from __future__ import annotations
 
+import functools
 import re
 import shutil
 import tempfile
@@ -321,35 +322,74 @@ def _cargo_names(
     return names, bad
 
 
-class _AtBase(Repository):
-    """The repository's manifests as they were at the merge base, for the projects listed now."""
+def _state_at(ctx: Context, merge_base: str) -> State | None:
+    """SWERepo's record as it was at the merge base; None when there was none, or it can't be read."""
+    try:
+        return State.parse(ctx.git("show", f"{merge_base}:{FILE_NAME}") or "")
+    except StateError:
+        return None
 
-    def __init__(self, before, projects: list[str], files: list[str]) -> None:
-        super().__init__(Path("."), projects, files)
-        self.before = before
+
+class _AtBase(Repository):
+    """The repository as it was at the merge base: its files and what they held, never the working tree's."""
+
+    def __init__(self, root: Path, projects: list[str], files: list[str], before) -> None:
+        super().__init__(root, projects, files)
+        self.before, self.held = before, frozenset(files)
 
     def text(self, path: str) -> str:
         return self.before(path) or ""
+
+    def holds(self, path: str) -> bool:
+        return path in self.held
+
+
+class _Base:
+    """The merge base as the new-dependency rule reads it, and which dependencies are the repository's own shared
+    packages, there and now."""
+
+    def __init__(self, ctx: Context, merge_base: str) -> None:
+        self.read = functools.cache(lambda path: ctx.git("show", f"{merge_base}:{path}"))  # each project asks again
+        listing = ctx.git("ls-tree", "-r", "-z", "--name-only", merge_base) or ""
+        self.files = [name for name in listing.split("\0") if name]  # as git writes names, never quoted (PR #51)
+        state = _state_at(ctx, merge_base)
+        listed = ctx.state.projects_listed if ctx.state else []
+        self.shared = ctx.state.projects_shared if ctx.state else []
+        # shared now or then: a package can be retired, or recorded, in the change that replaces it (review P13-F07)
+        self.ever = list(dict.fromkeys([*self.shared, *(state.projects_shared if state else [])]))
+        projects = [".", *dict.fromkeys([*listed, *(state.projects_listed if state else [])])]
+        self.then = _AtBase(ctx.root, projects, self.files, self.read)
+        self.still = Repository(ctx.root, projects, list(ctx.detection.files))
+        self.now = Repository(ctx.root, [".", *listed], list(ctx.detection.files))
+
+    def outside(self, project: str, path: str, old: set[str], new: set[str]) -> tuple[set[str], set[str]]:
+        """`old` and `new`, what `path` depends on then and now, without the shared packages. One that came from a
+        shared folder and now comes from elsewhere is new; one that still comes from there isn't, shared or not."""
+        both = old & new
+        if self.ever and both:
+            moved = _from_shared(self.then, project, path, self.ever, both)
+            old = old - (moved - _from_shared(self.still, project, path, self.ever, moved))
+        return old, new - _from_shared(self.now, project, path, self.shared, new)
 
 
 def _from_shared(repo: Repository, project: str, path: str, shared: list[str], candidates: set[str]) -> set[str]:
     """The dependencies `path`, a manifest of `project`'s, names that are the repository's own shared packages (review
     P13-F, spec §6.5): a Go module by its path; a Python one only where every source it has there leads into the shared
-    folder, as one with the same name from an index is somebody else's."""
+    folder, as one with the same name from an index is somebody else's. Its own name isn't asked for: a `setup.py`
+    has it in code (review P13-F08)."""
+    if not shared or not candidates:
+        return set()
     if path.endswith("go.mod"):
         return {name for name in candidates if repo.modules().get(name) in shared}
-    names = repo.package_names()
-    if not any(names.get(name) in shared for name in candidates):
-        return set()
     sources: dict[str, list[bool]] = {}
-    for name, other, where in repo.python_declared(project or ".", names):
+    for name, other, where in repo.python_declared(project or ".", repo.package_names()):
         if where == path:
             sources.setdefault(name, []).append(other in shared)
     return {name for name in candidates if all(sources.get(name) or [False])}
 
 
 def _new_dependencies(
-    ctx: Context, merge_base: str, project: str, adr: bool, ok, missing, scoped: bool = False
+    ctx: Context, base: _Base, project: str, adr: bool, ok, missing, scoped: bool = False
 ) -> list[Finding]:
     """New runtime dependencies of the project in `project` ("" for the root), each needing an ADR (spec §6.5): in
     its pyproject.toml and pip's requirements.txt, its go.mod's direct requires, and its Cargo.toml's runtime and build
@@ -358,13 +398,6 @@ def _new_dependencies(
     c = "pr"
     item = f"pr.dependencies.{project}" if project else "pr.dependencies"
     listed = ctx.state.projects_listed if ctx.state else []
-    shared = ctx.state.projects_shared if ctx.state else []
-
-    def before(path: str) -> str | None:
-        return ctx.git("show", f"{merge_base}:{path}")
-
-    now = Repository(ctx.root, [".", *listed], list(ctx.detection.files))
-    then = _AtBase(before, [".", *listed], list(ctx.detection.files))
     found: list[Finding] = []
     added: set[str] = set()
     path = ""
@@ -373,19 +406,15 @@ def _new_dependencies(
     ]  # fmt: skip
     for name, reader in readers:  # pip's runtime file (P11-D12)
         where = _join(project, name)
-        old, _ = reader(before(where))
+        old, _ = reader(base.read(where))
         new, bad = reader(ctx.read(where))
         found += [Finding(c, item, UNKNOWN, f"can't read dependencies: {e}", where) for e in bad]
-        if shared and new:  # one that moved from the shared folder to an index is new
-            old -= _from_shared(then, project, where, shared, old & new)
-            new -= _from_shared(now, project, where, shared, new)
+        old, new = base.outside(project, where, old, new)
         if new - old and not path:
             path = where
         added |= new - old
     if ctx.exists(_join(project, "Cargo.toml")):
-        listing = ctx.git("ls-tree", "-r", "-z", "--name-only", merge_base) or ""
-        at_base = [name for name in listing.split("\0") if name]  # as git writes names, never quoted (Copilot on #51)
-        old, _ = _cargo_names(ctx, before, project, listed, at_base)
+        old, _ = _cargo_names(ctx, base.read, project, listed, base.files)
         new, bad = _cargo_names(ctx, ctx.read, project, listed)
         found += [Finding(c, item, UNKNOWN, f"can't read dependencies: {e}", _join(project, "Cargo.toml"))
                   for e in bad]  # fmt: skip
@@ -460,10 +489,8 @@ def _charts(ctx: Context, merge_base: str, changes, adr: bool, adr_in, ok, missi
     users: dict[str, list[str]] = {}
     for project, chart in state.charts.items():
         users.setdefault(chart.path, []).append(project)
-    try:
-        earlier = State.parse(ctx.git("show", f"{merge_base}:{FILE_NAME}") or "").charts if users else {}
-    except StateError:
-        earlier = {}
+    recorded = _state_at(ctx, merge_base) if users else None
+    earlier = recorded.charts if recorded else {}
     for path, projects in users.items():
         values = [name for project in projects for name in state.charts[project].values]
         old = next((earlier[project] for project in projects if project in earlier), state.charts[projects[0]])
@@ -571,13 +598,14 @@ def pr_findings(
 
     adr_changed = adr_in(str(ctx.adopted.get("adr_dir") or standard.ADR_DIR))
 
-    found.extend(_new_dependencies(ctx, merge_base, "", adr_changed, ok, missing))
+    at_base = _Base(ctx, merge_base)
+    found.extend(_new_dependencies(ctx, at_base, "", adr_changed, ok, missing))
     # each listed project's own pyproject.toml, on its own: the root's ADR folder satisfies any project; a project's
     # own folder only that project, and only while service docs are on (review P10-D03 point 4)
     services = state.service_adr_dirs() if state else {}
     for project in state.projects_listed if state else []:
         own = project in services and adr_in(services[project])
-        found.extend(_new_dependencies(ctx, merge_base, project, adr_changed or own, ok, missing, project in services))
+        found.extend(_new_dependencies(ctx, at_base, project, adr_changed or own, ok, missing, project in services))
 
     found.extend(_charts(ctx, merge_base, changes, adr_changed, adr_in, ok, missing))
 

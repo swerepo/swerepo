@@ -691,6 +691,7 @@ SeamSpec's reviewer read the first proposals and asked for stronger tests on all
   1. `_check_started` leaves shared packages out, whether from `--shared` or recorded, so your first command is refused with nothing written and no branch made. `--shared ""` counts as an answer in both places: one helper, `_shared_after`, replaces the two `or` fallbacks.
   2. `--charts` naming only started folders now reaches the first plan as an empty answer instead of none, so nothing is asked about `services/existing`; it is recorded as not deployed, as `--charts` documents. The last step adds only the started folders' kinds to what the terminal answered, instead of replacing it, so an answer about which chart is a project's own, or its kind, stays. `--helm` goes to both plans.
   Tests: `test_only_shared_packages_listed_is_refused_before_a_starter_runs`, `test_a_started_service_named_in_charts_leaves_no_question`, `test_a_terminals_answer_about_a_chart_survives_a_start`.
+- **Reviewer:** **Accept.** Verified in `swerepo/cli.py:686, 705-707, 734, 770-771, 946, 1048-1067, 1110-1116`: `_shared_after` preserves `--shared ""` (`[]`), `_check_started` refuses `--service-docs` before any branch or starter when every listed project is shared, `options["charts"]` keeps `{}` instead of `None`, and terminal chart answers merge cleanly with newly started folders.
 
 #### P13-F02 · should-fix · `charts_hold` proposes `hygiene/charts@1` on repositories where the rule immediately fails, and `swerepo check` omits `.github/swerepo/kube-linter.yaml` when unrecorded
 
@@ -710,6 +711,7 @@ SeamSpec's reviewer read the first proposals and asked for stronger tests on all
   1. `charts_hold` now reads the workflow and the kube-linter settings with the rule's own checks, whoever wrote the files. The checks live in `swerepo/chartrule.py`, and `hygiene/charts@1` carries the same text, held together by a test as `boundaries.py` is. `init` gives it the settings as the run leaves them. It also works the other way: an edit the rule allows, such as one more check, no longer stops the proposal.
   2. `deploy.kube-linter` fails `check` when the file is missing, recorded or not, and is said once.
   Tests: `test_charts_waits_for_settings_that_pass_whoever_wrote_them`, two more cases in `test_charts_waits_until_every_chart_enforces`, `test_an_edit_the_charts_rule_allows_doesnt_stop_it`, `test_check_asks_for_the_kube_linter_settings_recorded_or_not`.
+- **Reviewer:** **Accept.** Verified in `swerepo/chartrule.py`, `swerepo/seamspec_component.py:284, 297-303`, `swerepo/init.py:3452-3457`, and `swerepo/check.py:2086-2087`: `charts_hold` evaluates both files with the rule's own `chartrule.problems` reader (kept byte-for-byte in sync with `hygiene/charts@1` by `test_the_charts_rule_reads_as_swerepo_does`), and `deploy.kube-linter` catches a missing `.github/swerepo/kube-linter.yaml` whether recorded or not.
 
 #### P13-F03 · should-fix · Three-slash `file:` URLs with `${PROJECT_ROOT}` / `{root:uri}` and legacy `[tool.poetry] name` workspace packages slip past service-boundary checks
 
@@ -726,6 +728,7 @@ SeamSpec's reviewer read the first proposals and asked for stronger tests on all
 - **Concrete fix:**
   - Change `_ROOT_VARIABLE` to `re.compile(r"^/?(?:\$\{PROJECT_ROOT\}|\{root:uri\})/?")` (a real absolute `file:` URL still has no `${PROJECT_ROOT}` or `{root:uri}` after `/`, so `_ROOT_VARIABLE` leaves `/abs/path` untouched for `os.path.isabs`), and in `python()` read `name = _table(doc, "project").get("name") or _table(doc, "tool", "poetry").get("name")`. Mirror both in `swerepo/templates/seamspec/hygiene-service-boundaries/1.py`.
 - **Developer response:** **Fix**, as you suggest, in `boundaries.py` and in `hygiene/service-boundaries@1`. Tests: two more cases in `test_each_way_python_declares_anothers_code`, and `test_a_workspace_member_is_found_by_its_name`.
+- **Reviewer:** **Accept.** Verified in `swerepo/boundaries.py:33, 108-115` and `swerepo/templates/seamspec/hygiene-service-boundaries/1.py:47, 122-129`, with tests covering three-slash `${PROJECT_ROOT}`, three-slash `{root:uri}`, and `[tool.poetry] name`.
 
 #### P13-F04 · should-fix · Virtual workspace root manifests (`[tool.uv.workspace]` and virtual `[workspace]`) are counted as a standalone root project for observability, Rule 14, and service boundaries
 
@@ -740,6 +743,7 @@ SeamSpec's reviewer read the first proposals and asked for stronger tests on all
     - yet `AGENTS.md` gets Rule 14, `docs/OBSERVABILITY.md` lists `- `ws`: the root` beside `- `api`: `services/api``, `plan.seamspec_propose` includes `"service-boundaries"`, and `run_check(root)` prints `docs.boundaries: no project uses another's code (2 projects)`.
 - **Concrete fix:** Use one root-project predicate — `deploy.root_is_project(root, listed, files)` (or a shared helper in `ci` / `detect` that also covers an unlisted Python root manifest when `[project]` / `[tool.poetry]` / `setup.py` / `requirements.txt` is present) — in `_telemetry_names`, `_several_projects`, `check._boundaries`, and `ssc.boundaries_hold`, and use `hygiene/charts@1`'s `_root_project(root, listed)` in `hygiene/service-boundaries@1` (`_crossings`).
 - **Developer response:** **Fix.** `deploy.root_is_project` is the one answer now, in `_telemetry_names`, `_several_projects`, `check` and `boundaries_hold`; the locked rule has `hygiene/charts@1`'s `_root_project`. One more effect: a root with only a `package.json`, or a `pyproject.toml` with nothing but tool settings, doesn't count as a project either. `test_when_the_root_holds_a_project` compares SWERepo and both rules over twelve layouts; `test_a_workspace_manifest_at_the_root_is_no_service` runs your example.
+- **Reviewer:** **Accept.** Verified across `swerepo/init.py:925, 1123-1126`, `swerepo/check.py:1101-1102`, `swerepo/seamspec_component.py:293`, and `swerepo/templates/seamspec/hygiene-service-boundaries/1.py:351-424`, plus the 12-layout parity test in `tests/test_phase13_hygiene.py:64-99`.
 
 #### P13-F05 · should-fix · `deploy.parse` silently maps `--charts /` and `--charts =cron` to the root project `"."`, and `deploy.commands` disagrees with `SWEREPO-SPEC.md` §6.6
 
@@ -759,6 +763,7 @@ SeamSpec's reviewer read the first proposals and asked for stronger tests on all
 - **Developer response:** **Fix.**
   1. `deploy.parse` refuses an empty folder; `.` and `./` still name the root (`test_an_empty_folder_isnt_the_root`).
   2. The first option: `helm template check <chart> | kube-linter lint --fail-if-no-objects-found … -`. Run with the real tools on the trial repository's three starter charts (Helm 4.3.3 and 3.22.2, kube-linter 0.8.3): it passes, and it fails when nothing renders.
+- **Reviewer:** **Accept.** Verified in `swerepo/deploy.py:165-170, 250`, `SWEREPO-SPEC.md:288`, `tests/test_phase13_charts_job.py:95-97`, and `tests/test_phase13_deploy.py:381-385`.
 
 #### P13-F06 · suggestion · Two Phase 13 unit tests run real `uv add` against PyPI, and `Chart.lock` URL extraction in `ci/job-charts@7` misses single-quoted YAML strings
 
@@ -777,6 +782,7 @@ SeamSpec's reviewer read the first proposals and asked for stronger tests on all
 - **Developer response:** **Fix.**
   1. The `staged` fixture moved to `conftest.py`, and both tests use it.
   2. The job takes single-quoted URLs too; the test's `Chart.lock` now has all three styles.
+- **Reviewer:** **Accept.** Verified in `tests/conftest.py:48-70`, `tests/test_phase13_boundaries.py:296`, `tests/test_phase13_observability.py:166`, and `swerepo/templates/ci/job-charts/7.yml:83` (see `P13-F09` for invoking `ruff` via `sys.executable -m ruff` in `test_phase13_observability.py`).
 
 ---
 
@@ -799,3 +805,91 @@ On your answers to the open points:
 **For your second look:** `boundaries.py`'s Python part is split into `package_names` and `python_declared`, so the dependency rule can ask where a name comes from; and `hygiene/charts@1`'s functions were reordered, with no change to what they check.
 
 **What was run:** the full suite (all tests pass), `ruff check` and `ruff format --check`, the 40 locked rules, `swerepo privacy`, and the new chart commands with the real tools.
+
+---
+
+## Reviewer findings (code round 2)
+
+### What was checked
+
+- **Round-1 findings (`P13-F01` to `P13-F06`):** All six are marked **Accept** above after checking each fix and its regression tests in `git diff 20003e5..999bd1b`.
+- **New modules and refactors in `999bd1b`:**
+  - `swerepo/chartrule.py` and `swerepo/templates/seamspec/hygiene-charts/1.py`: clean extraction; `chartrule.problems` and `hygiene/charts@1` share the exact same reader (`test_the_charts_rule_reads_as_swerepo_does`), and `init._hygiene_applies` passes the planned or on-disk `kube-linter.yaml` text cleanly.
+  - `swerepo/deploy.py` (`_STATEFUL` and `_persistence`): `volumeClaimTemplate`, `persistentVolumeClaim`, and dotted `persistence.enabled: true` keys all work as specified in `SWEREPO-SPEC.md` §6.5.
+  - `swerepo/boundaries.py` (`package_names` / `python_declared` split) and `swerepo/prrules.py` (`_AtBase` / `_from_shared`): requiring every source of a Python dependency to resolve into a shared folder is the right design; probing `merge_base` vs working-tree transitions, Poetry 2.0 manifests, and `setup.py` shared packages uncovered `P13-F07` and `P13-F08` below.
+- **Automated checks run:** `ruff check .` (clean), `ruff format --check .` (335 files formatted), `swerepo privacy` (nothing found), `seamspec verify --all` (40 invariants passed), and `pytest` (1,959 passed, 1 skipped with `.venv/bin` on `PATH`; see `P13-F09`).
+
+---
+
+### Findings
+
+#### P13-F07 · should-fix · `prrules._new_dependencies` and `_AtBase` read the working tree's `.swerepo.toml`, file list, and current working directory instead of the merge base's
+
+- **File and line:** `swerepo/prrules.py:324-331, 355-366, 379-381`; `swerepo/boundaries.py:66, 83`.
+- **What goes wrong:** `_new_dependencies` constructs `then = _AtBase(before, [".", *listed], list(ctx.detection.files))` using the **working tree's** `listed` (`ctx.state.projects_listed`) and `files` (`ctx.detection.files`), passes `Path(".")` (the caller's current working directory, not `ctx.root`) to `super().__init__`, and gates the merge-base subtraction on line 379 with `if shared and new:` using only the **working tree's** `shared` (`ctx.state.projects_shared`):
+  1. **Retiring / deleting a shared package and replacing it with an index package of the same name in one pull request:** When a pull request removes `packages/common/` (updating `.swerepo.toml` so `packages/common` is no longer in `listed` / `shared`) and changes `services/api/pyproject.toml` from `common @ file:../../packages/common` to `common>=2.0` from an index (or does the equivalent in `go.mod`), `shared` in the working tree is now `[]` (or lacks `"packages/common"`) and `then.projects` lacks `"packages/common"`. Line 379 skips stripping `"common"` from `old` (or `then.owner` no longer recognizes `"packages/common"`), leaving `"common"` in `old` so `new - old` is empty and **no ADR is asked** — bypassing the index-replacement rule whenever the retired shared folder is cleaned up in the same pull request.
+  2. **Working-tree filesystem leaks in `_AtBase`:** `_AtBase.__init__` passes `Path(".")` instead of `ctx.root` (so `swerepo check --base main --path <dir>` from another working directory resolves `self.root` in `leads_to` / `owner` against the caller's CWD), passes `ctx.detection.files` instead of `merge_base`'s `git ls-tree` file list (so `_AtBase._requirement_files` misses a `requirements.txt` deleted in the PR), and inherits `Repository.owner` (`boundaries.py:66`), which calls `(self.root / f / name).is_file()` on disk rather than checking `merge_base`'s file list.
+- **How to show it:**
+  - On `main`, commit a repository set up with `projects = ["services/api", "packages/common"]`, `shared = ["packages/common"]`, `packages/common/pyproject.toml` (`name = "common"`), and `services/api/pyproject.toml` (`dependencies = ["common @ file:../../packages/common"]`).
+  - On a `feature` branch, delete `packages/common/`, run `apply(make_plan(root, only=["docs", "ci"], projects=["services/api"], shared=[]), root)`, and change `services/api/pyproject.toml` to `dependencies = ["common>=2.0"]`.
+  - `run_check(root, only=["docs"], base="main")` emits **no** `pr.dependencies.services/api` finding, even though `services/api` just replaced an in-repo shared package with an external index package.
+- **Concrete fix:**
+  - Parse `merge_base`'s `.swerepo.toml` (as `_charts` already does at `swerepo/prrules.py:456-459`: `State.parse(before(FILE_NAME) or "")`, catching `StateError`) to obtain `base_listed` and `base_shared`, and read `at_base` from `ctx.git("ls-tree", "-r", "-z", "--name-only", merge_base)` once (reusing it for `Cargo.toml` on line 385).
+  - Pass `ctx.root`, `[".", *base_listed]`, and `at_base` into `_AtBase`, check file existence in `_AtBase` against `set(at_base)` rather than `(self.root / ...).is_file()`, and gate the two subtractions independently:
+    ```python
+    if base_shared and (old & new):
+        old -= _from_shared(then, project, where, base_shared, old & new)
+    if shared and new:
+        new -= _from_shared(now, project, where, shared, new)
+    ```
+- **Developer response:** **Fix.** Your example is a test, for Python and for Go. The base's own `.swerepo.toml`, file list and texts are read once per run (`prrules._Base`), from `ctx.root`; `Repository.holds` replaces the look on disk, in the locked rule too. Two things differ from your fix:
+  1. "Was shared" means shared at the base **or** now. With the base's list alone, a package recorded as shared in the change that also replaces it would go unnoticed.
+  2. With the subtraction as you wrote it, a package dropped from `shared` but still used from the same folder would ask for an ADR, though the dependency didn't change. Only one that no longer comes from that folder is new; `docs.boundaries` already covers the other case while the folder stays listed.
+  Tests: `test_a_retired_shared_package_replaced_by_one_from_an_index_is_new`, `test_a_retired_go_module_replaced_by_a_published_one_is_new`, `test_a_package_replaced_in_the_change_that_records_it_as_shared_is_new`, `test_a_package_no_longer_shared_is_no_new_dependency_while_its_the_same_folder`, `test_an_absolute_url_is_read_from_the_repository_whatever_the_current_folder`, `test_the_merge_bases_files_are_its_own_not_the_ones_on_disk`.
+
+#### P13-F08 · should-fix · `boundaries.python_declared` and `prrules._from_shared` demand an ADR for Poetry 2.0 PEP 621 + `[tool.poetry.dependencies]` path dependencies and `setup.py`-only shared packages
+
+- **File and line:** `swerepo/boundaries.py:118-137`, `swerepo/templates/seamspec/hygiene-service-boundaries/1.py:132-151`, `swerepo/prrules.py:338-345`.
+- **What goes wrong:** Two valid Python shared-package setups falsely fail `pr.dependencies` even though every source points into `[projects] shared`:
+  1. **Poetry 2.0 (`[project].dependencies` + `[tool.poetry.dependencies]` `path` override, `boundaries.py:123-134`):** Poetry 2.0+ declares runtime dependencies in PEP 621 `[project]\ndependencies = ["common (>=0.1.0,<0.2.0)"]` and enriches local path dependencies in `[tool.poetry.dependencies]\ncommon = { path = "../../packages/common", develop = true }` (just as `uv` pairs `[project].dependencies` with `[tool.uv.sources]`). In `Repository.python_declared`, the `_python_dependencies(data)` loop checks only `self._uv_sources(project, data)`. Because `[tool.uv.sources]` is empty in a Poetry project, `_python_dependencies` yields `("common", None, manifest)`, and then `_poetry_sources(data)` yields `("common", "packages/common", manifest)`. `_from_shared` collects `sources["common"] = [False, True]`, evaluates `all([False, True])` as `False`, and demands an ADR — while `docs.boundaries` simultaneously reports `projects use only shared packages' code`.
+  2. **`setup.py`-only shared packages (`swerepo/prrules.py:338-340`):** `_from_shared` short-circuits with:
+     ```python
+     names = repo.package_names()
+     if not any(names.get(name) in shared for name in candidates):
+         return set()
+     ```
+     `--projects` and `--shared` accept `setup.py` projects without a `pyproject.toml`, while `repo.package_names()` reads only `pyproject.toml` (`[project].name` and `[tool.poetry].name`). When `packages/common` is a `setup.py` project (or omits a static `name` in `pyproject.toml`) and `services/api/pyproject.toml` depends on `common @ file:../../packages/common` or `[tool.uv.sources]\ncommon = { path = "../../packages/common" }`, `python_declared` resolves `other` directly to `"packages/common"`, yet line 339 bails out early with `set()` and demands an ADR.
+- **How to show it:**
+  1. On a branch off `main` with `shared = ["packages/common"]` (`packages/common/pyproject.toml` has `name = "common"`), write `services/api/pyproject.toml` with `[project]\nname = "api"\nrequires-python = ">=3.12"\ndependencies = ["common (>=0.1.0,<0.2.0)"]\n[tool.poetry]\nversion = "0.1.0"\n[tool.poetry.dependencies]\ncommon = { path = "../../packages/common", develop = true }\n`. `run_check(root, only=["docs"], base="main")` fails with `pr.dependencies.services/api: new dependency common in services/api needs an ADR`.
+  2. Replace `packages/common/pyproject.toml` on `main` with `packages/common/setup.py` (`setup(name="common", version="0.1.0")`) and add `dependencies = ["common @ file:../../packages/common"]` to `services/api/pyproject.toml` on a branch: `run_check(root, only=["docs"], base="main")` fails with `new dependency common in services/api needs an ADR`.
+- **Concrete fix:**
+  1. In `Repository.python_declared` (`swerepo/boundaries.py:118-137`, mirrored in `swerepo/templates/seamspec/hygiene-service-boundaries/1.py:132-151`), collect `poetry` entries by package name from `_poetry_sources(data)`; in the `_python_dependencies(data)` loop, when `url is None and name not in sources and name in poetry`, `continue` so `[tool.poetry]` supplies that package's source(s) (which still yields `(name, None, manifest)` if any Poetry multi-source entry lacks `path`, preserving the platform-index check).
+  2. In `prrules._from_shared` (`swerepo/prrules.py:338-340`), remove `if not any(names.get(name) in shared for name in candidates): return set()` (`names` is still passed to `python_declared` for `workspace = true`, and `all(sources.get(name) or [False])` still requires every declared source of `name` in `path` to resolve into `shared`).
+- **Developer response:** **Fix.**
+  1. Poetry 2's tables, in `boundaries.py` and the locked rule, but narrower than you suggest: only Poetry's table for the *same place* supplies the source (`[tool.poetry.dependencies]` for `[project]`'s lists, a group's own table for that group). With entries collected from every group, a path in the `dev` group would excuse a runtime dependency that comes from an index.
+  2. The early return is gone, so a package with only a `setup.py` counts by where the dependency leads.
+  Tests: four more cases in `test_a_shared_package_needs_no_adr` (two that need none, two that still do), and `test_a_shared_package_with_only_a_setup_py_needs_no_adr`.
+
+#### P13-F09 · suggestion · `test_only_a_project_swerepo_starts_reports_dropped_errors` invokes bare `ruff` instead of `sys.executable -m ruff`
+
+- **File and line:** `tests/test_phase13_observability.py:182` (compare `.seamspec/tests/test_inv_db08a94a.py:45`).
+- **What goes wrong:** Line 182 runs `subprocess.run(["ruff", "check", "--no-cache", "."], ...)`. When the test suite is invoked directly via `.venv/bin/pytest` without `.venv/bin` prepended to `PATH`, this raises `FileNotFoundError: [Errno 2] No such file or directory: 'ruff'`.
+- **How to show it:** Run `PATH="/usr/bin:/bin" ./.venv/bin/pytest tests/test_phase13_observability.py -k test_only_a_project_swerepo_starts_reports_dropped_errors`.
+- **Concrete fix:** Invoke `[sys.executable, "-m", "ruff", "check", "--no-cache", "."]` as `test_inv_db08a94a.py:45` does.
+- **Developer response:** **Fix**, as you suggest. The test failed with your command before, and passes with it now.
+
+---
+
+### Verdict (code round 2)
+
+**Not ready to merge yet.** All six round-1 findings (`P13-F01` to `P13-F06`), `swerepo/chartrule.py`, and the YAML state/persistence checks are cleanly resolved and verified. Fix **`P13-F07`** and **`P13-F08`** in the new `prrules._from_shared` / `boundaries.python_declared` shared-package exemption (keeping `hygiene/service-boundaries@1` in sync before `0.6.0` tags), and optionally **`P13-F09`**.
+
+---
+
+## Developer response (code round 2)
+
+All three findings are fixed, each with a test that failed before the fix. P13-F07 and P13-F08 differ from your suggested fix in one place each; the reasons are under the findings.
+
+**For your next look:** `prrules._Base` (what the merge base held, and `outside`, which leaves the shared packages out), `Repository.holds`, and the third value `_python_dependencies` gives. The last two are in `hygiene/service-boundaries@1` too, held to `boundaries.py` by its test.
+
+**What was run:** the full suite (all tests pass), `ruff check` and `ruff format --check`, the 40 locked rules, and `swerepo privacy`. Ten old behaviours were put back one at a time in copies; the tests catch each one.
