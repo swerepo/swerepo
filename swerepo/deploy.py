@@ -38,6 +38,10 @@ STARTER_FILES = {
 }
 
 
+# words in a folder's name that say it runs on a schedule
+_SCHEDULED = {"cron", "cronjob", "cronjobs", "job", "jobs", "nightly"}
+
+
 @dataclass(frozen=True)
 class Found:
     """The existing charts a project could have: those its folder's name points to, and those no project claims."""
@@ -126,6 +130,13 @@ def kind_of(root: Path, folder: str) -> str:
     for path in sorted(templates.rglob("*.y*ml")) if templates.is_dir() else []:
         kinds.update(_KIND.findall(_text(path)))
     return CRON if "CronJob" in kinds and not kinds & _LONG_RUNNING else SERVICE
+
+
+def kind_by_name(project: str) -> str:
+    """The kind a project's own folder name suggests, for the question's default: `services/cron-service` runs on a
+    schedule. Only a suggestion, shown before Enter takes it: nothing in the code says how a project is run."""
+    words = re.split(r"[^a-z0-9]+", project.rsplit("/", 1)[-1].lower())
+    return CRON if _SCHEDULED & set(words) else SERVICE
 
 
 def starter_folder(project: str) -> str:
@@ -254,8 +265,9 @@ def problem(root: Path, project: str, chart: Chart) -> str | None:
 
 
 def missing_files(root: Path, chart: Chart) -> list[str]:
-    """The files the chart needs that aren't there: its Chart.yaml, values.yaml and recorded values files."""
-    needed = [f"{chart.path}/Chart.yaml", f"{chart.path}/values.yaml", *chart.values]
+    """The files the chart needs that aren't there: its Chart.yaml and recorded values files. Helm needs no
+    values.yaml: a chart that reads one fails to render in the `charts` job."""
+    needed = [f"{chart.path}/Chart.yaml", *chart.values]
     return [path for path in needed if not (root / path).is_file()]
 
 

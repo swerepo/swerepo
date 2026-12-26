@@ -2087,9 +2087,8 @@ def _deploy(ctx: Context) -> list[Finding]:
         found.append(_present(ctx, c, "deploy.kube-linter", deploy.KUBE_LINTER, "kube-linter settings"))
     lacking = [tool for tool in deploy.TOOLS if charts and ctx.local and shutil.which(tool) is None]
     if lacking:
-        fix = f"install {' and '.join(lacking)}"
-        message = f"{' and '.join(lacking)} not on this machine's PATH: AGENTS.md's chart commands need {fix[8:]}"
-        found.append(_missing(c, "deploy.tools", message, blocking=False, fix=fix))
+        found.append(_ok(c, "deploy.tools", "CI checks the charts; to run AGENTS.md's chart commands on this machine "
+                                            f"too: install {' and '.join(lacking)}"))  # fmt: skip
     warning = [p for p, chart in charts.items() if not chart.enforce]
     if warning:
         fix = (f"once the charts job shows no problem, set enforce = true in {FILE_NAME}, then run swerepo update "

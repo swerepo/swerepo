@@ -287,7 +287,10 @@ def test_only_the_new_service_is_answered_for(shop: Path, fake_uv):
 def test_a_terminal_asks(shop: Path, fake_uv, monkeypatch):
     monkeypatch.setattr(cli, "_interactive", lambda: True)
     done = add(shop, given="\ncron\n" + "y\n" * 6)
-    assert "Is it deployed with Helm?" in done.output, done.output
+    assert "How does the new service run?" in done.output and "  cron     runs on a schedule" in done.output, (
+        done.output
+    )
+    assert "  services/billing: service, cron or none (Enter = service): " in done.output
     assert table(shop)["charts"]["services/billing"]["kind"] == "cron", done.output
 
 

@@ -960,7 +960,7 @@ def _check_charts(
 def _ask_deploy(ask: dict[str, tuple[str, deploy.Found]]) -> dict[str, object]:
     """What each project not decided yet is: a service, a scheduled job or not deployed, and which chart is its own
     when that isn't clear. As `make_plan`'s arguments (ADR-20261223-8c26, change D.2)."""
-    typer.echo("Which projects are deployed with Helm? service, cron (a scheduled job), or none (not deployed)")
+    _say_kinds("How does each project run? SWERepo adds a Helm chart for each one you deploy, or uses the one it has.")
     charts: dict[str, str] = {}
     paths: dict[str, str] = {}
     none: list[str] = []
@@ -974,17 +974,27 @@ def _ask_deploy(ask: dict[str, tuple[str, deploy.Found]]) -> dict[str, object]:
             new = deploy.starter_folder(project)
             could = (*(found.matches or found.others), new)
             default = found.matches[0] if found.matches else new  # Enter never takes a chart nobody claimed
-            paths[project] = _ask_one(f"    its chart, or {new} for a new one", could, default)
+            paths[project] = _ask_one(f"    its chart ({new} makes a new one)", could, default)
     return {"charts": charts, "chart_paths": paths, "not_deployed": none}
 
 
+def _say_kinds(question: str, none: bool = True) -> None:
+    """The question about how a project runs, with what each answer does (the owner's walkthrough of 0.6)."""
+    kinds = {"service": "runs all the time: an API, a web server, a queue worker",
+             "cron": "runs on a schedule, then stops: a nightly job",
+             "none": "not deployed with Helm: no chart"}  # fmt: skip
+    typer.echo("\n".join([question, *(f"  {k:<8} {what}" for k, what in kinds.items() if none or k != "none")]))
+
+
 def _ask_one(label: str, choices: tuple[str, ...], default: str) -> str:
+    """`<label>: a, b or c (Enter = a):`, asked until the answer is one of them."""
+    *first, last = dict.fromkeys(choices)
+    shown = f"{', '.join(first)} or {last}" if first else last
     while True:
-        between = ", " if any("/" in choice for choice in choices) else "/"
-        answer = typer.prompt(f"{label} [{between.join(dict.fromkeys(choices))}]", default=default).strip()
+        answer = typer.prompt(f"{label}: {shown} (Enter = {default})", default=default, show_default=False).strip()
         if answer in choices:
             return answer
-        typer.echo(f"one of {', '.join(dict.fromkeys(choices))}")
+        typer.echo(f"one of {', '.join([*first, last])}")
 
 
 def _start_menu(
@@ -1018,7 +1028,8 @@ def _start_menu(
         if services and asks_docs:  # only with the docs component, whose files it changes (review P12-F08)
             docs = typer.confirm("Give each service its own ADRs and spec?", default=True)
         if services and asks_deploy and typer.confirm("Deploy them with Helm?", default=False):
-            kinds = {target: _ask_one(f"  {target}", ("service", "cron"), "service") for target, _ in services}
+            _say_kinds("How does each one run? SWERepo adds a Helm chart for it.", none=False)
+            kinds = {t: _ask_one(f"  {t}", ("service", "cron"), deploy.kind_by_name(t)) for t, _ in services}
             charts = ",".join(target if kind == "service" else f"{target}={kind}" for target, kind in kinds.items())
     go_module = None
     if any(spec.rpartition("=")[2] == "go" for spec in specs) and github.repository(root) is None:
@@ -1735,8 +1746,8 @@ def add_service(
             raise UsageError("--chart needs the deploy component, which this repository doesn't have: "
                              f"swerepo init --charts {target} once the service is there")  # fmt: skip
         if deploys and chart is None and interactive and not dry_run:
-            typer.echo("Is it deployed with Helm? service, cron (a scheduled job), or none (not deployed)")
-            chart = _ask_one(f"  {target}", CHART_ANSWERS, "service")
+            _say_kinds("How does the new service run? SWERepo adds a Helm chart for it if you deploy it.")
+            chart = _ask_one(f"  {target}", CHART_ANSWERS, deploy.kind_by_name(target))
         default = _default_branch(path)
         protected = branches.protected_branches(default, _recorded_protected(path))
     except (UsageError, starting.StartError) as error:

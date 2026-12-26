@@ -8,12 +8,14 @@ import pytest
 from repo_helpers import commit, git, git_init, make
 from typer.testing import CliRunner
 
-from swerepo import cli, deploy, start
+from swerepo import cli, deploy, init, start
 from swerepo.check import MISSING, OK, UsageError, run_check
 from swerepo.cli import app
+from swerepo.fingerprint import fingerprint
 from swerepo.init import ADOPT, CREATE, InitError, apply, make_plan, resolve_components
+from swerepo.render import TemplateStore
 from swerepo.standard import DEFAULT_COMPONENTS
-from swerepo.state import Chart, State, StateError
+from swerepo.state import Chart, Record, State, StateError
 
 API, NIGHTLY, COMMON = "services/api", "services/nightly", "packages/common"
 PYPROJECT = '[project]\nname = "{}"\nrequires-python = ">=3.12"\n[dependency-groups]\ndev = ["pytest", "ruff"]\n'
@@ -43,6 +45,18 @@ def table(root: Path) -> dict:
 
 def findings(root: Path, **options) -> dict:
     return {f.item: f for f in run_check(root, **options).findings}
+
+
+def older(root: Path, path: str, template: str) -> None:
+    """`path`'s SWERepo block as an older template wrote it, with its record."""
+    state, store = State.load(root), TemplateStore()
+    record = state.blocks()[path]
+    old = store.get(template).render(record.inputs or {})
+    text = (root / path).read_text()
+    assert store.get(record.template).render(record.inputs or {}).strip() in text
+    (root / path).write_text(text.replace(store.get(record.template).render(record.inputs or {}).strip(), old.strip()))
+    state.set_block(path, Record(template, fingerprint(old), fingerprint(old), record.inputs))
+    state.save(root)
 
 
 def notes(plan) -> str:
@@ -264,13 +278,26 @@ def test_a_project_no_longer_listed_loses_its_record_not_its_files(shop: Path):
 
 def test_check_names_a_missing_file_and_an_undecided_project(shop: Path):
     apply(make_plan(shop, only=["deploy"], charts={API: "service"}), shop)
-    (shop / f"{API}/chart/values.yaml").unlink()
+    (shop / f"{API}/chart/Chart.yaml").unlink()
     make(shop, {"services/new/go.mod": "module example.com/new\n\ngo 1.27\n"})
     apply(make_plan(shop, only=["ci"], projects=[API, NIGHTLY, COMMON, "services/new"]), shop)
     found = findings(shop, only=["deploy"])
-    assert found[f"deploy.chart.{API}"].blocking and "values.yaml missing" in found[f"deploy.chart.{API}"].message
+    assert found[f"deploy.chart.{API}"].blocking and "Chart.yaml missing" in found[f"deploy.chart.{API}"].message
     undecided = found["deploy.undecided"]
     assert "services/new" in undecided.message and COMMON not in undecided.message and not undecided.blocking
+
+
+def test_a_chart_without_values_is_as_good_as_helm_says(shop: Path):
+    """Helm needs no values.yaml (`helm lint --strict` passes without one); a chart that reads one fails to render in
+    the charts job. A values file the person recorded must be there."""
+    make(shop, {f"{API}/chart/Chart.yaml": CHART.format("api")})
+    apply(make_plan(shop, only=["deploy"], charts={API: "service"}), shop)
+    assert findings(shop, only=["deploy"])[f"deploy.chart.{API}"].status == OK
+    state = shop / ".swerepo.toml"
+    path = f'path = "{API}/chart"\n'
+    state.write_text(state.read_text().replace(path, f'{path}values = ["env/prod.yaml"]\n'))
+    found = findings(shop, only=["deploy"])[f"deploy.chart.{API}"]
+    assert found.blocking and "env/prod.yaml missing" in found.message
 
 
 def test_a_path_out_of_the_repository_is_refused_without_naming_it(shop: Path, tmp_path: Path):
@@ -317,19 +344,56 @@ def test_the_state_file_takes_the_root_and_keeps_what_it_doesnt_change():
 # --- the questions ------------------------------------------------------------------------------------------------
 
 
+KINDS = """How does each project run? SWERepo adds a Helm chart for each one you deploy, or uses the one it has.
+  service  runs all the time: an API, a web server, a queue worker
+  cron     runs on a schedule, then stops: a nightly job
+  none     not deployed with Helm: no chart
+"""
+ASKED = KINDS.splitlines()[0]  # the tests that expect no question look for this too
+
+
 def test_the_terminal_asks_about_each_project(shop: Path, monkeypatch):
     monkeypatch.setattr(cli, "_interactive", lambda: True)
     make(shop, {"deploy/everything/Chart.yaml": CHART.format("all"), "deploy/everything/values.yaml": "a: 1\n"})
     commit(shop, "a chart")
     # api: a service (Enter), with the existing chart; nightly: not deployed; stay on the branch; apply
     done = run(shop, "--only", "deploy", given="\ndeploy/everything\nnone\nn\ny\n")
-    assert done.exit_code == 0, done.output
+    assert done.exit_code == 0 and ASKED in done.output, done.output
     assert table(shop) == {
         "not_deployed": [NIGHTLY],
         "charts": {API: {"path": "deploy/everything", "kind": "service", "enforce": False}},
     }
     again = run(shop, "--only", "deploy", given="")
-    assert "deployed with Helm?" not in again.output  # each is answered once
+    assert ASKED not in again.output  # each is answered once
+
+
+def test_the_question_says_what_each_answer_does(shop: Path, monkeypatch):
+    """The owner's walkthrough, 2026-12-25: "this question is not at all clear"."""
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    done = run(shop, "--only", "deploy", given="job\n\n\nn\nn\n")
+    assert KINDS in done.output
+    assert f"  {API}: service, cron or none (Enter = service): " in done.output
+    assert "one of service, cron, none" in done.output  # after "job"
+    assert f"  {NIGHTLY}: service, cron or none (Enter = cron): " in done.output  # as its name says
+    assert "Nothing applied." in done.output and table(shop) == {}
+
+
+def test_the_question_about_an_unclear_chart(shop: Path, monkeypatch):
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    make(shop, {"deploy/everything/Chart.yaml": CHART.format("all")})
+    commit(shop, "a chart")
+    done = run(shop, "--only", "deploy", given="service\n\nnone\nn\nn\n")
+    assert (f"    its chart ({API}/chart makes a new one): deploy/everything or {API}/chart "
+            f"(Enter = {API}/chart): ") in done.output  # fmt: skip
+
+
+@pytest.mark.parametrize(("project", "kind"), [
+    ("services/cron-service", "cron"), ("services/nightly", "cron"), ("jobs/report_job", "cron"), ("cronjob", "cron"),
+    ("services/api", "service"), ("cron/api", "service"), ("services/jobber", "service"), (".", "service"),
+    ("services/Nightly.Report", "cron"),
+])  # fmt: skip
+def test_what_a_name_suggests(project, kind):
+    assert deploy.kind_by_name(project) == kind
 
 
 def test_enter_never_takes_a_chart_nobody_claimed(shop: Path, monkeypatch):
@@ -350,6 +414,57 @@ def test_the_start_menu_offers_helm_after_the_services(tmp_path: Path, monkeypat
     done = run(tmp_path, given=asked)
     assert "Deploy them with Helm? [y/N]" in done.output
     assert "--start services/orders=python --service-docs --charts services/orders=cron" in done.output
+    assert "How does each one run?" in done.output and "  none     " not in done.output  # a yes said: deployed
+    assert "  services/orders: service or cron (Enter = service): " in done.output
+
+
+def test_a_rewrite_says_when_it_brings_newer_text_too(shop: Path):
+    """The owner's walkthrough: asking for Helm brought a newer AGENTS.md block too, unsaid."""
+    apply(make_plan(shop, only=["agents", "ci"]), shop)
+    plan = make_plan(shop, only=["deploy"], charts={API: "service"})
+    note = next(a.note for a in plan.actions if a.path == "AGENTS.md")
+    assert note.endswith("rewritten with what you asked for")  # the same template: nothing more to say
+    older(shop, "AGENTS.md", "agents/block@7")
+    plan = make_plan(shop, only=["deploy"], charts={API: "service"})
+    note = next(a.note for a in plan.actions if a.path == "AGENTS.md")
+    assert note.endswith("rewritten with what you asked for, and with this version's newer text")
+    workflow = next(a.note for a in plan.actions if a.path == ".github/workflows/swerepo-ci.yml")
+    assert "newer text" not in workflow  # its version follows from what was asked: the charts job
+
+
+def test_a_template_chosen_by_the_projects_is_not_newer_text(shop: Path):
+    """`dependabot.yml`'s template follows the languages there are, so it can go down too (Copilot on PR #66)."""
+    apply(make_plan(shop, only=["github"]), shop)
+    path = ".github/dependabot.yml"
+    for projects, template in (([API], "github/dependabot@3"), ([API, NIGHTLY], "github/dependabot@4")):
+        plan = make_plan(shop, only=["ci", "github"], projects=projects, shared=[COMMON])
+        action = next(a for a in plan.actions if a.path == path)
+        assert action.record.template == template != State.load(shop).files()[path].template
+        assert action.note.endswith("rewritten with what you asked for")
+        apply(plan, shop)
+
+
+@pytest.mark.parametrize(("before", "newer"), [("security/gitignore@1", True), ("security/gitignore@2", False)])
+def test_a_gitignore_block_says_newer_text_only_when_it_is(shop: Path, before, newer):
+    """@2 brought Python's compiled files to every repository; @3 only follows a Go or Rust project (PR #66)."""
+    apply(make_plan(shop, only=["security"]), shop)
+    older(shop, ".gitignore", before)
+    plan = make_plan(shop, only=["ci", "security"], projects=[API], shared=[COMMON])
+    action = next(a for a in plan.actions if a.path == ".gitignore")
+    assert action.record.template == "security/gitignore@3"
+    assert action.note.endswith("with this version's newer text") is newer, action.note
+
+
+@pytest.mark.parametrize(("before", "after", "newer"), [
+    ("github/dependabot@1", "github/dependabot@3", True), ("github/dependabot@2", "github/dependabot@4", False),
+    ("github/dependabot@4", "github/dependabot@2", False), ("ci/workflow@4", "ci/workflow@7", True),
+    ("ci/workflow@5", "ci/workflow@7", False), ("ci/workflow@7", "ci/workflow@6", False),
+    ("security/gitignore@1", "security/gitignore@2", True),
+    ("security/privacy-workflow@1", "security/privacy-workflow@2", True),
+    ("agents/block@7", "agents/block@8", True), ("agents/block@8", "agents/block@8", False),
+])  # fmt: skip
+def test_which_template_changes_are_newer_text(before, after, newer):
+    assert bool(init._newer_text(Record(before, "", ""), after)) is newer
 
 
 def test_a_started_service_named_in_charts_leaves_no_question(shop: Path, monkeypatch, staged):
@@ -358,7 +473,7 @@ def test_a_started_service_named_in_charts_leaves_no_question(shop: Path, monkey
     done = run(shop, "--only", "ci,deploy", "--start", "services/new=go", "--go-module", "example.com", "--charts",
                "services/new", given="y\ny\n")  # fmt: skip
     assert done.exit_code == 0, done.output
-    assert "Which projects are deployed with Helm?" not in done.output
+    assert ASKED not in done.output
     record = table(shop)
     assert set(record["charts"]) == {"services/new"} and record["not_deployed"] == [API, NIGHTLY]
 

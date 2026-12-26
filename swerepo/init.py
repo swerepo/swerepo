@@ -1227,6 +1227,20 @@ def _command(ctx: _Context, shared: _Workflows, name: str) -> tuple[str, str]:
     return shared.swerepo, shared.swerepo_note
 
 
+# templates whose later versions follow what a repository holds (the `charts` job, a Go project) rather than improve on
+# this one, the newest that every repository is given
+_EVERY_REPOSITORY = {ci.WORKFLOW: ci.PYTHON_WORKFLOW, "security/gitignore": ci.PYTHON_GITIGNORE,
+                     github.DEPENDABOT_TEMPLATE: 2}  # fmt: skip
+
+
+def _newer_text(record: Record, template_id: str) -> str:
+    """What a rewrite brings besides what was asked for: the text of a newer template (the owner's walkthrough of
+    0.6). A version that only follows the repository's contents, up or down, isn't newer text (PR #66)."""
+    (*_, before), (component, name, after) = parse_id(record.template), parse_id(template_id)
+    newer = before < min(after, _EVERY_REPOSITORY.get(f"{component}/{name}", after))
+    return ", and with this version's newer text" if newer else ""
+
+
 def _rewrite_if_asked(ctx: _Context, action: Action, render: tuple[str, str], asked: bool) -> Action:
     """A managed file whose render changed because the person asked for it in this run (`--projects`,
     `--with-governance`) is rewritten, if SWERepo wrote it and nobody changed it since (review P4-F02). Anything
@@ -1236,7 +1250,7 @@ def _rewrite_if_asked(ctx: _Context, action: Action, render: tuple[str, str], as
         return action  # after a merge the file holds the person's edits: update merges it (PR #18 review)
     template_id, text = render
     rendered = file_fingerprint(text, template_id)
-    note = "unchanged since SWERepo wrote it: rewritten with what you asked for"
+    note = "unchanged since SWERepo wrote it: rewritten with what you asked for" + _newer_text(record, template_id)
     return Action(action.component, REWRITE, action.path, note, content=text,
                   record=Record(template_id, rendered, rendered, action.inputs), kind="file", expect=record.written,
                   inputs=action.inputs)  # fmt: skip
@@ -1250,7 +1264,8 @@ def _rewrite_block_if_asked(ctx: _Context, action: Action, render: tuple[str, st
         return action  # after a merge the block holds the person's edits: update merges it (PR #18 review)
     template_id, content = render
     rendered = fingerprint(content)
-    note = "SWERepo block unchanged since it was written: rewritten with what you asked for"
+    note = ("SWERepo block unchanged since it was written: rewritten with what you asked for"
+            + _newer_text(record, template_id))  # fmt: skip
     return Action(action.component, REWRITE, action.path, note, content=content,
                   record=Record(template_id, rendered, rendered, action.inputs), kind="block",
                   expect=record.written, inputs=action.inputs)  # fmt: skip
@@ -3336,7 +3351,7 @@ def _asked_kind(ctx: _Context, project: str, found: deploy.Found, deployable: li
     """What Enter answers for a project: its own chart's kind; a service; and nothing for a root beside services."""
     if found.one:
         return deploy.kind_of(ctx.root, found.one)
-    return "none" if project == "." and len(deployable) > 1 and not found.matches else deploy.SERVICE
+    return "none" if project == "." and len(deployable) > 1 and not found.matches else deploy.kind_by_name(project)
 
 
 def _adopted(result: _Deploy, project: str, path: str, kind: str) -> Chart:
