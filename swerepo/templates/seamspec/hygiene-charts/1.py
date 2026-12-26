@@ -74,6 +74,7 @@ GUARDED = re.compile(rf"^(?P<tool>{_ALONE})(?:\|\| (?:report\b|valid=0$)|; then$
 LEFT_OUT = ('if [ ! -f "$chart/Chart.yaml" ]; then', "if ! dependencies; then")
 AT_START = r"(?:^|[;&|({]\s*|\b(?:then|else|do)\s+)"
 CUT_SHORT = re.compile(rf"{AT_START}(?:return|continue|break|exit|exec)\b")
+A_LOOP = re.compile(r"\b(?:while|until|for|select)\b.*?\bdo\b")
 REPLACED = re.compile(rf"{AT_START}(?:alias|trap|eval)\b")
 # a command's first word, after `if`, `while`, `!` and the like
 FIRST = rf"(?:{AT_START}|\)\s*)(?:(?:while|until|if|elif|time|command|builtin|!)\s+)*"
@@ -316,42 +317,54 @@ def _places(commands: list[str]) -> list[tuple[str, tuple[str, ...]]]:
     return found
 
 
-def _arithmetic(line: str, bare: str, place: tuple[str, ...]) -> list[str]:
-    """What `line` counts with: what is in `$(( ))` and `(( ))` where bash reads them, and what follows `let`. In double
-    quotes, those still open from an earlier line included, and in a here-document only `$(( ))` is; in single quotes
-    nothing is, and what `$( )` or `( )` counts stays in there."""
-    found = [line] if LET.search(bare) else []
-    if HERE_TEXT in place:
-        return found
-    opened = next((around for around in place if around and not around.strip("'\"(")), "")
-    for match in re.finditer(r"\$?\(\(", line):
-        inside, before = list(opened), line[: match.start()]
-        _, end = _outside_text(before, inside)
-        if end < len(before):
-            break  # the rest is a comment
-        dollar = match[0][0] == "$" and (len(before) - len(before.rstrip("\\"))) % 2 == 0
-        if HERE_COUNTS not in place and ({"'", "("} & set(inside) or (inside and not dollar)):
-            continue
-        if HERE_COUNTS in place and not dollar:
-            continue
-        depth, at = 2, match.end()
-        while at < len(line) and depth:
-            depth += {"(": 1, ")": -1}.get(line[at], 0)
-            at += 1
-        found.append(line[match.end() : at])
-    return found
+def _counted(commands: list[str], placed: list[tuple[str, tuple[str, ...]]]) -> list[set[str]]:
+    """For each line, which of the names in READ it gives another value by counting: in `$(( ))` or `(( ))` where bash
+    reads them, over several lines too, or after `let`. In double quotes and in a here-document only `$(( ))` is read,
+    in single quotes nothing is, and what `$( )` or `( )` counts stays in there."""
+    counted = []
+    text, depth = "", 0  # of the arithmetic still open, and its open parentheses
+    for line, (bare, place) in zip(commands, placed, strict=True):
+        texts = [line] if LET.search(bare) else []
+        opened = next((around for around in place if around and not around.strip("'\"(")), "")
+        start = at = 0
+        if depth:
+            at, depth = _closed(line, 0, depth)
+            start, text, opened = at, f"{text}\n{line[:at]}", opened.removesuffix("((")
+            texts.append(text)
+        for match in re.finditer(r"\$?\(\(", line):
+            if depth or HERE_TEXT in place or match.start() < at:
+                continue
+            inside, before = list(opened), re.sub(r"(?<=\w=)\(", " ", line[start : match.start()])  # not in an array's
+            _, end = _outside_text(before, inside)
+            if end < len(before):
+                break  # the rest is a comment
+            dollar = match[0][0] == "$" and (len(before) - len(before.rstrip("\\"))) % 2 == 0
+            if not dollar if HERE_COUNTS in place else {"'", "("} & set(inside) or (inside and not dollar):
+                continue
+            at, depth = _closed(line, match.end(), 2)
+            text = line[match.end() : at]
+            texts.append(text)
+        counted.append({match[1] or match[2] for text in texts for match in COUNTED.finditer(text)})
+    return counted
 
 
-def _changes(line: str, bare: str, place: tuple[str, ...]) -> set[str]:
-    """Which of the names in READ the line gives another value, other than one that can only fail the job."""
+def _closed(line: str, at: int, depth: int) -> tuple[int, int]:
+    """Where in `line`, from `at`, the open parentheses close, and how many are open still."""
+    while at < len(line) and depth:
+        depth += {"(": 1, ")": -1}.get(line[at], 0)
+        at += 1
+    return at, depth
+
+
+def _changes(bare: str) -> set[str]:
+    """Which of the names in READ a line, outside its text, gives another value than one that can only fail the job."""
     bare = TO_FAIL.sub(r"\1", FOR_ONE.sub(r"\1", bare))
     found: set[str] = set()
     for match in CHANGED.finditer(bare):
         found |= {match["set"]} if match["set"] else set()
         found |= set(re.findall(rf"(?<=\s)({READ})(?=\+?=|\s|$)", match["each"] or match["named"] or ""))
         found |= set(re.findall(rf"(?<=\s)({READ})(?=\+?=)", match["given"] or ""))
-    counted = (match for text in _arithmetic(line, bare, place) for match in COUNTED.finditer(text))
-    return found | {match[1] or match[2] for match in counted}
+    return found
 
 
 def _reports_lost(commands: list[str], placed: list[tuple[str, tuple[str, ...]]]) -> list[str]:
@@ -373,12 +386,29 @@ def _reports_lost(commands: list[str], placed: list[tuple[str, tuple[str, ...]]]
     return lost
 
 
+def _cut_short(bare: str, place: tuple[str, ...]) -> bool:
+    """Whether the line leaves the script, a function or a loop, other than one of the team's own that it is in."""
+    for match in CUT_SHORT.finditer(bare):
+        before, word = bare[: match.end()], re.split(r"\W+", match[0])[-1]
+        if word == "return" and FUNCTION.match(bare):
+            continue
+        if word in ("break", "continue") and not re.match(r"\s+[^\s;&|}]", bare[match.end() :]):
+            loops = [block for block in place if A_LOOP.search(_outside_text(block, [])[0])]
+            if len(A_LOOP.findall(before)) > len(re.findall(r"\bdone\b", before)) or (
+                loops and loops[-1] not in (LOOP, FILES)
+            ):
+                continue
+        return True
+    return False
+
+
 def _never_reached(commands: list[str]) -> list[str]:
     """What keeps the loop from checking every recorded chart, or a failure from the result (Copilot on PR #64)."""
     problems = []
     placed = _places(commands)
+    kept = {(line, place) for line, (_, place) in zip(commands, placed, strict=True)}
     for line, (_, place) in zip(commands, placed, strict=True):
-        if line in KEPT and place != KEPT[line]:
+        if line in KEPT and place != KEPT[line] and not (line == "failed=1" and (line, KEPT[line]) in kept):
             problems.append(f"`{line}` is moved, or doesn't always run")
     functions = [match[1] or match[2] for bare, _ in placed if (match := FUNCTION.match(bare))]
     if any(functions.count(name) != 1 for name in ("report", "check")) or {
@@ -386,6 +416,7 @@ def _never_reached(commands: list[str]) -> list[str]:
         problems.append("the script replaces a command it relies on")
     problems += [f"`{line}` reports in a pipe or in the background, where it is lost"
                  for line in _reports_lost(commands, placed)]  # fmt: skip
+    counted = _counted(commands, placed)
     own: dict[str, set[str]] = {}  # the variables each of the team's own functions keeps to itself
     probes = False  # whether they are asked of every chart again before a scheduled job leaves them out
     for number, (line, (bare, place)) in enumerate(zip(commands, placed, strict=True)):
@@ -394,14 +425,14 @@ def _never_reached(commands: list[str]) -> list[str]:
             problems.append(f"`{line}` reports nothing")
         if REPLACED.search(bare):
             problems.append(f"the script has `{line}`")
-        if CUT_SHORT.search(bare) and (not place or place[0] in (REPORT, CHECK, LOOP)):
+        if _cut_short(bare, place) and (not place or place[0] in (REPORT, CHECK, LOOP)):
             rendered = place[:1] == (CHECK,) and len(place) == 2 and RENDER.match(place[1]) and line == "return 0"
             skipped = line == "continue" and place in [(LOOP, left_out) for left_out in LEFT_OUT]
             blank = line == '[ -n "$chart" ] || continue' and place == (LOOP,)
             if not (rendered or skipped or blank or line == RESULT):
                 problems.append(f"`{line}` leaves something unchecked")
         function = place[0] if place else line
-        changed = _changes(line, bare, place)
+        changed = _changes(bare) | counted[number]
         if FUNCTION.match(function) and function not in (REPORT, CHECK):
             for match in re.finditer(rf"{FIRST}local\s([^;&|]*)", bare):
                 own.setdefault(function, set()).update(re.findall(r"(?<![\w=$])\w+", match[1]))
@@ -444,7 +475,7 @@ def _script_problems(commands: list[str]) -> list[str]:
     problems += [f"the script lost `{line}`" for line in KEPT if line not in commands]
     problems += _never_reached(commands)
     exits = [line for line, (bare, _) in zip(commands, placed, strict=True) if re.match(r"^exit\b", bare)]
-    if exits != [RESULT] or commands[-1] != RESULT or sum(bare.startswith("failed=0") for bare, _ in placed) != 1:
+    if exits != [RESULT] or commands[-1] != RESULT or sum(bare == "failed=0" for bare, _ in placed) != 1:
         problems.append("the script doesn't end with its result")
     if any(ERREXIT_OFF.search(bare) for bare, _ in placed):
         problems.append("the script goes on after a failing command (set +e)")

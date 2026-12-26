@@ -8,7 +8,7 @@ import pytest
 from repo_helpers import commit, git, git_init, make
 from typer.testing import CliRunner
 
-from swerepo import cli, deploy, start
+from swerepo import cli, deploy, prrules, start
 from swerepo.check import MISSING, OK, run_check
 from swerepo.cli import app
 from swerepo.init import apply, make_plan
@@ -303,6 +303,30 @@ def test_retired_charts_account_for_as_much_as_they_held(tmp_path: Path, held):
         make_plan(root, only=["docs", "ci", "deploy"], projects=list(new), charts=dict.fromkeys(new, "service")), root
     )
     assert [f.status for f in pr(root).values()] == ([] if sum(held) >= 3 else [MISSING])
+
+
+def test_a_chart_moved_beside_its_values_file_needs_none(shop: Path):
+    """The values file, now in the chart's folder, was there before (Copilot on PR #67)."""
+    make(shop, {"env/prod.yaml": "persistence:\n  enabled: true\n"})
+    _values(shop, API, "env/prod.yaml")
+    _to_main(shop)
+    for name in ("Chart.yaml", "templates", "values.yaml"):
+        git(shop, "mv", f"{API}/chart/{name}", f"env/{name}")
+    edit(shop, ".swerepo.toml", f'path = "{API}/chart"', 'path = "env"')
+    assert pr(shop) == {}
+
+
+@pytest.mark.parametrize(("needs", "held", "short"), [
+    ({"x": 1, "y": 1, "z": 1}, {"a": 1, "b": 1, "c": 1}, 0),
+    ({"x": 1, "y": 1, "z": 1}, {"a": 1, "b": 1}, 1),
+    ({"x": 2, "y": 1}, {"a": 1, "b": 2}, 0),
+    ({"y": 2, "x": 1}, {"a": 1, "b": 1, "c": 1}, 0),
+    ({"y": 3}, {"a": 1, "b": 5, "c": 1}, 1),
+])  # fmt: skip
+def test_what_retired_charts_held_is_given_out_as_well_as_it_can_be(needs, held, short):
+    """x may have been a or b; y and z, a or c: x takes b, whoever asks first (Copilot on PR #67)."""
+    sources = {"x": ["a", "b"], "y": ["a", "c"], "z": ["a", "c"]}
+    assert len(prrules._unaccounted(needs, sources, held)) == short
 
 
 def test_a_shared_chart_renamed_with_both_its_services_accounts_for_one(shop: Path):

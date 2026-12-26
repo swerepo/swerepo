@@ -503,6 +503,29 @@ def _alike(before: str, now: str) -> bool:
     return same > 0 and same >= min(len(then), len(lines)) / 2
 
 
+def _unaccounted(needs: dict[str, int], sources: dict[str, list[str]], held: dict[str, int]) -> set[str]:
+    """The charts for which what their sources held is not enough, given out as well as it can be: a chart takes from
+    another of its sources when that leaves one for a chart with no other (Copilot on PR #67)."""
+    given: dict[str, list[str]] = {}
+
+    def take(chart: str, tried: set[str]) -> bool:
+        for source in sources.get(chart, []):
+            if source in tried:
+                continue
+            tried.add(source)
+            takers = given.setdefault(source, [])
+            if len(takers) < held.get(source, 0):
+                takers.append(chart)
+                return True
+            for number, other in enumerate(takers):
+                if take(other, tried):
+                    takers[number] = chart
+                    return True
+        return False
+
+    return {chart for chart, count in needs.items() for _ in range(count) if not take(chart, set())}
+
+
 def _charts(ctx: Context, merge_base: str, changes, adr: bool, adr_in, ok, missing) -> list[Finding]:
     """A chart that starts to keep state, or opts out of a check, needs an ADR (ADR-20261223-8c26, change D.8): each
     recorded chart now against what was recorded at the merge base, its values files included, so registering one that
@@ -532,33 +555,31 @@ def _charts(ctx: Context, merge_base: str, changes, adr: bool, adr_in, ok, missi
         or [state.charts[project] for project in projects]
         for path, projects in users.items()
     }
-    spent: dict[tuple[str, str], int] = {}  # what a chart held then that a chart now has accounted for
-    # the charts with the fewest to come from first, so that they find what they need (Copilot on PR #67)
-    for path in sorted(users, key=lambda path: len({chart.path for chart in before[path]})):
-        projects, old = users[path], before[path]
+    needs: dict[str, dict[str, int]] = {}  # what each chart keeps that no values file elsewhere accounts for
+    held: dict[str, dict[str, int]] = {}  # what each chart then, in its folder, accounts for: as much, once (P13-R06)
+    for path, projects in users.items():
+        old = before[path]
         values = {name for project in projects for name in state.charts[project].values}
         old_values = {name for chart in old for name in chart.values}
-        folders = tuple({f"{path}/", *(f"{chart.path}/" for chart in old)})
+        folders = tuple({f"{chart.path}/" for chart in old})
         same = values == old_values and all(chart.path == path for chart in old)
-        if same and not any(p.startswith(folders) or p in values for _, p in changes):
+        if same and not any(p.startswith((f"{path}/", *folders)) or p in values for _, p in changes):
             continue
         then = {name for chart in old for name in deploy.chart_texts(listing, chart.path, chart.values)}
         texts = {name: ctx.git("show", f"{merge_base}:{name}") or "" for name in sorted(then)}
+        for folder in folders:
+            held[folder] = deploy.needs_adr([text for name, text in texts.items() if name.startswith(folder)])
         # a values file elsewhere is still there for each chart that uses it (review P13-R07)
         elsewhere = [deploy.needs_adr([text]) for name, text in texts.items() if not name.startswith(folders)]
-        held = {}
-        for folder in dict.fromkeys(chart.path for chart in old):
-            held[folder] = deploy.needs_adr([text for name, text in texts.items() if name.startswith(f"{folder}/")])
         now = [ctx.read(name) or "" for name in deploy.chart_texts(ctx.detection.files, path, values)]
-        new = []
-        for what, count in deploy.needs_adr(now).items():
-            count -= min(count, sum(found.get(what, 0) for found in elsewhere))
-            for chart, there_then in held.items():  # what is in a chart accounts for as much, once (review P13-R06)
-                used = min(count, there_then.get(what, 0) - spent.get((chart, what), 0))
-                count -= used
-                spent[chart, what] = spent.get((chart, what), 0) + used
-            if count:
-                new.append(what)
+        needs[path] = {what: max(0, count - sum(found.get(what, 0) for found in elsewhere))
+                       for what, count in deploy.needs_adr(now).items()}  # fmt: skip
+    sources = {path: list(dict.fromkeys(f"{chart.path}/" for chart in before[path])) for path in needs}
+    short = {what: _unaccounted({path: counts.get(what, 0) for path, counts in needs.items()}, sources,
+                                {folder: counts.get(what, 0) for folder, counts in held.items()})
+             for what in dict.fromkeys(what for counts in needs.values() for what in counts)}  # fmt: skip
+    for path, counts in needs.items():
+        projects, new = users[path], [what for what in counts if path in short[what]]
         if not new:
             continue
         project = projects[0]
