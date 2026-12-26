@@ -8,7 +8,7 @@ import pytest
 from repo_helpers import commit, git, git_init, make
 from typer.testing import CliRunner
 
-from swerepo import cli, deploy, start
+from swerepo import cli, deploy, prrules, start
 from swerepo.check import MISSING, OK, run_check
 from swerepo.cli import app
 from swerepo.init import apply, make_plan
@@ -169,6 +169,233 @@ def test_taking_over_anothers_chart_compares_that_chart(shop: Path):
     edit(shop, ".swerepo.toml", f'path = "{WEB}/chart"', f'path = "{API}/chart"')
     assert pr(shop) == {}
     make(shop, {f"{API}/chart/templates/data.yaml": PVC})
+    assert [f.status for f in pr(shop).values()] == [MISSING]
+
+
+def test_a_chart_of_its_own_split_from_a_shared_one_is_new(shop: Path):
+    """The shared chart is still deployed, so its volume is not the new chart's (review P13-R02)."""
+    make(shop, {f"{WEB}/chart/templates/data.yaml": PVC})
+    edit(shop, ".swerepo.toml", f'path = "{API}/chart"', f'path = "{WEB}/chart"')
+    _to_main(shop)
+    edit(shop, ".swerepo.toml", f'path = "{WEB}/chart"', f'path = "{API}/chart"')
+    assert pr(shop) == {}
+    make(shop, {f"{API}/chart/templates/data.yaml": PVC})
+    assert pr(shop)[f"pr.deploy.{API}"].status == MISSING
+
+
+def _shared(root: Path, files: dict[str, str]) -> None:
+    """On main, one chart at `deploy/all` for both services; on the branch, one each again, without it."""
+    text = (root / ".swerepo.toml").read_text()
+    make(root, {"deploy/all/Chart.yaml": "apiVersion: v2\nname: all\nversion: 1.0.0\n", **files})
+    for project in (API, WEB):
+        edit(root, ".swerepo.toml", f'path = "{project}/chart"', 'path = "deploy/all"')
+    _to_main(root)
+    git(root, "rm", "-rq", "deploy")
+    (root / ".swerepo.toml").write_text(text)
+
+
+def test_a_shared_charts_volume_accounts_for_one_of_the_charts_it_became(shop: Path):
+    """One volume before, two after (review P13-R06)."""
+    _shared(shop, {"deploy/all/templates/data.yaml": PVC})
+    make(shop, {f"{API}/chart/templates/data.yaml": PVC})
+    assert pr(shop) == {}
+    make(shop, {f"{WEB}/chart/templates/data.yaml": PVC})
+    assert [f.status for f in pr(shop).values()] == [MISSING]
+
+
+def test_a_shared_charts_volumes_shared_out_need_none(shop: Path):
+    """As many after as before, whichever chart each one went to."""
+    _shared(shop, {"deploy/all/templates/api.yaml": PVC, "deploy/all/templates/web.yaml": PVC})
+    make(shop, {f"{API}/chart/templates/data.yaml": PVC, f"{WEB}/chart/templates/data.yaml": PVC})
+    assert pr(shop) == {}
+    make(shop, {f"{WEB}/chart/templates/second.yaml": PVC})
+    assert [f.status for f in pr(shop).values()] == [MISSING]
+
+
+def test_a_values_file_two_charts_share_counts_for_each(shop: Path):
+    """An edit to it that turns nothing on needs no ADR, for either (review P13-R07)."""
+    make(shop, {"env/prod.yaml": "logLevel: warn\npersistence:\n  enabled: true\n"})
+    _values(shop, API, "env/prod.yaml")
+    _values(shop, WEB, "env/prod.yaml")
+    _to_main(shop)
+    edit(shop, "env/prod.yaml", "warn", "info")
+    assert pr(shop) == {}
+    edit(shop, "env/prod.yaml", "info", "info\ncache.persistence.enabled: true")
+    assert [f.status for f in pr(shop).values()] == [MISSING, MISSING]
+
+
+def test_a_values_file_kept_by_both_charts_a_shared_one_became_counts_for_each(shop: Path):
+    """The file stays where it was, used by both as before: only what was in the retired chart is shared out."""
+    values = {"env/prod.yaml": "persistence:\n  enabled: true\n"}
+    _values(shop, API, "env/prod.yaml")
+    _values(shop, WEB, "env/prod.yaml")
+    _shared(shop, values)
+    assert pr(shop) == {}
+
+
+def test_a_values_file_in_one_active_chart_counts_for_the_other_too(shop: Path):
+    """What the chart it sits in accounts for is not taken from the other (Copilot on PR #67)."""
+    make(shop, {f"{API}/chart/values-prod.yaml": "logLevel: warn\npersistence:\n  enabled: true\n"})
+    _values(shop, WEB, f"{API}/chart/values-prod.yaml")
+    _to_main(shop)
+    edit(shop, f"{API}/chart/values-prod.yaml", "warn", "info")
+    assert pr(shop) == {}
+
+
+@pytest.mark.parametrize(("volumes", "needs"), [(2, []), (1, [MISSING])])
+def test_a_shared_charts_volumes_go_with_both_its_renamed_services(shop: Path, volumes, needs):
+    """Two volumes in one file, one to each chart: as many as before (Copilot on PR #67)."""
+    second = PVC.replace("data", "more")
+    _shared(shop, {"deploy/all/templates/data.yaml": "---\n".join([PVC, second][:volumes])})
+    both = ("services/x", "services/y")
+    for old, new, volume in zip((API, WEB), both, (PVC, second if volumes == 2 else PVC), strict=True):
+        make(shop, {f"{old}/chart/templates/data.yaml": volume})
+        git(shop, "mv", "-k", old, new)
+    apply(
+        make_plan(shop, only=["docs", "ci", "deploy"], projects=list(both), charts=dict.fromkeys(both, "service")), shop
+    )
+    assert [f.status for f in pr(shop).values()] == needs
+
+
+def test_a_shared_charts_volume_files_go_with_its_renamed_services(shop: Path):
+    """As above, with each volume in a file of its own."""
+    _shared(shop, {"deploy/all/templates/api.yaml": PVC, "deploy/all/templates/web.yaml": PVC})
+    both = ("services/x", "services/y")
+    for old, new in zip((API, WEB), both, strict=True):
+        make(shop, {f"{old}/chart/templates/{old[9:]}.yaml": PVC})
+        git(shop, "mv", "-k", old, new)
+    apply(
+        make_plan(shop, only=["docs", "ci", "deploy"], projects=list(both), charts=dict.fromkeys(both, "service")), shop
+    )
+    assert pr(shop) == {}
+    make(shop, {"services/y/chart/templates/third.yaml": PVC})
+    assert [f.status for f in pr(shop).values()] == [MISSING]
+
+
+def test_storage_a_shared_chart_turned_on_twice_accounts_for_one(shop: Path):
+    """One chart's `persistence.enabled` counts once, in however many of its files (Copilot on PR #67)."""
+    on = "persistence:\n  enabled: true\n"
+    _shared(shop, {"deploy/all/values.yaml": on, "deploy/all/values-prod.yaml": on})
+    make(shop, {f"{API}/chart/values-prod.yaml": on})
+    assert pr(shop) == {}
+    make(shop, {f"{WEB}/chart/values-prod.yaml": on})
+    assert [f.status for f in pr(shop).values()] == [MISSING]
+
+
+@pytest.mark.parametrize("held", [(1, 1), (2, 1), (1, 2), (1, 3)])
+def test_retired_charts_account_for_as_much_as_they_held(tmp_path: Path, held):
+    """Two retired charts, alike, and three renamed services with a volume each: three volumes before are enough, and
+    two are one short, whichever chart held them (Copilot on PR #67)."""
+    old, new = ("services/a", "services/b", "services/c"), ("services/x", "services/y", "services/z")
+    root = make(git_init(tmp_path / "three"), {f"{s}/pyproject.toml": PYPROJECT.format(s[9:]) for s in old})
+    apply(
+        make_plan(root, only=["docs", "ci", "deploy"], projects=list(old), charts=dict.fromkeys(old, "service")), root
+    )
+    for project, count in (("services/a", held[0]), ("services/b", held[1])):
+        make(root, {f"{project}/chart/templates/data.yaml": "---\n".join([PVC] * count)})
+    edit(root, ".swerepo.toml", 'path = "services/c/chart"', 'path = "services/b/chart"')
+    commit(root, "on main")
+    git(root, "checkout", "-q", "-b", "feature")
+    for before, now in zip(old, new, strict=True):
+        make(root, {f"{before}/chart/templates/data.yaml": PVC})
+        git(root, "mv", before, now)
+    apply(
+        make_plan(root, only=["docs", "ci", "deploy"], projects=list(new), charts=dict.fromkeys(new, "service")), root
+    )
+    assert [f.status for f in pr(root).values()] == ([] if sum(held) >= 3 else [MISSING])
+
+
+def test_a_chart_moved_beside_its_values_file_needs_none(shop: Path):
+    """The values file, now in the chart's folder, was there before (Copilot on PR #67)."""
+    make(shop, {"env/prod.yaml": "persistence:\n  enabled: true\n"})
+    _values(shop, API, "env/prod.yaml")
+    _to_main(shop)
+    for name in ("Chart.yaml", "templates", "values.yaml"):
+        git(shop, "mv", f"{API}/chart/{name}", f"env/{name}")
+    edit(shop, ".swerepo.toml", f'path = "{API}/chart"', 'path = "env"')
+    assert pr(shop) == {}
+
+
+@pytest.mark.parametrize(("needs", "held", "short"), [
+    ({"x": 1, "y": 1, "z": 1}, {"a": 1, "b": 1, "c": 1}, 0),
+    ({"x": 1, "y": 1, "z": 1}, {"a": 1, "b": 1}, 1),
+    ({"x": 2, "y": 1}, {"a": 1, "b": 2}, 0),
+    ({"y": 2, "x": 1}, {"a": 1, "b": 1, "c": 1}, 0),
+    ({"y": 3}, {"a": 1, "b": 5, "c": 1}, 1),
+])  # fmt: skip
+def test_what_retired_charts_held_is_given_out_as_well_as_it_can_be(needs, held, short):
+    """x may have been a or b; y and z, a or c: x takes b, whoever asks first (Copilot on PR #67)."""
+    sources = {"x": ["a", "b"], "y": ["a", "c"], "z": ["a", "c"]}
+    assert len(prrules._unaccounted(needs, sources, held)) == short
+
+
+def test_a_shared_chart_renamed_with_both_its_services_accounts_for_one(shop: Path):
+    """As above, with both services under other names (review P13-R06)."""
+    _shared(shop, {"deploy/all/templates/data.yaml": PVC})
+    both = ("services/x", "services/y")
+    for old, new in zip((API, WEB), both, strict=True):
+        make(shop, {f"{old}/chart/templates/data.yaml": PVC})
+        git(shop, "mv", "-k", old, new)
+        assert not (shop / old / "chart/Chart.yaml").exists()
+    apply(
+        make_plan(shop, only=["docs", "ci", "deploy"], projects=list(both), charts=dict.fromkeys(both, "service")), shop
+    )
+    assert [f.status for f in pr(shop).values()] == [MISSING]
+
+
+BILLING = "services/billing"
+
+
+def _renamed(root: Path, *, state: bool = True) -> None:
+    """`services/api`, its chart keeping state or not, renamed to `services/billing` on the branch."""
+    kept = {f"{API}/chart/templates/data.yaml": PVC, f"{API}/chart/values-prod.yaml": "persistence:\n  enabled: true\n"}
+    make(root, kept if state else {})
+    _to_main(root)
+    git(root, "mv", API, BILLING)
+    apply(make_plan(root, only=["docs", "ci", "deploy"], projects=[BILLING, WEB], charts={BILLING: "service"}), root)
+
+
+def test_a_service_renamed_with_its_chart_needs_none(shop: Path):
+    """Its chart sits in its folder and moves with it (review P13-R02)."""
+    _renamed(shop)
+    assert API not in State.load(shop).charts and BILLING in State.load(shop).charts
+    assert pr(shop) == {}
+    edit(shop, f"{BILLING}/chart/values-prod.yaml", "persistence:", "logLevel: info\npersistence:")
+    assert pr(shop) == {}
+    make(shop, {f"{BILLING}/chart/templates/second.yaml": PVC})
+    assert pr(shop)[f"pr.deploy.{BILLING}"].status == MISSING
+
+
+def test_a_renamed_services_values_outside_its_chart_count_as_before(shop: Path):
+    make(shop, {"env/prod.yaml": "persistence: {enabled: true}\n"})
+    _values(shop, API, "env/prod.yaml")
+    _renamed(shop, state=False)
+    _values(shop, BILLING, "env/prod.yaml")
+    assert pr(shop) == {}
+
+
+def test_new_state_in_a_renamed_service_counts(shop: Path):
+    _renamed(shop, state=False)
+    assert pr(shop) == {}
+    make(shop, {f"{BILLING}/chart/templates/data.yaml": PVC})
+    assert pr(shop)[f"pr.deploy.{BILLING}"].status == MISSING
+
+
+def test_a_copy_of_a_chart_still_there_is_new(shop: Path):
+    """The old chart is no longer recorded, but its folder stays: what it keeps wasn't moved."""
+    _renamed(shop)
+    make(shop, {f"{API}/chart/Chart.yaml": "name: api\n", f"{API}/chart/templates/data.yaml": PVC})
+    assert pr(shop)[f"pr.deploy.{BILLING}"].status == MISSING
+
+
+def test_one_retired_chart_accounts_for_one_new_one(shop: Path):
+    _renamed(shop)
+    other = "services/ledger"
+    make(shop, {f"{other}/pyproject.toml": PYPROJECT.format("ledger"), f"{other}/chart/templates/data.yaml": PVC})
+    make(shop, {f"{other}/chart/Chart.yaml": "apiVersion: v2\nname: ledger\nversion: 0.1.0\n"})
+    apply(
+        make_plan(shop, only=["docs", "ci", "deploy"], projects=[BILLING, WEB, other], charts={other: "service"}), shop
+    )
     assert [f.status for f in pr(shop).values()] == [MISSING]
 
 

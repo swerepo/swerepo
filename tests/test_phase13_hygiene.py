@@ -183,6 +183,41 @@ def around_the_loop(before: str, after: str, then: str = ""):
     (weaken('            wrong="$(jq', '            valid=1\n            wrong="$(jq'), "changes what the loop checks"),
     (weaken('              report "kubeconform fails', '              echo "kubeconform fails'), "reports nothing"),
     (weaken('              report "Helm can', '              echo "Helm can'), "reports nothing"),
+    # a failure swallowed before it is reported, a step that may be skipped, a result changed in arithmetic (P13-R01)
+    (weaken('|| report "kube-linter', '|| true || report "kube-linter'), "kube-linter lint is gone"),
+    (weaken('|| report "helm lint', '|| true || report "helm lint'), "helm lint --strict is gone"),
+    (weaken("|| valid=0", "|| true || valid=0"), "kubeconform -strict is gone"),
+    (weaken("|| valid=0", ";true || valid=0"), "kubeconform -strict is gone"),
+    (weaken('objects.yaml"; then', 'objects.yaml" && false; then'), "hides a failure"),
+    (lambda job: weaken('|| report "helm lint', '| cat || report "helm lint')(job.replace("-euo pipefail", "-eu")),
+     "helm lint --strict is gone"),
+    (weaken("check every chart\n", "check every chart\n        if: github.event_name == 'workflow_dispatch'\n"),
+     "may be skipped"),
+    (weaken("check every chart\n", "check every chart\n        continue-on-error: ${{ github.ref != 'x' }}\n"),
+     "allowed to fail"),
+    (around_the_loop("", ": $(( failed = 0 ))"), "changes what the loop checks"),
+    (around_the_loop("", "(( failed = 0, 1 ))"), "changes what the loop checks"),
+    (around_the_loop("", ': "$((failed=0))"'), "changes what the loop checks"),
+    (around_the_loop("", 'let "failed = 0"'), "changes what the loop checks"),
+    (around_the_loop("", "printf -v failed 0"), "changes what the loop checks"),
+    (weaken('            wrong="$(jq', '            (( valid = 1 ))\n            wrong="$(jq'),
+     "changes what the loop checks"),
+    (around_the_loop("", ": # a comment's end is the line's \\\n          failed=0"), "changes what the loop checks"),
+    (around_the_loop('extra() {\n            local chart="$1"; failed=0\n          }', ""),
+     "changes what the loop checks"),
+    # comments, and a helper's own variables, change nothing (P13-R01)
+    (weaken("check values.yaml", "check values.yaml  # the default values"), None),
+    (weaken('exit "$failed"', 'exit "$failed"  # it\'s 1 when an enforced chart failed'), None),
+    (weaken("|| valid=0", "|| valid=0  # reported below"), None),
+    (weaken('they are in this job\'s log"', 'they are in this job\'s log"  # see above'), None),
+    (weaken('objects.yaml"; then', 'objects.yaml"; then  # its log says why'), None),
+    (weaken("if ! dependencies; then", "if ! dependencies; then  # Chart.lock"), None),
+    (around_the_loop('extra() {\n            local chart="$1" files\n            ls "$chart"\n          }', ""), None),
+    (around_the_loop('extra() { local chart="$1"; ls "$chart"; }', ""), None),
+    (around_the_loop("", "if (( failed == 1 )); then ls; fi"), None),
+    (weaken('|| report "helm lint', '2>&1 | tee lint.log || report "helm lint'), None),
+    (weaken("check every chart\n", "check every chart\n        if: ${{ !cancelled() }}\n"), None),
+    (weaken("check every chart\n", "check every chart\n        continue-on-error: false\n"), None),
     # the team's own additions beside the checks are fine
     (around_the_loop('echo "$CHARTS" | wc -l', 'if [ "$failed" = 1 ]; then\n            ls\n          fi'), None),
     (around_the_loop("ours() {\n            [ -d x ] || return 0\n            ls x\n          }", "ours"), None),
@@ -195,6 +230,149 @@ def test_a_weakened_job_fails(shop: Path, change, says):
     assert changed != job
     problems = module._workflow_problems(text.replace(job, changed), module._expected(shop))
     assert any(says in p for p in problems) if says else problems == [], problems
+
+
+DEFAULTS, LINT, WRONG = "            check values.yaml\n", "            kube-linter lint", '            wrong="$(jq'
+LINTED, PROBES = 'log"\n          }', 'no-readiness-probe"'
+EACH = 'while IFS= read -r line; do report "$line (with $label)"; done <<< "$wrong"'
+
+
+def before(anchor: str, *lines: str):
+    """The job with these lines added before the one that starts with `anchor`."""
+    return weaken(anchor, "".join(f"            {line}\n" for line in lines) + anchor)
+
+
+HARMLESS = [
+    # what is printed changes nothing, whatever it says
+    before(DEFAULTS, 'echo "#$((number + 1)): chart=$chart kind=$kind"'),
+    before(DEFAULTS, 'echo "((info)) chart=$chart"', 'echo "((chart=$chart))"', "echo 'x (( failed = 0 ))'"),
+    before(DEFAULTS, 'echo "let us check chart=$chart"', "echo looking for chart $chart", 'echo "a; failed=0"'),
+    before(DEFAULTS, 'echo "probes=$probes"', 'echo "neither set -n nor set +e"'),
+    before(DEFAULTS, "cat <<EOF", "failed=0", "chart=x", "EOF"),
+    before(DEFAULTS, "# chart=x; probes=y; report | cat"),
+    before(DEFAULTS, 'echo "one', "((failed=0)) failed=0", 'chart=$chart $((number + 1))"'),
+    before(DEFAULTS, "cat <<'EOF'", "$((failed=0))", "EOF"),
+    before(DEFAULTS, "number=$((", "number + 1", "))", 'echo "chart=$chart failed=$failed"'),
+    before(DEFAULTS, "jq -r '", "((.chart = 1))", "' x.json"),
+    before(DEFAULTS, """helm show chart "$chart" | awk '{ files = $1; print files }'"""),
+    before(WRONG, "echo valid=$valid"),
+    before(DEFAULTS, 'for sub in files templates chart; do echo "$sub"; done'),  # only its first word is set (P13-R08)
+    around_the_loop("", 'echo "$chart failed=$failed" >> "$GITHUB_STEP_SUMMARY"'),
+    # the names given to a command, or kept to a function of the team's own
+    before(DEFAULTS, 'chart="$chart" kind="$kind" ./ours.sh', "export chart kind", "read -r one < files"),
+    around_the_loop(
+        'extra() {\n            local files\n            files="$(ls)"\n            ((files++))\n          }', "extra"
+    ),
+    around_the_loop('extra() {\n            local probes="x"\n          }', ""),
+    # more that can fail the job
+    before(DEFAULTS, "if ! ./ours.sh; then", "failed=1", "fi"),
+    around_the_loop("ours() { [ -d x ] || return 0; ls x; }", "ours"),
+    before(DEFAULTS, 'for crd in "$chart"/crds/*; do', '[ -f "$crd" ] || continue', 'ls "$crd"', "done"),
+    before(LINT, 'for name in a b; do [ -f "$name" ] || break; ls "$name"; done'),
+    before(DEFAULTS, "./ours.sh || failed=1", './ours.sh "$chart" || report "ours fails"'),
+    before(LINT, 'conftest test "$work/objects.yaml" || report "conftest fails" 2>&1', '[ -s x ] || report "no" >&2'),
+    before(LINT, 'if grep x y | sort | grep -q z; then report "x"; fi'),
+    before(LINT, 'ls | while read -r x; do echo "$x"; done; [ -f x ] || report "y"'),
+    before(LINT, "ls | while read -r x; do", 'echo "$x"', "done", '[ -f x ] || report "y"'),
+    weaken(LINTED, 'log"; echo\n          }'),
+    weaken(LINTED, 'log" || true\n          }'),
+    # the tools asked the same in other words, or for more
+    lambda job: weaken('|| report "helm lint', '2>&1 | tee x || report "helm lint')(job.replace("-euo", "-eu -o")),
+    weaken('|| report "helm lint', '|& tee x || report "helm lint'),
+    weaken("--fail-if-no-objects-found", "--include latest-tag --fail-if-no-objects-found --format plain"),
+    before(LINT, 'kube-linter lint --exclude x - < "$work/objects.yaml" || true'),
+    weaken('--exclude "$probes"', '--exclude="$probes"'),
+    weaken("no-liveness-probe,no-readiness", "no-readiness"),
+    weaken('            [ "$kind" != cron ] || probes="no-liveness-probe,no-readiness-probe"\n', ""),
+    weaken("check every chart\n", "check every chart\n        continue-on-error: ${{ false }}\n"),
+]
+
+LESS, REST, LOST = "asks for less", "more than the probes", "where it is lost"
+OTHERWISE = "changes what the loop checks"
+WEAKER = [
+    (
+        lambda job: weaken('|| report "helm lint', '|& tee x || report "helm lint')(
+            job.replace("-euo pipefail", "-eu")
+        ),
+        LESS,
+    ),
+    # kube-linter asked for less than its file says (review P13-R05)
+    (weaken('${probes:+--exclude "$probes"}', "--exclude run-as-non-root"), LESS),
+    (weaken('"$probes"} -', '"$probes"} "--exclude=run-as-non-root" -'), LESS),
+    (weaken("--fail-if-no-objects-found ", ""), LESS),
+    (weaken("--fail-if-no-objects-found", "--fail-if-no-objects-found=false"), LESS),
+    (weaken("--fail-if-no-objects-found", "--fail-if-no-objects-found --ignore-paths '*'"), LESS),
+    (weaken("kube-linter.yaml \\", "kube-linter.yaml --config other.yaml \\"), LESS),
+    (weaken(PROBES, 'no-readiness-probe,run-as-non-root"'), REST),
+    (weaken(PROBES, 'no-readiness-probe"; probes=x'), REST),
+    (weaken('            probes=""\n', ""), REST),
+    (before(DEFAULTS, 'probes+=",run-as-non-root"'), REST),
+    (before(DEFAULTS, "read -r probes < x"), REST),
+    (weaken('label="$1" valid=1', 'label="$1" valid=1 probes=x'), REST),
+    # a report in a pipe or in the background: bash runs it in another shell, and `failed` stays 0
+    (weaken(LINTED, 'log" | cat\n          }'), LOST),
+    (weaken(LINTED, 'log" &\n          }'), LOST),
+    (weaken('report "kubeconform fails with $label"', 'report "kubeconform fails with $label" |& cat'), LOST),
+    (weaken(EACH, 'echo "$wrong" | while IFS= read -r line; do report "$line"; done'), LOST),
+    (weaken(EACH, 'echo "$wrong" | while read -r line; do if [ -n "$line" ]; then report "$line"; fi; done'), LOST),
+    (
+        weaken(EACH, 'echo "$wrong" | while IFS= read -r line; do\n                report "$line"\n              done'),
+        LOST,
+    ),
+    (
+        weaken(
+            EACH,
+            'echo "$wrong" |\n              while read -r line; do\n                report "$line"\n              done',
+        ),
+        LOST,
+    ),
+    (weaken(EACH, 'echo "$wrong" | { read -r line; report "$line"; }'), LOST),
+    (weaken(EACH, EACH + " | tee x"), LOST),
+    (
+        weaken(EACH, 'while read -r line; do\n                report "$line"\n              done <<< "$wrong" | tee x'),
+        LOST,
+    ),
+    # a chart or a check left out from inside a loop of the team's own
+    (before(DEFAULTS, "for name in a b; do", "continue 2", "done"), "leaves something unchecked"),
+    (before(DEFAULTS, "for name in a b; do ls; done; continue"), "leaves something unchecked"),
+    (before(LINT, "for name in a b; do", "return 0", "done"), "leaves something unchecked"),
+    (before(LINT, "for name in a b; do exit 0; done"), "leaves something unchecked"),
+    # other ways to give the loop or its result another value
+    (around_the_loop("", ": $((--failed))"), OTHERWISE),
+    (around_the_loop("", ": $(( $((1)) , failed = 0 ))"), OTHERWISE),
+    (around_the_loop("", 'echo "done $((failed = 0))"'), OTHERWISE),
+    (around_the_loop("", "((failed*=0))"), OTHERWISE),
+    (around_the_loop("", "x=($((failed=0)))"), OTHERWISE),
+    # bash counts inside a text of several lines too (Copilot on PR #67)
+    (around_the_loop("", 'echo "one\n          $((failed=0))\n          two"'), OTHERWISE),
+    (around_the_loop("", 'echo "one\n          two"; (( failed = 0 ))'), OTHERWISE),
+    (around_the_loop("", ': "$((\n          failed=0\n          ))"'), OTHERWISE),
+    (around_the_loop("", "((\n          number = 1,\n          failed\n          = 0 ))"), OTHERWISE),
+    (around_the_loop("", "read -r x <<EOF\n          $((failed=0))\n          EOF"), OTHERWISE),
+    (around_the_loop("", "true && let failed=0"), OTHERWISE),
+    (around_the_loop("", "number=0 failed=0"), OTHERWISE),
+    (before(DEFAULTS, "export kind=cron"), OTHERWISE),
+    (before(DEFAULTS, "for kind in cron; do", ":", "done"), OTHERWISE),
+    (before(DEFAULTS, "files[0]=x"), OTHERWISE),
+    (before(DEFAULTS, "IFS=, read -r chart kind < x"), OTHERWISE),
+    (before(DEFAULTS, "if read -r enforce < x; then :; fi"), OTHERWISE),
+    (before(DEFAULTS, "case x in x) read -r kind < x ;; esac"), OTHERWISE),
+    (before(DEFAULTS, '[ "$chart" != x ] || enforce=warn'), OTHERWISE),
+]
+
+
+def test_harmless_edits_pass_and_lost_checks_do_not(shop: Path):
+    """Both ways, as a rule that refuses ordinary edits gets switched off (review P13-R05)."""
+    module, text = rule(shop, "charts"), (shop / CI_WORKFLOW).read_text()
+    job = re.search(r"^  charts:\n(?:(?: {4}.*)?\n)+", text, re.MULTILINE)[0]
+    expected, wrong = module._expected(shop), {}
+    for change, says in [*((change, None) for change in HARMLESS), *WEAKER]:
+        changed = change(job)
+        assert changed != job
+        problems = module._workflow_problems(text.replace(job, changed), expected)
+        if not any(says in p for p in problems) if says else problems:
+            wrong["\n".join(set(changed.splitlines()) - set(job.splitlines())) or "a line taken out"] = problems
+    assert wrong == {}
 
 
 def test_the_job_gone_or_not_needed(shop: Path):
