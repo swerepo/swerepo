@@ -398,7 +398,7 @@ def test_an_empty_folder_isnt_the_root(given):
     assert deploy.parse(".=cron") == {".": "cron"} and deploy.parse("./") == {".": "service"}
 
 
-def test_starting_a_service_with_its_chart(tmp_path: Path):
+def test_starting_a_service_with_its_chart(tmp_path: Path, staged):
     root = tmp_path / "shop"
     root.mkdir()
     base = ("--only", "ci", "--start", "services/pay=go", "--go-module", "example.com/shop", "--yes")
