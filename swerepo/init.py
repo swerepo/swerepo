@@ -283,8 +283,9 @@ def _last_of_module(module: str) -> str:
 
 def check_chart_places(root: Path, started: dict[str, tuple[str, str | None]], charts: dict[str, str],
                        listed: list[str], shared: list[str]) -> None:  # fmt: skip
-    """`_deploy_choice`'s refusal of a starter chart, for projects not there yet: `started` has each one's name and
-    Go module, `listed` the projects once they are. Found as it finds them: a project's own chart is adopted."""
+    """`_deploy_choice`'s refusal of a starter chart, said before anything starts: `started` has each new project's
+    name and Go module, `listed` the projects once they are there. Found as it finds them: a project's own chart is
+    adopted, and one that a started project claims is no longer another's (review P13-R03)."""
     try:
         state = State.load(root)
     except StateError:
@@ -299,7 +300,7 @@ def check_chart_places(root: Path, started: dict[str, tuple[str, str | None]], c
     recorded = state.charts if state else {}
     found = deploy.find(deploy.chart_folders(root, files), deployable, repository, [c.path for c in recorded.values()])
     for project in charts:
-        if project not in started or project in recorded or found[project].one or found[project].unclear:
+        if project in recorded or found[project].one or found[project].unclear:
             continue
         if why := deploy.in_the_way(root, project):
             raise UsageError(why)
@@ -1227,10 +1228,11 @@ def _command(ctx: _Context, shared: _Workflows, name: str) -> tuple[str, str]:
     return shared.swerepo, shared.swerepo_note
 
 
-# templates whose later versions follow what a repository holds (the `charts` job, a Go project) rather than improve on
-# this one, the newest that every repository is given
-_EVERY_REPOSITORY = {ci.WORKFLOW: ci.PYTHON_WORKFLOW, "security/gitignore": ci.PYTHON_GITIGNORE,
-                     github.DEPENDABOT_TEMPLATE: 2}  # fmt: skip
+# templates whose later versions follow what a repository holds (the `charts` job, a Go project, one SWERepo started)
+# rather than improve on this one, the newest that every repository is given
+_EVERY_REPOSITORY = {ci.WORKFLOW: ci.PYTHON_WORKFLOW, ci.PYPROJECT: ci.settings_version(dropped_errors=False),
+                     "security/gitignore": ci.PYTHON_GITIGNORE,
+                     github.DEPENDABOT_TEMPLATE: github.PYTHON_DEPENDABOT}  # fmt: skip
 
 
 def _newer_text(record: Record, template_id: str) -> str:
@@ -2919,7 +2921,7 @@ def _dependabot_file(ctx: _Context) -> tuple[tuple[str, str], dict[str, str]]:
         return (github.DEPENDABOT_V4, github.dependabot_v4(folders)), rebuild.dependabot_inputs(folders, every=True)
     python = [(name, listed) for name, listed in folders.items() if listed]
     if len(python) == 1 and python[0][1] == ["/"]:
-        template = ctx.store.get(f"{github.DEPENDABOT_TEMPLATE}@2")
+        template = ctx.store.get(f"{github.DEPENDABOT_TEMPLATE}@{github.PYTHON_DEPENDABOT}")
         inputs = {"python_ecosystem": python[0][0]}
         return (template.id, template.render(inputs)), inputs
     return (github.DEPENDABOT_V3, github.dependabot_v3(folders)), rebuild.dependabot_inputs(folders)

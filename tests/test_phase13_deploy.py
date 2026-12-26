@@ -8,12 +8,12 @@ import pytest
 from repo_helpers import commit, git, git_init, make
 from typer.testing import CliRunner
 
-from swerepo import cli, deploy, init, start
+from swerepo import cli, deploy, github, init, start
 from swerepo.check import MISSING, OK, UsageError, run_check
 from swerepo.cli import app
 from swerepo.fingerprint import fingerprint
 from swerepo.init import ADOPT, CREATE, InitError, apply, make_plan, resolve_components
-from swerepo.render import TemplateStore
+from swerepo.render import TemplateStore, parse_id
 from swerepo.standard import DEFAULT_COMPONENTS
 from swerepo.state import Chart, Record, State, StateError
 
@@ -461,10 +461,32 @@ def test_a_gitignore_block_says_newer_text_only_when_it_is(shop: Path, before, n
     ("ci/workflow@5", "ci/workflow@7", False), ("ci/workflow@7", "ci/workflow@6", False),
     ("security/gitignore@1", "security/gitignore@2", True),
     ("security/privacy-workflow@1", "security/privacy-workflow@2", True),
+    ("ci/pyproject@1", "ci/pyproject@2", False),
     ("agents/block@7", "agents/block@8", True), ("agents/block@8", "agents/block@8", False),
 ])  # fmt: skip
 def test_which_template_changes_are_newer_text(before, after, newer):
     assert bool(init._newer_text(Record(before, "", ""), after)) is newer
+
+
+def test_every_template_chosen_by_content_is_known(tmp_path: Path):
+    """One more family whose version follows the languages, or a new version every repository is given, needs its line
+    in `_EVERY_REPOSITORY` (review P13-R04)."""
+    root = make(git_init(tmp_path / "one"), {"pyproject.toml": PYPROJECT.format("one")})
+    plan = make_plan(root, only=["docs", "agents", "ci", "security", "github"], hosts=[], code_owner="@dev")
+    newest: dict[str, int] = {}
+    known = [*github.BUILDERS, github.DEPENDABOT_V3, github.DEPENDABOT_V4]
+    for folder in (Path(init.__file__).parent / "templates").glob("*/*"):
+        known += [
+            f"{folder.parent.name}/{folder.name}@{v}" for v in TemplateStore().versions(folder.parent.name, folder.name)
+        ]
+    for component, name, version in map(parse_id, known):
+        newest[f"{component}/{name}"] = max(version, newest.get(f"{component}/{name}", 0))
+    given = {}
+    for action in plan.actions:
+        if action.record is not None:
+            component, name, version = parse_id(action.record.template)
+            given[f"{component}/{name}"] = version
+    assert {family: v for family, v in given.items() if v < newest[family]} == init._EVERY_REPOSITORY
 
 
 def test_a_started_service_named_in_charts_leaves_no_question(shop: Path, monkeypatch, staged):
@@ -550,6 +572,34 @@ def test_a_chart_in_the_way_is_said_before_anything_starts(shop: Path, staged, a
     done = CliRunner().invoke(app, [*args, "--path", str(shop)])
     assert done.exit_code == 2 and f"{NEW}/chart already holds a chart" in done.output, done.output
     assert everything(shop) == before and git(shop, "branch", "--list") == branches
+
+
+def test_a_started_root_is_checked_beside_the_recorded_projects(shop: Path, staged):
+    """Without --projects, the recorded ones stay listed: charts/api is the API's, not the root's (review P13-R03)."""
+    make(shop, {"charts/api/Chart.yaml": CHART.format("api"), "chart/Chart.yaml": LIBRARY})
+    commit(shop, "charts")
+    done = run(shop, "--only", "ci", "--start", "go", "--go-module", "example.com/shop", "--charts", ".", "--yes")
+    assert done.exit_code == 2 and "chart already holds a chart" in done.output, done.output
+    assert not (shop / "go.mod").exists() and git(shop, "branch", "--show-current").strip() != "swerepo-setup"
+
+
+def test_a_started_roots_charts_name_recorded_projects(shop: Path, staged):
+    done = run(
+        shop, "--only", "ci", "--start", "go", "--go-module", "example.com/shop", "--charts", f".,{API}", "--yes"
+    )
+    assert done.exit_code == 0, done.output
+    assert set(table(shop)["charts"]) == {".", API}
+
+
+def test_a_start_that_leaves_another_project_no_chart_is_said_first(shop: Path, staged):
+    """charts/new could be the API's until services/new is there to claim it (review P13-R03)."""
+    make(shop, {f"{API}/chart/Chart.yaml": LIBRARY, "charts/new/Chart.yaml": CHART.format("new")})
+    commit(shop, "charts")
+    done = run(shop, "--only", "ci", "--projects", f"{API},{NIGHTLY}", "--start", "services/new=go", "--go-module",
+               "example.com/shop", "--charts", f"{API},services/new", "--yes")  # fmt: skip
+    assert done.exit_code == 2 and f"{API}/chart already holds a chart" in done.output, done.output
+    assert not (shop / "services/new").exists()
+    assert git(shop, "branch", "--show-current").strip() != "swerepo-setup"
 
 
 def test_a_chart_in_the_way_of_a_started_root(tmp_path: Path, staged):

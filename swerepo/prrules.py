@@ -11,6 +11,7 @@ import re
 import shutil
 import tempfile
 import tomllib
+from difflib import SequenceMatcher
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
@@ -23,7 +24,7 @@ from swerepo.boundaries import Repository
 from swerepo.check import MISSING, NOT_CHOSEN, OK, UNKNOWN, Finding, UsageError
 from swerepo.detect import cargo_member_folders
 from swerepo.fingerprint import fingerprint
-from swerepo.state import DEFAULT_EXEMPT_AUTHORS, FILE_NAME, State, StateError
+from swerepo.state import DEFAULT_EXEMPT_AUTHORS, FILE_NAME, Chart, State, StateError
 
 if TYPE_CHECKING:
     from swerepo.check import Context
@@ -477,6 +478,27 @@ def _only_commits_by(ctx: Context, merge_base: str, base: str, author: str) -> b
     return names is not None and all(name == author for name in names.splitlines() if name)
 
 
+def _renamed_from(ctx: Context, merge_base: str, listing: list[str], path: str, retired: list[Chart]) -> list[Chart]:
+    """The retired chart that `path`, new since the merge base, is under another name, taken out of `retired` so that it
+    accounts for one chart only: the files it kept state in are at the same place in `path`, half their lines the same,
+    as git tells a renamed file. None when it kept none, so the new chart's state counts."""
+    if f"{path}/Chart.yaml" in listing:
+        return []
+    for chart in retired:
+        kept = {name: text for name in deploy.chart_texts(listing, chart.path, chart.values)
+                if deploy.needs_adr([text := ctx.git("show", f"{merge_base}:{name}") or ""])}  # fmt: skip
+        now = {name: ctx.read(path + name.removeprefix(chart.path) if name.startswith(f"{chart.path}/") else name) or ""
+               for name in kept}  # fmt: skip
+        if kept and all(_alike(text, now[name]) for name, text in kept.items()):
+            retired[:] = [other for other in retired if other.path != chart.path]
+            return [chart]
+    return []
+
+
+def _alike(before: str, now: str) -> bool:
+    return SequenceMatcher(None, before.splitlines(), now.splitlines(), autojunk=False).ratio() >= 0.5
+
+
 def _charts(ctx: Context, merge_base: str, changes, adr: bool, adr_in, ok, missing) -> list[Finding]:
     """A chart that starts to keep state, or opts out of a check, needs an ADR (ADR-20261223-8c26, change D.8): each
     recorded chart now against what was recorded at the merge base, its values files included, so registering one that
@@ -492,23 +514,39 @@ def _charts(ctx: Context, merge_base: str, changes, adr: bool, adr_in, ok, missi
         users.setdefault(chart.path, []).append(project)
     recorded = _state_at(ctx, merge_base) if users else None
     earlier = recorded.charts if recorded else {}
+    listing = (ctx.git("ls-tree", "-r", "-z", "--name-only", merge_base) or "").split("\0") if users else []
+    there = set(ctx.detection.files)
+    # the charts of projects no longer there, gone with them: a renamed service's is one (review P13-R02)
+    retired = [chart for project, chart in earlier.items() if project not in state.charts and chart.path not in users
+               and f"{chart.path}/Chart.yaml" not in there]  # fmt: skip
+    spent: dict[tuple[str, str], int] = {}  # what a retired chart held that a chart after it has accounted for
     for path, projects in users.items():
         values = {name for project in projects for name in state.charts[project].values}
-        # this chart as recorded then, by whichever project; else, moved, its projects' own; else, just adopted, as now
+        # this chart as recorded then, by whichever project; else, moved, its projects' own, unless that one is still
+        # deployed; else, renamed with its project, the one it was; else, just adopted, as now
         old = ([chart for chart in earlier.values() if chart.path == path]
-               or [earlier[project] for project in projects if project in earlier]
+               or [earlier[p] for p in projects if p in earlier and earlier[p].path not in users]
+               or _renamed_from(ctx, merge_base, listing, path, retired)
                or [state.charts[project] for project in projects])  # fmt: skip
         old_values = {name for chart in old for name in chart.values}
         folders = tuple({f"{path}/", *(f"{chart.path}/" for chart in old)})
         same = values == old_values and all(chart.path == path for chart in old)
         if same and not any(p.startswith(folders) or p in values for _, p in changes):
             continue
-        listing = (ctx.git("ls-tree", "-r", "-z", "--name-only", merge_base) or "").split("\0")
         then = {name for chart in old for name in deploy.chart_texts(listing, chart.path, chart.values)}
-        base = [ctx.git("show", f"{merge_base}:{name}") or "" for name in sorted(then)]
+        # a project's own values files first, so that what charts shared is left for the next one (review P13-R06)
+        base = {name: deploy.needs_adr([ctx.git("show", f"{merge_base}:{name}") or ""])
+                for name in sorted(then, key=lambda name: (name.startswith(folders), name))}  # fmt: skip
         now = [ctx.read(name) or "" for name in deploy.chart_texts(ctx.detection.files, path, values)]
-        before = deploy.needs_adr(base)
-        new = [name for name, count in deploy.needs_adr(now).items() if count > before.get(name, 0)]
+        new = []
+        for what, count in deploy.needs_adr(now).items():
+            for name, held in base.items():
+                used = min(count, held.get(what, 0) - spent.get((name, what), 0))
+                count -= used
+                if name.startswith(folders):  # a values file outside them is still there for every chart (P13-R07)
+                    spent[name, what] = spent.get((name, what), 0) + used
+            if count:
+                new.append(what)
         if not new:
             continue
         project = projects[0]

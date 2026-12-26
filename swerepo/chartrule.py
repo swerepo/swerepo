@@ -22,13 +22,17 @@ JOB = re.compile(r"^  (?P<name>[A-Za-z0-9_-]+):\s*(?:#.*)?$")
 OFF = re.compile(r"^\s*if:\s*(?:\$\{\{\s*)?[\'\"]?false[\'\"]?\s*(?:\}\})?\s*(?:#.*)?$", re.IGNORECASE)
 ERREXIT_OFF = re.compile(r"\bset\b[^;&|]*(?:\s\+[A-Za-z]*e|\+o\s+errexit)")  # `set +e`, `set +eu`, `set +o errexit`
 READ_ONLY = re.compile(r"\bset\b[^;&|]*(?:\s-[A-Za-z]*n|-o\s+noexec)")  # `set -n`: the shell reads and runs nothing
+PIPEFAIL = re.compile(r"^set\s(?:[^;&|]*\s)?-\w*o\s+pipefail(?=[\s;]|$)")
 SHELL = re.compile(r"^\s*shell:\s*(?P<shell>.*?)\s*(?:#.*)?$")
 NEEDS_INLINE = re.compile(r"^    needs:\s*\[(?P<items>[^\]]*)\]")
 NEEDS_BLOCK = re.compile(r"^    needs:\s*(?:#.*)?$")
 NEEDS_ITEM = re.compile(r"^      -\s+(?P<name>[A-Za-z0-9_-]+)\s*(?:#.*)?$")
 STEP = re.compile(r"^      - ")
-MAY_FAIL = re.compile(
-    r"^\s*continue-on-error:\s*(?:\$\{\{\s*)?[\'\"]?true[\'\"]?\s*(?:\}\})?\s*(?:#.*)?$", re.IGNORECASE
+MAY_FAIL = re.compile(r"^\s*continue-on-error:(?!\s*(?:\$\{\{\s*)?[\'\"]?false[\'\"]?\s*(?:\}\})?\s*(?:#.*)?$)",
+                      re.IGNORECASE)  # fmt: skip
+# a step's `if:` that never leaves it out of a job that runs: a skipped job fails `ci-ok`, a skipped step doesn't
+ALWAYS = re.compile(
+    r"^\s*if:\s*[\'\"]?(?:\$\{\{\s*)?(?:always\(\)|!\s*cancelled\(\)|success\(\)|true)\s*(?:\}\})?[\'\"]?\s*(?:#.*)?$"
 )
 # what the step's script must still hold: each tool with a failure that counts, and how a failure reaches the result
 TOOLS = {
@@ -54,17 +58,46 @@ KEPT = {
     RESULT: (),
 }
 RENDER = re.compile(r"^if ! helm template .*; then$")
+# a tool's own failure is what's reported: nothing after it answers first, but for a pipe under `set -o pipefail`
+_ALONE = r"(?:[^;&|]|[<>]&|&>|(?<!\|)\|(?![|&]))*"
+GUARDED = re.compile(rf"^(?P<tool>{_ALONE})(?:\|\| (?:report\b|valid=0$)|; then$)")
 # where a chart or its rest may be left out, each only after a report
 LEFT_OUT = ('if [ ! -f "$chart/Chart.yaml" ]; then', "if ! dependencies; then")
 AT_START = r"(?:^|[;&|({]\s*|\b(?:then|else|do)\s+)"
 CUT_SHORT = re.compile(rf"{AT_START}(?:return|continue|break|exit|exec)\b")
 REPLACED = re.compile(rf"{AT_START}(?:alias|trap|eval)\b")
+# a command's first word, after `if`, `while`, `!` and the like
+FIRST = rf"(?:{AT_START}|\)\s*)(?:(?:while|until|if|elif|time|command|builtin|!)\s+)*"
+_VALUE = r"\w+\+?=[^\s;&|]*\s+"
+FOR_ONE = re.compile(rf"({FIRST})(?:{_VALUE})+(?!\w+\+?=)(?=[^\s;&|<>])")  # `chart=x command`: only for that command
+READ = "CHARTS|chart|kind|enforce|files|failed|valid|probes"  # what the loop and its result are read from
 CHANGED = re.compile(
-    rf"(?:{AT_START}|\b(?:read|for|unset|local|declare|typeset|export|readonly)\b[^;&|]*\s)"
-    r"(CHARTS|chart|kind|enforce|files|failed)(?=\+?=|[\s;]|$)"
+    rf"{FIRST}(?:(?:{_VALUE})*(?P<set>{READ})(?:\[[^\]]*\])?\+?="
+    rf"|(?:read|unset|local|declare|typeset|mapfile|readarray|printf\s+-v|for(?=(?P<each>\s+\w+)))\b(?P<named>[^;&|<>]*)"
+    rf"|(?:export|readonly)\b(?P<given>[^;&|<>]*))"
 )
+COUNTED = re.compile(rf"\b({READ})\s*(?:(?:[-+*/%&^|]|<<|>>)?=(?!=)|\+\+|--)|(?:\+\+|--)\s*({READ})\b")
+LET = re.compile(rf"{FIRST}let\b")
+TO_FAIL = re.compile(rf"({FIRST})(?:failed=1|valid=0)(?=[\s;&|]|$)")  # may only fail the job, so anyone may
+QUOTED = re.compile(r'"(?:\\.|[^"\\])*"|\'[^\']*\'')
 FUNCTION = re.compile(r"^(?:function\s+([\w-]+)|([\w-]+)\s*\(\s*\))")
-CRON_ONLY = '[ "$kind" != cron ] || probes='
+# the probes, and nothing else, left out for scheduled jobs, and asked of the next chart again
+_PROBE = r"no-(?:liveness|readiness)-probe"
+CRON_ONLY = re.compile(rf"^\[ \"\$kind\" != cron \] \|\| probes=([\"\']?){_PROBE}(?:,{_PROBE})*\1$")
+NO_PROBES = re.compile(r"^probes=(?:\"\"|\'\')?$")
+LEAVES_OUT = re.compile(r"\$\{probes:\+--exclude[ =]\"?\$probes\"?\}")
+# `report` in a pipe or in the background runs in a shell of its own, and what it finds is lost with it
+_REPORTS = r"report(?=[\s;]|$)"
+_REST = r"(?:[^;&|]|[<>]&|&>)*(?:\|(?!\|)|(?<![<>])&(?![&>]))"  # the rest of a command that a pipe or `&` follows
+_INTO = r"(?<!\|)\|(?!\|)&?\s*"
+_BLOCK = r"(?:(?:while|until|for|if|case)\b|\{(?=\s|$))"
+REPORTS = re.compile(FIRST + _REPORTS)
+PIPED = re.compile(
+    rf"{FIRST}{_REPORTS}{_REST}|{_INTO}{_REPORTS}|{_INTO}{_BLOCK}(?:(?!\bdone\b|\s\}}).)*{FIRST}{_REPORTS}"
+    rf"|{FIRST}{_REPORTS}.*(?:\b(?:done|fi|esac)\b|\s\}}){_REST}"
+)
+PIPED_BLOCK = re.compile(_INTO + _BLOCK)
+PIPED_END = re.compile(rf"^(?:done\b|fi\b|esac\b|\}}){_REST}")
 REQUIRED = ("cpu-requests-and-limits", "memory-requests-and-limits", "no-liveness-probe", "no-readiness-probe",
             "run-as-non-root")  # fmt: skip
 CUSTOM = {
@@ -130,8 +163,8 @@ def _steps(lines: list[str]) -> list[list[str]]:
 
 
 def _commands(step: list[str]) -> list[str]:
-    """The shell commands a step runs: `run: …`, or a `run: |` block's lines; a folded `run: >` block is one command,
-    and a line ending in `\\` goes on with the next."""
+    """The shell commands a step runs, without their comments: `run: …`, or a `run: |` block's lines; a folded `run: >`
+    block is one command."""
     commands: list[str] = []
     for i, line in enumerate(step):
         key = line.strip()
@@ -139,7 +172,7 @@ def _commands(step: list[str]) -> list[str]:
             continue
         value = key[4:].strip()
         if value and value[0] not in "|>":
-            commands.append(value)
+            commands += _whole([value])
             continue
         block = []
         for later in step[i + 1 :]:
@@ -148,14 +181,36 @@ def _commands(step: list[str]) -> list[str]:
             block.append(later.strip())
         if value.startswith(">"):
             block = [" ".join(block)]
-        joined: list[str] = []
-        for text in block:
-            if joined and joined[-1].endswith("\\"):
-                joined[-1] = joined[-1][:-1].rstrip() + " " + text
-            else:
-                joined.append(text)
-        commands += joined
+        commands += _whole(block)
     return commands
+
+
+def _whole(lines: list[str]) -> list[str]:
+    """Each command on one line, without its comment: a line ending in `\\` goes on with the next, but not when the
+    `\\` is in a comment or in single quotes."""
+    commands: list[str] = []
+    text: list[str] = []
+    begun = ending = ""
+    for line in lines:
+        if ending:
+            commands.append(line)
+            ending = "" if line == ending else ending
+            continue
+        line = f"{begun} {line}" if begun else line
+        now = list(text)
+        bare, end = _outside_text(line, now)
+        if end == len(line) and (len(line) - len(line.rstrip("\\"))) % 2 and now[-1:] != ["'"]:
+            begun = line[:-1].rstrip()
+            continue
+        text, begun, ending = now, "", _here_document(line, bare)
+        commands.append(line[:end].rstrip())
+    return [*commands, begun] if begun else commands
+
+
+def _here_document(line: str, bare: str) -> str:
+    """The word that ends the here-document `line` starts, or ""."""
+    here = re.search(r"(?<!<)<<-?(?!<)\s*(\S+)", line if "<<" in bare else "")
+    return here[1].strip("'\"\\") if here else ""
 
 
 def _shell_ok(lines: list[str]) -> bool:
@@ -191,8 +246,9 @@ def _listed_charts(step: list[str]) -> dict[str, list[str]]:
     return found
 
 
-def _outside_text(line: str, text: list[str]) -> str:
-    """`line` without what is in quotes, parentheses or a comment; `text`, those still open, is kept up to date."""
+def _outside_text(line: str, text: list[str]) -> tuple[str, int]:
+    """`line` without what is in quotes, parentheses or a comment, and where its comment starts (else its length);
+    `text`, those still open, is kept up to date."""
     found, i = "", 0
     while i < len(line):
         char, inside = line[i], text[-1] if text else ""
@@ -213,9 +269,9 @@ def _outside_text(line: str, text: list[str]) -> str:
         elif char in "'\"(":
             text.append(char)
         elif char == "#" and (i == 0 or line[i - 1].isspace()):
-            return found.rstrip("#").rstrip() if not text else found
+            return (found.rstrip("#").rstrip() if not text else found), i
         i += 1
-    return found.strip()
+    return found.strip(), len(line)
 
 
 def _places(commands: list[str]) -> list[tuple[str, tuple[str, ...]]]:
@@ -232,7 +288,7 @@ def _places(commands: list[str]) -> list[tuple[str, tuple[str, ...]]]:
             continue
         around = [*(["text"] if text else []), *([waiting] if waiting else [])]
         first = not text  # whether the next word is a command's first
-        bare = _outside_text(line, text)
+        bare, _ = _outside_text(line, text)
         place = None
         for word in re.findall(r"[;&|]+|[^\s;&|]+", bare):
             closes = first and word in ("fi", "done", "esac", "}", "elif", "else")
@@ -246,9 +302,55 @@ def _places(commands: list[str]) -> list[tuple[str, tuple[str, ...]]]:
                 word.endswith(")"))  # fmt: skip
         found.append((bare, (*blocks, *around) if place is None else place))
         waiting = bare[-2:].strip() if not text and bare.endswith(("&&", "|")) else ""
-        if here := re.search(r"(?<!<)<<-?(?!<)\s*(\S+)", line if "<<" in bare else ""):
-            ending = here[1].strip("'\"\\")
+        ending = _here_document(line, bare)
     return found
+
+
+def _arithmetic(line: str, bare: str) -> list[str]:
+    """What `line` counts with: what is in `$(( ))`, in double quotes too, and in `(( ))`, and what follows `let`."""
+    found = []
+    shown = QUOTED.sub(lambda m: m[0] if m[0][0] == '"' else "", line)
+    for text, start in ((shown, r"\$\(\("), (QUOTED.sub("", line), r"(?<!\$)\(\(")):
+        for match in re.finditer(start, text):
+            depth, end = 2, match.end()
+            while end < len(text) and depth:
+                depth += {"(": 1, ")": -1}.get(text[end], 0)
+                end += 1
+            found.append(text[match.end() : end])
+    return [*found, line] if LET.search(bare) else found
+
+
+def _changes(line: str, bare: str) -> set[str]:
+    """Which of the names in READ the line gives another value, other than one that can only fail the job."""
+    if not bare:  # text, or a here-document
+        return set()
+    bare = TO_FAIL.sub(r"\1", FOR_ONE.sub(r"\1", bare))
+    found: set[str] = set()
+    for match in CHANGED.finditer(bare):
+        found |= {match["set"]} if match["set"] else set()
+        found |= set(re.findall(rf"(?<=\s)({READ})(?=\+?=|\s|$)", match["each"] or match["named"] or ""))
+        found |= set(re.findall(rf"(?<=\s)({READ})(?=\+?=)", match["given"] or ""))
+    counted = (match for text in _arithmetic(line, bare) for match in COUNTED.finditer(text))
+    return found | {match[1] or match[2] for match in counted}
+
+
+def _reports_lost(commands: list[str], placed: list[tuple[str, tuple[str, ...]]]) -> list[str]:
+    """The lines whose `report` runs in a pipe or in the background: its `failed=1` never reaches the result."""
+    around = dict(zip(commands, (place for _, place in placed), strict=True))
+    lost = []
+    for number, (line, (bare, place)) in enumerate(zip(commands, placed, strict=True)):
+        if REPORTS.search(bare) or re.search(_INTO + _REPORTS, bare):
+            blocks = [block for block in place if block in around]
+            into = any(PIPED_BLOCK.search(_outside_text(block, [])[0]) or "|" in around[block] for block in blocks)
+            if into or "|" in place or PIPED.search(bare):
+                lost.append(line)
+        elif PIPED_END.match(bare):
+            start = number
+            while start and len(placed[start - 1][1]) > len(place):
+                start -= 1
+            if any(REPORTS.search(inner) for inner, _ in placed[start:number]):
+                lost.append(line)
+    return lost
 
 
 def _never_reached(commands: list[str]) -> list[str]:
@@ -262,6 +364,10 @@ def _never_reached(commands: list[str]) -> list[str]:
     if any(functions.count(name) != 1 for name in ("report", "check")) or {
         "helm", "kubeconform", "kube-linter", "jq", "read", "exit"} & set(functions):  # fmt: skip
         problems.append("the script replaces a command it relies on")
+    problems += [f"`{line}` reports in a pipe or in the background, where it is lost"
+                 for line in _reports_lost(commands, placed)]  # fmt: skip
+    own: dict[str, set[str]] = {}  # the variables each of the team's own functions keeps to itself
+    probes = False  # whether they are asked of every chart again before a scheduled job leaves them out
     for number, (line, (bare, place)) in enumerate(zip(commands, placed, strict=True)):
         reports = RENDER.match(line) or line in LEFT_OUT or line == 'elif [ "$valid" = 0 ]; then'
         if reports and not "".join(commands[number + 1 : number + 2]).startswith("report "):
@@ -274,31 +380,56 @@ def _never_reached(commands: list[str]) -> list[str]:
             blank = line == '[ -n "$chart" ] || continue' and place == (LOOP,)
             if not (rendered or skipped or blank or line == RESULT):
                 problems.append(f"`{line}` leaves something unchecked")
+        function = place[0] if place else line
+        changed = _changes(line, bare)
+        if FUNCTION.match(function) and function not in (REPORT, CHECK):
+            for match in re.finditer(rf"{FIRST}local\s([^;&|]*)", bare):
+                own.setdefault(function, set()).update(re.findall(r"(?<![\w=$])\w+", match[1]))
+            changed -= own.get(function, set()) - {"CHARTS", "failed"}
+        elif function == CHECK and line.startswith("local "):
+            changed.discard("valid")
+        if "probes" in changed:
+            probes = probes or (NO_PROBES.match(line) is not None and place == (LOOP,))
+            if not (NO_PROBES.match(line) or (CRON_ONLY.match(line) and place == (LOOP,) and probes)):
+                problems.append("the probes are left out for more than scheduled jobs, or more than the probes is")
+            changed.discard("probes")
         started = number < commands.index(LOOP) if LOOP in commands else True
-        first = bare == "failed=0" and not place and started
-        reset = re.search(r"\bvalid=(?!0)", bare) and not line.startswith("local ")
-        if reset or (CHANGED.search(bare) and not first and line not in (LOOP, "failed=1")):
+        first = line == "failed=0" and not place and started
+        if changed and not first and line != LOOP:
             problems.append(f"`{line}` changes what the loop checks, or its result")
     return problems
 
 
 def _script_problems(commands: list[str]) -> list[str]:
-    places = [place for _, place in _places(commands)]
-    problems = [f"{name} is gone, or its failure doesn't count" for name, pattern in TOOLS.items()
-                if not any(pattern.match(line) and "; " not in line and place == (CHECK,)
-                           for line, place in zip(commands, places, strict=True))]  # fmt: skip
+    placed = _places(commands)
+    pipefail = any(place == () and PIPEFAIL.match(bare) for bare, place in placed) and not any(
+        re.search(r"\+\w*o\s+pipefail", bare) for bare, _ in placed)  # fmt: skip
+
+    def counts(bare: str) -> bool:
+        guarded = GUARDED.match(bare)
+        return guarded is not None and (pipefail or "|" not in guarded["tool"])
+
+    def whole(line: str) -> bool:
+        """kube-linter asks for all of its file's checks, of objects that are there."""
+        asked = LEAVES_OUT.sub("", line.partition("|| report")[0])
+        return not line.startswith("kube-linter ") or (
+            re.search(r"\s--fail-if-no-objects-found(?=\s|$)", asked) is not None
+            and asked.count("--config") == 1 and not re.search(r"--(?:exclude|ignore-paths)\b", asked))  # fmt: skip
+
+    problems = [f"{name} is gone, asks for less, or its failure doesn't count" for name, pattern in TOOLS.items()
+                if not any(pattern.match(line) and whole(line) and counts(bare) and place == (CHECK,)
+                           for line, (bare, place) in zip(commands, placed, strict=True))]  # fmt: skip
+    problems += [f"`{line}` hides a failure" for line, (bare, _) in zip(commands, placed, strict=True)
+                 if RENDER.match(line) and not counts(bare)]  # fmt: skip
     problems += [f"the script lost `{line}`" for line in KEPT if line not in commands]
     problems += _never_reached(commands)
-    exits = [line for line in commands if re.match(r"^exit\b", line)]
-    if exits != [RESULT] or commands[-1] != RESULT or sum(line.startswith("failed=0") for line in commands) != 1:
+    exits = [line for line, (bare, _) in zip(commands, placed, strict=True) if re.match(r"^exit\b", bare)]
+    if exits != [RESULT] or commands[-1] != RESULT or sum(bare.startswith("failed=0") for bare, _ in placed) != 1:
         problems.append("the script doesn't end with its result")
-    if any(ERREXIT_OFF.search(line) for line in commands):
+    if any(ERREXIT_OFF.search(bare) for bare, _ in placed):
         problems.append("the script goes on after a failing command (set +e)")
-    if any(READ_ONLY.search(line) for line in commands):
+    if any(READ_ONLY.search(bare) for bare, _ in placed):
         problems.append("the script runs nothing (set -n)")
-    probes = [line for line in commands if "probes=" in line]
-    if any(line != 'probes=""' and not line.startswith(CRON_ONLY) for line in probes):
-        problems.append("the probes are left out for more than scheduled jobs")
     return problems
 
 
@@ -315,6 +446,8 @@ def _workflow_problems(text: str, expected: dict[str, tuple[str, set[str]]]) -> 
     keys = [*_job_keys(lines), *(line for line in step if _indent(line) == 8)]
     if any(OFF.match(line) for line in keys):
         problems.append("charts is switched off")
+    elif any(line.strip().startswith("if:") and not ALWAYS.match(line) for line in step if _indent(line) == 8):
+        problems.append("the step that checks the charts may be skipped")
     if any(MAY_FAIL.match(line) for line in keys):
         problems.append("charts is allowed to fail")
     shells = (_defaults(text.splitlines(), 0), _defaults(lines, 4), step)

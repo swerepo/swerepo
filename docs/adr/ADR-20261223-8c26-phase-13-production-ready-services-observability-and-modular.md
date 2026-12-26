@@ -64,6 +64,10 @@ What the build added to the design:
 - The charts rule also reads what each line of the job's script is inside of (a condition, a loop, a function, quoted text), since the same lines inside `if false` check nothing (Copilot on PR #64). It is a guard against a check lost by accident or shortcut, not a shell: a script written to deceive it still needs a reviewer.
 - `OTEL_SERVICE_NAME`s are unique as written, not only as paths: `services/foo-bar` and `a/foo/bar` get a longer name each, and two whole paths that read the same a number (Copilot on PR #64).
 - After the owner's walkthrough (2026-12-25): the question says what each kind means, and its default follows the folder's name, never more than a suggestion; Helm missing on a machine is no longer a warning; a chart without a `values.yaml` is no failure of `check`; and a file rewritten because of what was asked says when a newer template's text comes with it.
+- After Gemini's review of what followed (P13-R):
+  - The charts rule reads each line without its comment and allows a helper's own `local` variables. It refuses a failure swallowed before it is reported (`|| true || report`), an `if:` that may leave the step out, a `continue-on-error` other than `false`, and a result changed in arithmetic. A pipe is fine under `set -o pipefail`, but not around `report`, whose result a pipe's own shell loses. kube-linter's line may leave out nothing but a scheduled job's probes. What a line prints is no change.
+  - A chart split from a shared one that is still deployed is compared with nothing, so its stored state needs an ADR. A service renamed with its chart needs none: the files that kept state are at the same place in the new chart, at least half their lines the same. What a retired chart held accounts for as much in the charts after it and no more, so one volume that becomes two needs an ADR. A values file outside it counts for every chart that uses it.
+  - What would refuse a starter chart is said before any starter runs for every project in `--charts`, the recorded projects counted.
 
 ## Consequences
 
