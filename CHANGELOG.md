@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format is based on 
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-26
+
 ### Added
 
 - **Helm charts checked from the first day** (the opt-in `deploy` component, ADR-20261223-8c26): `--charts services/api,services/nightly=cron` says what is deployed. A new `charts` job, inside `ci-ok`, checks each chart with every environment's values, using Helm 4 (or `--helm 3`), kubeconform and kube-linter: valid Kubernetes objects, CPU and memory requests and limits, health probes and a non-root user. A project without a chart gets a starter; an existing one is never edited, and only warns until you set `enforce = true`. A pull request that makes a chart keep stored data, or opts out of a check, needs an ADR. SWERepo never deploys.
