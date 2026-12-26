@@ -344,26 +344,27 @@ def test_the_state_file_takes_the_root_and_keeps_what_it_doesnt_change():
 # --- the questions ------------------------------------------------------------------------------------------------
 
 
+KINDS = """How does each project run? SWERepo adds a Helm chart for each one you deploy, or uses the one it has.
+  service  runs all the time: an API, a web server, a queue worker
+  cron     runs on a schedule, then stops: a nightly job
+  none     not deployed with Helm: no chart
+"""
+ASKED = KINDS.splitlines()[0]  # the tests that expect no question look for this too
+
+
 def test_the_terminal_asks_about_each_project(shop: Path, monkeypatch):
     monkeypatch.setattr(cli, "_interactive", lambda: True)
     make(shop, {"deploy/everything/Chart.yaml": CHART.format("all"), "deploy/everything/values.yaml": "a: 1\n"})
     commit(shop, "a chart")
     # api: a service (Enter), with the existing chart; nightly: not deployed; stay on the branch; apply
     done = run(shop, "--only", "deploy", given="\ndeploy/everything\nnone\nn\ny\n")
-    assert done.exit_code == 0, done.output
+    assert done.exit_code == 0 and ASKED in done.output, done.output
     assert table(shop) == {
         "not_deployed": [NIGHTLY],
         "charts": {API: {"path": "deploy/everything", "kind": "service", "enforce": False}},
     }
     again = run(shop, "--only", "deploy", given="")
-    assert "deployed with Helm?" not in again.output  # each is answered once
-
-
-KINDS = """How does each project run? SWERepo adds a Helm chart for each one you deploy, or uses the one it has.
-  service  runs all the time: an API, a web server, a queue worker
-  cron     runs on a schedule, then stops: a nightly job
-  none     not deployed with Helm: no chart
-"""
+    assert ASKED not in again.output  # each is answered once
 
 
 def test_the_question_says_what_each_answer_does(shop: Path, monkeypatch):
@@ -437,7 +438,7 @@ def test_a_started_service_named_in_charts_leaves_no_question(shop: Path, monkey
     done = run(shop, "--only", "ci,deploy", "--start", "services/new=go", "--go-module", "example.com", "--charts",
                "services/new", given="y\ny\n")  # fmt: skip
     assert done.exit_code == 0, done.output
-    assert "Which projects are deployed with Helm?" not in done.output
+    assert ASKED not in done.output
     record = table(shop)
     assert set(record["charts"]) == {"services/new"} and record["not_deployed"] == [API, NIGHTLY]
 
