@@ -272,9 +272,37 @@ def _go_module_name(root: Path) -> str:
     for line in text.splitlines():
         words = line.split("//", 1)[0].split()
         if len(words) == 2 and words[0] == "module":
-            name = words[1].strip('"`').rstrip("/").rsplit("/", 1)[-1]
-            return name if re.fullmatch(r"[A-Za-z0-9._-]+", name) else ""
+            return _last_of_module(words[1].strip('"`'))
     return ""
+
+
+def _last_of_module(module: str) -> str:
+    name = module.rstrip("/").rsplit("/", 1)[-1]
+    return name if re.fullmatch(r"[A-Za-z0-9._-]+", name) else ""
+
+
+def check_chart_places(root: Path, started: dict[str, tuple[str, str | None]], charts: dict[str, str],
+                       listed: list[str], shared: list[str]) -> None:  # fmt: skip
+    """`_deploy_choice`'s refusal of a starter chart, for projects not there yet: `started` has each one's name and
+    Go module, `listed` the projects once they are. Found as it finds them: a project's own chart is adopted."""
+    try:
+        state = State.load(root)
+    except StateError:
+        return  # the plan made before anything starts says it
+    files = detect(root).files
+    deployable = deploy.projects(root, listed, shared, files)
+    repository = _project_name(root)
+    if "." in started:
+        name, module = started["."]
+        deployable = list(dict.fromkeys([".", *deployable]))
+        repository = (_last_of_module(module) if module else name) or root.name
+    recorded = state.charts if state else {}
+    found = deploy.find(deploy.chart_folders(root, files), deployable, repository, [c.path for c in recorded.values()])
+    for project in charts:
+        if project not in started or project in recorded or found[project].one or found[project].unclear:
+            continue
+        if why := deploy.in_the_way(root, project):
+            raise UsageError(why)
 
 
 def _code(items: list[str]) -> str:
@@ -3266,11 +3294,8 @@ def _deploy_choice(
             result.charts[project] = _adopted(result, project, str(path), kind)
         elif found[project].unclear and path != new:
             unclear.append(project)
-        elif deploy.holds_chart(ctx.root, new):  # a library chart, one among tests: never written into
-            raise UsageError(f"--charts: {new} already holds a chart SWERepo doesn't deploy by itself (a library "
-                             f"chart, or one among tests or examples), so {deploy.named(project)} gets no new one "
-                             f"there: move it, or record the chart to use in {FILE_NAME} under "
-                             f'[deploy.charts."{project}"]')  # fmt: skip
+        elif why := deploy.in_the_way(ctx.root, project):  # a library chart, one among tests: never written into
+            raise UsageError(why)
         else:
             result.charts[project] = Chart(new, kind, True)
             result.starters.append(project)

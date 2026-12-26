@@ -22,7 +22,7 @@ All notable changes to this project are documented here. The format is based on 
 
 ### Fixed
 
-- **A new repository's first branch** is the one its CI names. In a folder without git, `init` wrote a workflow for `main`, then git on Linux started `master`, so pushes ran no CI until the next `swerepo update`. `init` now starts your own `init.defaultBranch`, or `main`.
+- **A new repository's first branch** is the one its CI names. In a folder without git, `init` wrote a workflow for `main`, then git on Linux started `master`, so pushes ran no CI until the next `swerepo update`. `init` now starts the branch recorded in `.swerepo.toml`, else your own `init.defaultBranch`, else `main`.
 - **Starting a project** lists `git init` among what it runs, before asking, when the folder isn't a git repository.
 - **"What's left"** keeps GitHub's settings after `swerepo init --only seamspec` in a repository not pushed yet, and `swerepo add service` gives the line to add to the root spec's Services list.
 - **`check`** no longer asks about `.seamspec` where only listed services have linters, and names `swerepo init --only seamspec` when SeamSpec's `pytest.ini` is missing, instead of "fix what seamspec doctor reports".

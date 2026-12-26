@@ -45,6 +45,7 @@ from swerepo.init import (
     apply_exclusion,
     apply_github,
     apply_seamspec,
+    check_chart_places,
     code_owner_refusal,
     contact_default,
     contact_problem,
@@ -684,7 +685,7 @@ def _init(
             listed_after = list(dict.fromkeys([*listed_after, *(packages or [])]))
         if to_start:  # before any branch or starter: what `init` would refuse once they exist (review P12-F02)
             _check_started(path, steps, listed_after, packages, service_docs, resolve_components(components, skipped))
-            _check_charts(path, wanted, steps, listed_after, packages)
+            _check_charts(path, wanted or _service_chart(chart).get("charts"), steps, listed_after, packages)
         options: dict[str, Any] = {
             "only": components,
             "skip": skipped,
@@ -952,6 +953,8 @@ def _check_charts(
             raise UsageError("--charts: the root has no project of its own")
         if project != "." and project not in listed:
             raise UsageError(f"--charts: {project} isn't a listed project: name it in --projects or --start too")
+    new = {step.start.folder: (step.name, step.module) for step in steps if not step.exists}
+    check_chart_places(root, new, wanted, listed, shared)
 
 
 def _ask_deploy(ask: dict[str, tuple[str, deploy.Found]]) -> dict[str, object]:
@@ -1174,7 +1177,7 @@ def _start_projects(
         raise typer.Exit(0)
     setup.started_writing()  # from here on nothing goes back (review P12-D19.1)
     if new_git:
-        git_init(path.resolve())
+        git_init(path.resolve(), options["default_branch"])  # the one the plan's files will name
     started: list[starting.Started] = []
     for step in steps:
         try:

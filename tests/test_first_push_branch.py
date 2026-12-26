@@ -148,9 +148,15 @@ class TestGitInitByInit:
         assert CliRunner().invoke(app, ["update", "--yes", "--path", str(root)]).exit_code == 0
         assert workflow.read_bytes() == written
 
-    def test_a_recorded_branch_is_the_one_started(self, tmp_path: Path, monkeypatch):
-        root = make(tmp_path / "app", {"pyproject.toml": PYPROJECT, "uv.lock": "version = 1\n",
-                                       ".swerepo.toml": 'standard = 1\nswerepo = "0.5.1"\n[values]\n'
-                                                        'default_branch = "trunk"\n'})  # fmt: skip
-        assert init(root, monkeypatch, "--code-owner", "@dev").exit_code == 0
+    @pytest.mark.parametrize("start", [False, True])
+    def test_a_recorded_branch_is_the_one_started(self, tmp_path: Path, monkeypatch, staged, start):
+        """With `--start` too, whose `git init` runs before the starters (Copilot's second review of PR #64)."""
+        files = {".swerepo.toml": 'standard = 1\nswerepo = "0.5.1"\n[values]\ndefault_branch = "trunk"\n'}
+        if not start:
+            files |= {"pyproject.toml": PYPROJECT, "uv.lock": "version = 1\n"}
+        root = make(tmp_path / "app", files)
+        flags = ["--start", "go", "--go-module", "example.com/app"] if start else []
+        done = init(root, monkeypatch, "--code-owner", "@dev", *flags)
+        assert done.exit_code == 0, done.output
         assert git(root, "branch", "--show-current").strip() == "trunk"
+        assert "branches: [trunk]" in (root / ".github/workflows/swerepo-ci.yml").read_text()

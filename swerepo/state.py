@@ -441,6 +441,8 @@ class State:
                 array = tomlkit.array()
                 array.extend(check_path(v, key="deploy.charts.values") for v in chart.values)
                 entry["values"] = array
+            else:  # none any more: a list left there would still be asked for (Copilot on PR #64)
+                entry.pop("values", None)
 
     @property
     def skip_progress_label(self) -> str | None:

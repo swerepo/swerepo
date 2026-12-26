@@ -14,7 +14,7 @@ from pathlib import Path
 from swerepo import ci
 from swerepo.blocks import inside
 from swerepo.detect import NON_PROJECT_DIRS
-from swerepo.state import CHART_KINDS, Chart
+from swerepo.state import CHART_KINDS, FILE_NAME, Chart
 
 SERVICE, CRON = CHART_KINDS
 _LIBRARY = re.compile(r"^type:\s*[\"']?library\b", re.MULTILINE)
@@ -137,6 +137,17 @@ def holds_chart(root: Path, folder: str) -> bool:
     """Whether `folder` has a Chart.yaml, whatever kind of chart it is, a link that leads nowhere included."""
     path = root / folder / "Chart.yaml"
     return path.is_symlink() or path.exists()
+
+
+def in_the_way(root: Path, project: str) -> str | None:
+    """Why `project` can't get a starter chart: its folder has a chart already, one SWERepo doesn't deploy by itself,
+    or it would have been found (Copilot on PR #64)."""
+    new = starter_folder(project)
+    if not holds_chart(root, new):
+        return None
+    return (f"{new} already holds a chart SWERepo doesn't deploy by itself (a library chart, or one among tests or "
+            f"examples), so {named(project)} gets no new one there: move it, or record the chart to use in "
+            f'{FILE_NAME} under [deploy.charts."{project}"]')  # fmt: skip
 
 
 def chart_name(name: str) -> str:

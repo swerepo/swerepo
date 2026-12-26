@@ -5,7 +5,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
-from repo_helpers import commit, git_init, make
+from repo_helpers import commit, git, git_init, make
 from typer.testing import CliRunner
 
 from swerepo import cli, deploy, start
@@ -408,3 +408,77 @@ def test_starting_a_service_with_its_chart(tmp_path: Path):
     assert done.exit_code == 0, done.output
     assert (root / "services/pay/chart/templates/deployment.yaml").is_file()
     assert State.load(root).components == ["ci", "deploy"]
+
+
+NEW = "services/new"
+START = ("--start", f"{NEW}=go", "--go-module", "example.com", "--yes")
+LIBRARY = CHART.format("common") + "type: library\n"
+
+
+def everything(root: Path) -> dict[str, bytes]:
+    return {str(p): p.read_bytes() for p in root.rglob("*") if p.is_file() and ".git/" not in str(p)}
+
+
+@pytest.mark.parametrize("args", [
+    ("init", "--only", "ci", *START, "--charts", NEW),
+    ("init", "--only", "ci", *START, "--charts", f"{NEW}=cron,{API}"),
+    ("add", "service", "new", "--lang", "go", "--go-module", "example.com", "--chart", "service", "--yes"),
+])  # fmt: skip
+def test_a_chart_in_the_way_is_said_before_anything_starts(shop: Path, staged, args):
+    """The starter's place is checked for a project this run starts too, before its files or a branch (Copilot's
+    second review of PR #64)."""
+    if args[0] == "add":
+        apply(make_plan(shop, only=["deploy"], charts={API: "service"}), shop)
+    make(shop, {f"{NEW}/chart/Chart.yaml": LIBRARY})
+    commit(shop, "a library chart")
+    before, branches = everything(shop), git(shop, "branch", "--list")
+    done = CliRunner().invoke(app, [*args, "--path", str(shop)])
+    assert done.exit_code == 2 and f"{NEW}/chart already holds a chart" in done.output, done.output
+    assert everything(shop) == before and git(shop, "branch", "--list") == branches
+
+
+def test_a_chart_in_the_way_of_a_started_root(tmp_path: Path, staged):
+    root = make(tmp_path / "app", {"chart/Chart.yaml": LIBRARY})
+    before = everything(root)
+    done = run(root, "--only", "ci", "--start", "go", "--go-module", "example.com/app", "--charts", ".", "--yes")
+    assert done.exit_code == 2 and "chart already holds a chart" in done.output, done.output
+    assert everything(root) == before and not (root / ".git").exists()
+
+
+@pytest.mark.parametrize(("folder", "chart"), [(f"{NEW}/chart", CHART), ("charts/new", CHART)])
+def test_a_started_project_still_adopts_its_chart(shop: Path, staged, folder, chart):
+    """Its own chart, wherever it is, a library chart beside it or not."""
+    make(shop, {f"{folder}/Chart.yaml": chart.format("new")})
+    if folder != f"{NEW}/chart":
+        make(shop, {f"{NEW}/chart/Chart.yaml": LIBRARY})
+    commit(shop, "a chart")
+    done = run(shop, "--only", "ci", *START, "--charts", NEW)
+    assert done.exit_code == 0, done.output
+    assert table(shop)["charts"][NEW] == {"path": folder, "kind": "service", "enforce": False}
+
+
+def test_a_started_root_adopts_the_chart_named_after_it(tmp_path: Path, staged):
+    """After the module the starter names, as the plan made once it exists reads it; not after the folder."""
+    root = make(tmp_path / "checkout", {"chart/Chart.yaml": LIBRARY, "charts/shop/Chart.yaml": CHART.format("shop"),
+                                        "charts/other/Chart.yaml": CHART.format("other")})  # fmt: skip
+    done = run(root, "--only", "ci", "--start", "go", "--go-module", "example.com/shop", "--charts", ".", "--yes")
+    assert done.exit_code == 0, done.output
+    assert table(root)["charts"]["."]["path"] == "charts/shop"
+
+
+def test_a_damaged_record_is_said_before_anything_starts(shop: Path, staged):
+    (shop / ".swerepo.toml").write_text("standard = [\n")
+    before = everything(shop)
+    done = run(shop, "--only", "ci", *START, "--charts", NEW)
+    assert done.exit_code == 1 and ".swerepo.toml" in done.output, done.output
+    assert everything(shop) == before
+
+
+def test_values_taken_off_a_chart_leave_the_record(shop: Path):
+    """(Copilot's second review of PR #64)"""
+    entry = 'path = "chart" # ours\nkind = "service"\nenforce = true\nvalues = ["env/prod.yaml"]\nowner = "ops"\n'
+    state = State.parse(HEAD + f'[deploy]\nnot_deployed = []\n[deploy.charts."{API}"]\n{entry}')
+    state.set_deploy({API: Chart("chart", enforce=True)}, [])
+    text = state.dumps()
+    assert "values" not in text and "# ours" in text and 'owner = "ops"' in text
+    assert State.parse(text).charts == {API: Chart("chart", enforce=True)}
