@@ -22,6 +22,7 @@ All notable changes to this project are documented here. The format is based on 
 
 ### Fixed
 
+- **The plan** says when a file rewritten for what you asked, such as `AGENTS.md`, also gets this version's newer text.
 - **A new repository's first branch** is the one its CI names. In a folder without git, `init` wrote a workflow for `main`, then git on Linux started `master`, so pushes ran no CI until the next `swerepo update`. `init` now starts the branch recorded in `.swerepo.toml`, else your own `init.defaultBranch`, else `main`.
 - **Starting a project** lists `git init` among what it runs, before asking, when the folder isn't a git repository.
 - **"What's left"** keeps GitHub's settings after `swerepo init --only seamspec` in a repository not pushed yet, and `swerepo add service` gives the line to add to the root spec's Services list.

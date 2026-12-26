@@ -63,6 +63,7 @@ What the build added to the design:
 - `swerepo/chartrule.py` holds the charts rule's reading, and `hygiene/charts@1` a copy of it, as `boundaries.py` and `hygiene/service-boundaries@1` do: SWERepo proposes the rule only where that reading passes (P13-F02).
 - The charts rule also reads what each line of the job's script is inside of (a condition, a loop, a function, quoted text), since the same lines inside `if false` check nothing (Copilot on PR #64). It is a guard against a check lost by accident or shortcut, not a shell: a script written to deceive it still needs a reviewer.
 - `OTEL_SERVICE_NAME`s are unique as written, not only as paths: `services/foo-bar` and `a/foo/bar` get a longer name each, and two whole paths that read the same a number (Copilot on PR #64).
+- After the owner's walkthrough (2026-12-25): the question says what each kind means, and its default follows the folder's name, never more than a suggestion; Helm missing on a machine is no longer a warning; a chart without a `values.yaml` is no failure of `check`; and a file rewritten because of what was asked says when a newer template's text comes with it.
 
 ## Consequences
 

@@ -230,7 +230,9 @@ def test_check_names_the_tools_this_machine_lacks(monkeypatch, deployed: Path):
     monkeypatch.setattr(shutil, "which", lambda name, *_, **__: None if name == "helm" else f"/bin/{name}")
     assert "deploy.tools" not in findings(deployed)  # CI installs its own
     found = findings(deployed, local=True)["deploy.tools"]
-    assert found.status == MISSING and not found.blocking and found.message.startswith("helm not on")
+    # nothing is missing from the repository, so it isn't said as a gap (the owner's walkthrough, 2026-12-25)
+    assert found.status == OK and not found.blocking
+    assert found.message == "CI checks the charts; to run AGENTS.md's chart commands on this machine too: install helm"
     monkeypatch.setattr(shutil, "which", lambda name, *_, **__: f"/bin/{name}")
     assert "deploy.tools" not in findings(deployed, local=True)
 
