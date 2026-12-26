@@ -945,7 +945,7 @@ def _check_charts(
         return
     root = path.resolve()
     shared = _shared_after(path, packages)
-    listed = listed_after or []
+    listed = _listed_then(root, listed_after)
     for project in wanted:
         if project in shared:
             raise UsageError(f"--charts: {project} is a shared package, which its services deploy with them")
@@ -1070,12 +1070,7 @@ def _check_started(
     if service_docs is not None and "docs" not in components:  # as make_plan says it, once they exist
         flag = "--service-docs" if service_docs else "--no-service-docs"
         raise UsageError(f"{flag} changes each listed project's ADRs and spec: it needs the docs component")
-    if listed_after is None:  # no --projects and no started folder: what's recorded
-        try:
-            state = State.load(root)
-        except StateError:
-            state = None
-        listed_after = [p for p in (state.projects_listed if state else []) if (root / p).is_dir()]
+    listed_after = _listed_then(root, listed_after)
     shared = _shared_after(path, packages)
     if service_docs and all(p in shared for p in listed_after):  # a shared package has none of its own (P13-F01)
         raise UsageError("--service-docs gives listed projects their own ADRs and spec: list them with --projects")
@@ -1091,6 +1086,17 @@ def _check_started(
         if not ci.cargo_has_own_work(root, join.folder, listed_after, files):
             raise UsageError(f"--start {step.start.spec}: {join.folder} is a Cargo workspace whose members would all "
                              f"be listed, so they cover it: leave {join.folder} out of --projects")  # fmt: skip
+
+
+def _listed_then(root: Path, listed_after: list[str] | None) -> list[str]:
+    """The projects listed once the starters have run: with no --projects and no started folder, those recorded."""
+    if listed_after is not None:
+        return listed_after
+    try:
+        state = State.load(root)
+    except StateError:
+        state = None
+    return [p for p in (state.projects_listed if state else []) if (root / p).is_dir()]
 
 
 def _root_has_jobs(root: Path, steps: list, listed: list[str], files) -> bool:

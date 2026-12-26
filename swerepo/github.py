@@ -292,6 +292,7 @@ BUILDERS: dict[str, Callable[[Settings], dict[str, Any]]] = {
 # --- Dependabot, assembled in code from 0.3.0 (review P10-D, change A.7; P10-D03 point 2, P10-D13) ---------------
 
 DEPENDABOT_TEMPLATE = "github/dependabot"
+PYTHON_DEPENDABOT = 2  # the newest a repository with one Python project is given
 DEPENDABOT_V3 = f"{DEPENDABOT_TEMPLATE}@3"
 DEPENDABOT_V4 = f"{DEPENDABOT_TEMPLATE}@4"
 PYTHON_ECOSYSTEMS = ("uv", "pip")
