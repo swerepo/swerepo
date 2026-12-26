@@ -273,6 +273,7 @@ HARMLESS = [
     weaken(LINTED, 'log" || true\n          }'),
     # the tools asked the same in other words, or for more
     lambda job: weaken('|| report "helm lint', '2>&1 | tee x || report "helm lint')(job.replace("-euo", "-eu -o")),
+    weaken('|| report "helm lint', '|& tee x || report "helm lint'),
     weaken("--fail-if-no-objects-found", "--include latest-tag --fail-if-no-objects-found --format plain"),
     before(LINT, 'kube-linter lint --exclude x - < "$work/objects.yaml" || true'),
     weaken('--exclude "$probes"', '--exclude="$probes"'),
@@ -284,6 +285,12 @@ HARMLESS = [
 LESS, REST, LOST = "asks for less", "more than the probes", "where it is lost"
 OTHERWISE = "changes what the loop checks"
 WEAKER = [
+    (
+        lambda job: weaken('|| report "helm lint', '|& tee x || report "helm lint')(
+            job.replace("-euo pipefail", "-eu")
+        ),
+        LESS,
+    ),
     # kube-linter asked for less than its file says (review P13-R05)
     (weaken('${probes:+--exclude "$probes"}', "--exclude run-as-non-root"), LESS),
     (weaken('"$probes"} -', '"$probes"} "--exclude=run-as-non-root" -'), LESS),

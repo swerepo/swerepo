@@ -68,7 +68,7 @@ KEPT = {
 }
 RENDER = re.compile(r"^if ! helm template .*; then$")
 # a tool's own failure is what's reported: nothing after it answers first, but for a pipe under `set -o pipefail`
-_ALONE = r"(?:[^;&|]|[<>]&|&>|(?<!\|)\|(?![|&]))*"
+_ALONE = r"(?:[^;&|]|[<>]&|&>|(?<!\|)\|(?!\|)&?)*"
 GUARDED = re.compile(rf"^(?P<tool>{_ALONE})(?:\|\| (?:report\b|valid=0$)|; then$)")
 # where a chart or its rest may be left out, each only after a report
 LEFT_OUT = ('if [ ! -f "$chart/Chart.yaml" ]; then', "if ! dependencies; then")

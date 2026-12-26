@@ -479,12 +479,12 @@ def _only_commits_by(ctx: Context, merge_base: str, base: str, author: str) -> b
 
 
 def _renamed_from(ctx: Context, merge_base: str, listing: list[str], path: str, retired: list[Chart]) -> list[Chart]:
-    """The retired chart that `path`, new since the merge base, is under another name: a file it kept state in is at the
-    same place in `path`, half its lines the same, as git tells a renamed file (with none in the chart, its values files
-    say so). It goes last in `retired`: more than one new chart may come from it, each for a part of what it held
-    (Copilot on PR #67). None when it kept no state, so the new chart's counts."""
+    """The retired charts that `path`, new since the merge base, may be under another name: a file they kept state in is
+    at the same place in `path`, whole or in part (`_alike`; with none in the chart, its values files say so). None
+    when they kept no state, so the new chart's counts."""
     if f"{path}/Chart.yaml" in listing:
         return []
+    found = []
     for chart in retired:
         kept = {name: text for name in deploy.chart_texts(listing, chart.path, chart.values)
                 if deploy.needs_adr([text := ctx.git("show", f"{merge_base}:{name}") or ""])}  # fmt: skip
@@ -492,13 +492,15 @@ def _renamed_from(ctx: Context, merge_base: str, listing: list[str], path: str, 
         if any(_alike(text, ctx.read(path + name.removeprefix(chart.path)) or "") for name, text in inside.items()) or (
             kept and not inside and all(_alike(text, ctx.read(name) or "") for name, text in kept.items())
         ):
-            retired.sort(key=lambda other: other.path == chart.path)
-            return [chart]
-    return []
+            found.append(chart)
+    return found
 
 
 def _alike(before: str, now: str) -> bool:
-    return SequenceMatcher(None, before.splitlines(), now.splitlines(), autojunk=False).ratio() >= 0.5
+    """Whether half the shorter one's lines are the other's too: a file split over charts is a part of what it was."""
+    then, lines = before.splitlines(), now.splitlines()
+    same = sum(block.size for block in SequenceMatcher(None, then, lines, autojunk=False).get_matching_blocks())
+    return same > 0 and same >= min(len(then), len(lines)) / 2
 
 
 def _charts(ctx: Context, merge_base: str, changes, adr: bool, adr_in, ok, missing) -> list[Finding]:
@@ -521,34 +523,40 @@ def _charts(ctx: Context, merge_base: str, changes, adr: bool, adr_in, ok, missi
     # the charts of projects no longer there, gone with them: a renamed service's is one (review P13-R02)
     retired = [chart for project, chart in earlier.items() if project not in state.charts and chart.path not in users
                and f"{chart.path}/Chart.yaml" not in there]  # fmt: skip
-    spent: dict[tuple[str, str], int] = {}  # what a retired chart held that a chart after it has accounted for
-    for path, projects in users.items():
+    # each chart as it was then: this one as recorded, by whichever project; else, moved, its projects' own, unless that
+    # one is still deployed; else, renamed with its project, those it may have been; else, just adopted, as now
+    before = {
+        path: [chart for chart in earlier.values() if chart.path == path]
+        or [earlier[p] for p in projects if p in earlier and earlier[p].path not in users]
+        or _renamed_from(ctx, merge_base, listing, path, retired)
+        or [state.charts[project] for project in projects]
+        for path, projects in users.items()
+    }
+    spent: dict[tuple[str, str], int] = {}  # what a chart held then that a chart now has accounted for
+    # the charts with the fewest to come from first, so that they find what they need (Copilot on PR #67)
+    for path in sorted(users, key=lambda path: len({chart.path for chart in before[path]})):
+        projects, old = users[path], before[path]
         values = {name for project in projects for name in state.charts[project].values}
-        # this chart as recorded then, by whichever project; else, moved, its projects' own, unless that one is still
-        # deployed; else, renamed with its project, the one it was; else, just adopted, as now
-        old = ([chart for chart in earlier.values() if chart.path == path]
-               or [earlier[p] for p in projects if p in earlier and earlier[p].path not in users]
-               or _renamed_from(ctx, merge_base, listing, path, retired)
-               or [state.charts[project] for project in projects])  # fmt: skip
         old_values = {name for chart in old for name in chart.values}
         folders = tuple({f"{path}/", *(f"{chart.path}/" for chart in old)})
         same = values == old_values and all(chart.path == path for chart in old)
         if same and not any(p.startswith(folders) or p in values for _, p in changes):
             continue
         then = {name for chart in old for name in deploy.chart_texts(listing, chart.path, chart.values)}
-        # a project's own values files first, so that what charts shared is left for the next one (review P13-R06)
-        base = {name: deploy.needs_adr([ctx.git("show", f"{merge_base}:{name}") or ""])
-                for name in sorted(then, key=lambda name: (name.startswith(folders), name))}  # fmt: skip
+        texts = {name: ctx.git("show", f"{merge_base}:{name}") or "" for name in sorted(then)}
+        # a values file elsewhere is still there for each chart that uses it (review P13-R07)
+        elsewhere = [deploy.needs_adr([text]) for name, text in texts.items() if not name.startswith(folders)]
+        held = {}
+        for folder in dict.fromkeys(chart.path for chart in old):
+            held[folder] = deploy.needs_adr([text for name, text in texts.items() if name.startswith(f"{folder}/")])
         now = [ctx.read(name) or "" for name in deploy.chart_texts(ctx.detection.files, path, values)]
         new = []
         for what, count in deploy.needs_adr(now).items():
-            for name, held in base.items():
-                if not name.startswith(folders):  # a values file elsewhere counts for each chart that uses it (P13-R07)
-                    count -= min(count, held.get(what, 0))
-                    continue
-                used = min(count, held.get(what, 0) - spent.get((name, what), 0))
+            count -= min(count, sum(found.get(what, 0) for found in elsewhere))
+            for chart, there_then in held.items():  # what is in a chart accounts for as much, once (review P13-R06)
+                used = min(count, there_then.get(what, 0) - spent.get((chart, what), 0))
                 count -= used
-                spent[name, what] = spent.get((name, what), 0) + used
+                spent[chart, what] = spent.get((chart, what), 0) + used
             if count:
                 new.append(what)
         if not new:

@@ -272,6 +272,39 @@ def test_a_shared_charts_volume_files_go_with_its_renamed_services(shop: Path):
     assert [f.status for f in pr(shop).values()] == [MISSING]
 
 
+def test_storage_a_shared_chart_turned_on_twice_accounts_for_one(shop: Path):
+    """One chart's `persistence.enabled` counts once, in however many of its files (Copilot on PR #67)."""
+    on = "persistence:\n  enabled: true\n"
+    _shared(shop, {"deploy/all/values.yaml": on, "deploy/all/values-prod.yaml": on})
+    make(shop, {f"{API}/chart/values-prod.yaml": on})
+    assert pr(shop) == {}
+    make(shop, {f"{WEB}/chart/values-prod.yaml": on})
+    assert [f.status for f in pr(shop).values()] == [MISSING]
+
+
+@pytest.mark.parametrize("held", [(1, 1), (2, 1), (1, 2), (1, 3)])
+def test_retired_charts_account_for_as_much_as_they_held(tmp_path: Path, held):
+    """Two retired charts, alike, and three renamed services with a volume each: three volumes before are enough, and
+    two are one short, whichever chart held them (Copilot on PR #67)."""
+    old, new = ("services/a", "services/b", "services/c"), ("services/x", "services/y", "services/z")
+    root = make(git_init(tmp_path / "three"), {f"{s}/pyproject.toml": PYPROJECT.format(s[9:]) for s in old})
+    apply(
+        make_plan(root, only=["docs", "ci", "deploy"], projects=list(old), charts=dict.fromkeys(old, "service")), root
+    )
+    for project, count in (("services/a", held[0]), ("services/b", held[1])):
+        make(root, {f"{project}/chart/templates/data.yaml": "---\n".join([PVC] * count)})
+    edit(root, ".swerepo.toml", 'path = "services/c/chart"', 'path = "services/b/chart"')
+    commit(root, "on main")
+    git(root, "checkout", "-q", "-b", "feature")
+    for before, now in zip(old, new, strict=True):
+        make(root, {f"{before}/chart/templates/data.yaml": PVC})
+        git(root, "mv", before, now)
+    apply(
+        make_plan(root, only=["docs", "ci", "deploy"], projects=list(new), charts=dict.fromkeys(new, "service")), root
+    )
+    assert [f.status for f in pr(root).values()] == ([] if sum(held) >= 3 else [MISSING])
+
+
 def test_a_shared_chart_renamed_with_both_its_services_accounts_for_one(shop: Path):
     """As above, with both services under other names (review P13-R06)."""
     _shared(shop, {"deploy/all/templates/data.yaml": PVC})
