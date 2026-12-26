@@ -233,6 +233,45 @@ def test_a_values_file_kept_by_both_charts_a_shared_one_became_counts_for_each(s
     assert pr(shop) == {}
 
 
+def test_a_values_file_in_one_active_chart_counts_for_the_other_too(shop: Path):
+    """What the chart it sits in accounts for is not taken from the other (Copilot on PR #67)."""
+    make(shop, {f"{API}/chart/values-prod.yaml": "logLevel: warn\npersistence:\n  enabled: true\n"})
+    _values(shop, WEB, f"{API}/chart/values-prod.yaml")
+    _to_main(shop)
+    edit(shop, f"{API}/chart/values-prod.yaml", "warn", "info")
+    assert pr(shop) == {}
+
+
+@pytest.mark.parametrize(("volumes", "needs"), [(2, []), (1, [MISSING])])
+def test_a_shared_charts_volumes_go_with_both_its_renamed_services(shop: Path, volumes, needs):
+    """Two volumes in one file, one to each chart: as many as before (Copilot on PR #67)."""
+    second = PVC.replace("data", "more")
+    _shared(shop, {"deploy/all/templates/data.yaml": "---\n".join([PVC, second][:volumes])})
+    both = ("services/x", "services/y")
+    for old, new, volume in zip((API, WEB), both, (PVC, second if volumes == 2 else PVC), strict=True):
+        make(shop, {f"{old}/chart/templates/data.yaml": volume})
+        git(shop, "mv", "-k", old, new)
+    apply(
+        make_plan(shop, only=["docs", "ci", "deploy"], projects=list(both), charts=dict.fromkeys(both, "service")), shop
+    )
+    assert [f.status for f in pr(shop).values()] == needs
+
+
+def test_a_shared_charts_volume_files_go_with_its_renamed_services(shop: Path):
+    """As above, with each volume in a file of its own."""
+    _shared(shop, {"deploy/all/templates/api.yaml": PVC, "deploy/all/templates/web.yaml": PVC})
+    both = ("services/x", "services/y")
+    for old, new in zip((API, WEB), both, strict=True):
+        make(shop, {f"{old}/chart/templates/{old[9:]}.yaml": PVC})
+        git(shop, "mv", "-k", old, new)
+    apply(
+        make_plan(shop, only=["docs", "ci", "deploy"], projects=list(both), charts=dict.fromkeys(both, "service")), shop
+    )
+    assert pr(shop) == {}
+    make(shop, {"services/y/chart/templates/third.yaml": PVC})
+    assert [f.status for f in pr(shop).values()] == [MISSING]
+
+
 def test_a_shared_chart_renamed_with_both_its_services_accounts_for_one(shop: Path):
     """As above, with both services under other names (review P13-R06)."""
     _shared(shop, {"deploy/all/templates/data.yaml": PVC})

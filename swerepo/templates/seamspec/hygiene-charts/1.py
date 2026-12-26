@@ -86,9 +86,9 @@ CHANGED = re.compile(
     rf"|(?:export|readonly)\b(?P<given>[^;&|<>]*))"
 )
 COUNTED = re.compile(rf"\b({READ})\s*(?:(?:[-+*/%&^|]|<<|>>)?=(?!=)|\+\+|--)|(?:\+\+|--)\s*({READ})\b")
+HERE_TEXT, HERE_COUNTS = "<<'", "<<"  # a here-document whose `$(( ))` is only text (`<<'EOF'`), and one where it counts
 LET = re.compile(rf"{FIRST}let\b")
 TO_FAIL = re.compile(rf"({FIRST})(?:failed=1|valid=0)(?=[\s;&|]|$)")  # may only fail the job, so anyone may
-QUOTED = re.compile(r'"(?:\\.|[^"\\])*"|\'[^\']*\'')
 FUNCTION = re.compile(r"^(?:function\s+([\w-]+)|([\w-]+)\s*\(\s*\))")
 # the probes, and nothing else, left out for scheduled jobs, and asked of the next chart again
 _PROBE = r"no-(?:liveness|readiness)-probe"
@@ -285,17 +285,17 @@ def _outside_text(line: str, text: list[str]) -> tuple[str, int]:
 
 def _places(commands: list[str]) -> list[tuple[str, tuple[str, ...]]]:
     """Each command outside quoted text, with what is open around it: the lines that start the loops, conditions and
-    functions it is in, and any text, here-document or `&&` that takes it in."""
+    functions it is in, and any text (its open quotes and parentheses), here-document or `&&` that takes it in."""
     found: list[tuple[str, tuple[str, ...]]] = []
     blocks: list[str] = []
     text: list[str] = []
-    ending = waiting = ""
+    ending = waiting = here = ""
     for line in commands:
         if ending:
-            found.append(("", (*blocks, "<<")))
+            found.append(("", (*blocks, here)))
             ending = "" if line == ending else ending
             continue
-        around = [*(["text"] if text else []), *([waiting] if waiting else [])]
+        around = [*(["".join(text)] if text else []), *([waiting] if waiting else [])]
         first = not text  # whether the next word is a command's first
         bare, _ = _outside_text(line, text)
         place = None
@@ -312,34 +312,45 @@ def _places(commands: list[str]) -> list[tuple[str, tuple[str, ...]]]:
         found.append((bare, (*blocks, *around) if place is None else place))
         waiting = bare[-2:].strip() if not text and bare.endswith(("&&", "|")) else ""
         ending = _here_document(line, bare)
+        here = HERE_TEXT if re.search(r"(?<!<)<<-?(?!<)\s*[\\'\"]", line) else HERE_COUNTS
     return found
 
 
-def _arithmetic(line: str, bare: str) -> list[str]:
-    """What `line` counts with: what is in `$(( ))`, in double quotes too, and in `(( ))`, and what follows `let`."""
-    found = []
-    shown = QUOTED.sub(lambda m: m[0] if m[0][0] == '"' else "", line)
-    for text, start in ((shown, r"\$\(\("), (QUOTED.sub("", line), r"(?<!\$)\(\(")):
-        for match in re.finditer(start, text):
-            depth, end = 2, match.end()
-            while end < len(text) and depth:
-                depth += {"(": 1, ")": -1}.get(text[end], 0)
-                end += 1
-            found.append(text[match.end() : end])
-    return [*found, line] if LET.search(bare) else found
+def _arithmetic(line: str, bare: str, place: tuple[str, ...]) -> list[str]:
+    """What `line` counts with: what is in `$(( ))` and `(( ))` where bash reads them, and what follows `let`. In double
+    quotes, those still open from an earlier line included, and in a here-document only `$(( ))` is; in single quotes
+    nothing is, and what `$( )` or `( )` counts stays in there."""
+    found = [line] if LET.search(bare) else []
+    if HERE_TEXT in place:
+        return found
+    opened = next((around for around in place if around and not around.strip("'\"(")), "")
+    for match in re.finditer(r"\$?\(\(", line):
+        inside, before = list(opened), line[: match.start()]
+        _, end = _outside_text(before, inside)
+        if end < len(before):
+            break  # the rest is a comment
+        dollar = match[0][0] == "$" and (len(before) - len(before.rstrip("\\"))) % 2 == 0
+        if HERE_COUNTS not in place and ({"'", "("} & set(inside) or (inside and not dollar)):
+            continue
+        if HERE_COUNTS in place and not dollar:
+            continue
+        depth, at = 2, match.end()
+        while at < len(line) and depth:
+            depth += {"(": 1, ")": -1}.get(line[at], 0)
+            at += 1
+        found.append(line[match.end() : at])
+    return found
 
 
-def _changes(line: str, bare: str) -> set[str]:
+def _changes(line: str, bare: str, place: tuple[str, ...]) -> set[str]:
     """Which of the names in READ the line gives another value, other than one that can only fail the job."""
-    if not bare:  # text, or a here-document
-        return set()
     bare = TO_FAIL.sub(r"\1", FOR_ONE.sub(r"\1", bare))
     found: set[str] = set()
     for match in CHANGED.finditer(bare):
         found |= {match["set"]} if match["set"] else set()
         found |= set(re.findall(rf"(?<=\s)({READ})(?=\+?=|\s|$)", match["each"] or match["named"] or ""))
         found |= set(re.findall(rf"(?<=\s)({READ})(?=\+?=)", match["given"] or ""))
-    counted = (match for text in _arithmetic(line, bare) for match in COUNTED.finditer(text))
+    counted = (match for text in _arithmetic(line, bare, place) for match in COUNTED.finditer(text))
     return found | {match[1] or match[2] for match in counted}
 
 
@@ -390,7 +401,7 @@ def _never_reached(commands: list[str]) -> list[str]:
             if not (rendered or skipped or blank or line == RESULT):
                 problems.append(f"`{line}` leaves something unchecked")
         function = place[0] if place else line
-        changed = _changes(line, bare)
+        changed = _changes(line, bare, place)
         if FUNCTION.match(function) and function not in (REPORT, CHECK):
             for match in re.finditer(rf"{FIRST}local\s([^;&|]*)", bare):
                 own.setdefault(function, set()).update(re.findall(r"(?<![\w=$])\w+", match[1]))

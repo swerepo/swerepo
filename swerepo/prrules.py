@@ -479,18 +479,20 @@ def _only_commits_by(ctx: Context, merge_base: str, base: str, author: str) -> b
 
 
 def _renamed_from(ctx: Context, merge_base: str, listing: list[str], path: str, retired: list[Chart]) -> list[Chart]:
-    """The retired chart that `path`, new since the merge base, is under another name, taken out of `retired` so that it
-    accounts for one chart only: the files it kept state in are at the same place in `path`, half their lines the same,
-    as git tells a renamed file. None when it kept none, so the new chart's state counts."""
+    """The retired chart that `path`, new since the merge base, is under another name: a file it kept state in is at the
+    same place in `path`, half its lines the same, as git tells a renamed file (with none in the chart, its values files
+    say so). It goes last in `retired`: more than one new chart may come from it, each for a part of what it held
+    (Copilot on PR #67). None when it kept no state, so the new chart's counts."""
     if f"{path}/Chart.yaml" in listing:
         return []
     for chart in retired:
         kept = {name: text for name in deploy.chart_texts(listing, chart.path, chart.values)
                 if deploy.needs_adr([text := ctx.git("show", f"{merge_base}:{name}") or ""])}  # fmt: skip
-        now = {name: ctx.read(path + name.removeprefix(chart.path) if name.startswith(f"{chart.path}/") else name) or ""
-               for name in kept}  # fmt: skip
-        if kept and all(_alike(text, now[name]) for name, text in kept.items()):
-            retired[:] = [other for other in retired if other.path != chart.path]
+        inside = {name: text for name, text in kept.items() if name.startswith(f"{chart.path}/")}
+        if any(_alike(text, ctx.read(path + name.removeprefix(chart.path)) or "") for name, text in inside.items()) or (
+            kept and not inside and all(_alike(text, ctx.read(name) or "") for name, text in kept.items())
+        ):
+            retired.sort(key=lambda other: other.path == chart.path)
             return [chart]
     return []
 
@@ -541,10 +543,12 @@ def _charts(ctx: Context, merge_base: str, changes, adr: bool, adr_in, ok, missi
         new = []
         for what, count in deploy.needs_adr(now).items():
             for name, held in base.items():
+                if not name.startswith(folders):  # a values file elsewhere counts for each chart that uses it (P13-R07)
+                    count -= min(count, held.get(what, 0))
+                    continue
                 used = min(count, held.get(what, 0) - spent.get((name, what), 0))
                 count -= used
-                if name.startswith(folders):  # a values file outside them is still there for every chart (P13-R07)
-                    spent[name, what] = spent.get((name, what), 0) + used
+                spent[name, what] = spent.get((name, what), 0) + used
             if count:
                 new.append(what)
         if not new:
