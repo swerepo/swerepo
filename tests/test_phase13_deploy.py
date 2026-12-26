@@ -8,7 +8,7 @@ import pytest
 from repo_helpers import commit, git, git_init, make
 from typer.testing import CliRunner
 
-from swerepo import cli, deploy, start
+from swerepo import cli, deploy, init, start
 from swerepo.check import MISSING, OK, UsageError, run_check
 from swerepo.cli import app
 from swerepo.fingerprint import fingerprint
@@ -51,10 +51,10 @@ def older(root: Path, path: str, template: str) -> None:
     """`path`'s SWERepo block as an older template wrote it, with its record."""
     state, store = State.load(root), TemplateStore()
     record = state.blocks()[path]
-    old = store.get(template).render(record.inputs)
+    old = store.get(template).render(record.inputs or {})
     text = (root / path).read_text()
-    assert store.get(record.template).render(record.inputs).strip() in text
-    (root / path).write_text(text.replace(store.get(record.template).render(record.inputs).strip(), old.strip()))
+    assert store.get(record.template).render(record.inputs or {}).strip() in text
+    (root / path).write_text(text.replace(store.get(record.template).render(record.inputs or {}).strip(), old.strip()))
     state.set_block(path, Record(template, fingerprint(old), fingerprint(old), record.inputs))
     state.save(root)
 
@@ -442,6 +442,29 @@ def test_a_template_chosen_by_the_projects_is_not_newer_text(shop: Path):
         assert action.record.template == template != State.load(shop).files()[path].template
         assert action.note.endswith("rewritten with what you asked for")
         apply(plan, shop)
+
+
+@pytest.mark.parametrize(("before", "newer"), [("security/gitignore@1", True), ("security/gitignore@2", False)])
+def test_a_gitignore_block_says_newer_text_only_when_it_is(shop: Path, before, newer):
+    """@2 brought Python's compiled files to every repository; @3 only follows a Go or Rust project (PR #66)."""
+    apply(make_plan(shop, only=["security"]), shop)
+    older(shop, ".gitignore", before)
+    plan = make_plan(shop, only=["ci", "security"], projects=[API], shared=[COMMON])
+    action = next(a for a in plan.actions if a.path == ".gitignore")
+    assert action.record.template == "security/gitignore@3"
+    assert action.note.endswith("with this version's newer text") is newer, action.note
+
+
+@pytest.mark.parametrize(("before", "after", "newer"), [
+    ("github/dependabot@1", "github/dependabot@3", True), ("github/dependabot@2", "github/dependabot@4", False),
+    ("github/dependabot@4", "github/dependabot@2", False), ("ci/workflow@4", "ci/workflow@7", True),
+    ("ci/workflow@5", "ci/workflow@7", False), ("ci/workflow@7", "ci/workflow@6", False),
+    ("security/gitignore@1", "security/gitignore@2", True),
+    ("security/privacy-workflow@1", "security/privacy-workflow@2", True),
+    ("agents/block@7", "agents/block@8", True), ("agents/block@8", "agents/block@8", False),
+])  # fmt: skip
+def test_which_template_changes_are_newer_text(before, after, newer):
+    assert bool(init._newer_text(Record(before, "", ""), after)) is newer
 
 
 def test_a_started_service_named_in_charts_leaves_no_question(shop: Path, monkeypatch, staged):

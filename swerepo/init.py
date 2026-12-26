@@ -1227,14 +1227,17 @@ def _command(ctx: _Context, shared: _Workflows, name: str) -> tuple[str, str]:
     return shared.swerepo, shared.swerepo_note
 
 
-# their template follows what the repository holds (the `charts` job, a Go project), so another one isn't newer text
-_CHOSEN_BY_CONTENT = ("ci/", "security/", f"{github.DEPENDABOT_TEMPLATE}@")
+# templates whose later versions follow what a repository holds (the `charts` job, a Go project) rather than improve on
+# this one, the newest that every repository is given
+_EVERY_REPOSITORY = {ci.WORKFLOW: ci.PYTHON_WORKFLOW, "security/gitignore": ci.PYTHON_GITIGNORE,
+                     github.DEPENDABOT_TEMPLATE: 2}  # fmt: skip
 
 
 def _newer_text(record: Record, template_id: str) -> str:
     """What a rewrite brings besides what was asked for: the text of a newer template (the owner's walkthrough of
-    0.6)."""
-    newer = record.template != template_id and not template_id.startswith(_CHOSEN_BY_CONTENT)
+    0.6). A version that only follows the repository's contents, up or down, isn't newer text (PR #66)."""
+    (*_, before), (component, name, after) = parse_id(record.template), parse_id(template_id)
+    newer = before < min(after, _EVERY_REPOSITORY.get(f"{component}/{name}", after))
     return ", and with this version's newer text" if newer else ""
 
 
