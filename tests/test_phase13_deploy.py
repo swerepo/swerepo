@@ -432,6 +432,18 @@ def test_a_rewrite_says_when_it_brings_newer_text_too(shop: Path):
     assert "newer text" not in workflow  # its version follows from what was asked: the charts job
 
 
+def test_a_template_chosen_by_the_projects_is_not_newer_text(shop: Path):
+    """`dependabot.yml`'s template follows the languages there are, so it can go down too (Copilot on PR #66)."""
+    apply(make_plan(shop, only=["github"]), shop)
+    path = ".github/dependabot.yml"
+    for projects, template in (([API], "github/dependabot@3"), ([API, NIGHTLY], "github/dependabot@4")):
+        plan = make_plan(shop, only=["ci", "github"], projects=projects, shared=[COMMON])
+        action = next(a for a in plan.actions if a.path == path)
+        assert action.record.template == template != State.load(shop).files()[path].template
+        assert action.note.endswith("rewritten with what you asked for")
+        apply(plan, shop)
+
+
 def test_a_started_service_named_in_charts_leaves_no_question(shop: Path, monkeypatch, staged):
     """`--charts` naming only what this run starts answers for the rest too, before and after it (review P13-F01)."""
     monkeypatch.setattr(cli, "_interactive", lambda: True)

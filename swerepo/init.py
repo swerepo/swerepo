@@ -1227,10 +1227,14 @@ def _command(ctx: _Context, shared: _Workflows, name: str) -> tuple[str, str]:
     return shared.swerepo, shared.swerepo_note
 
 
+# their template follows what the repository holds (the `charts` job, a Go project), so another one isn't newer text
+_CHOSEN_BY_CONTENT = ("ci/", "security/", f"{github.DEPENDABOT_TEMPLATE}@")
+
+
 def _newer_text(record: Record, template_id: str) -> str:
     """What a rewrite brings besides what was asked for: the text of a newer template (the owner's walkthrough of
-    0.6). The workflows' versions follow from what they hold, such as the `charts` job, so theirs says nothing."""
-    newer = record.template != template_id and not template_id.startswith(("ci/", "security/"))
+    0.6)."""
+    newer = record.template != template_id and not template_id.startswith(_CHOSEN_BY_CONTENT)
     return ", and with this version's newer text" if newer else ""
 
 
