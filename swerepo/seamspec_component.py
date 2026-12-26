@@ -18,15 +18,17 @@ import re
 import shutil
 import subprocess
 import tomllib
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from packaging.version import InvalidVersion, Version
 
-from swerepo import ci, privacy
+from swerepo import boundaries, chartrule, ci, deploy, privacy
 from swerepo.blocks import ADR_INDEX, inside
+from swerepo.detect import detect
 from swerepo.fingerprint import HTML, BlockError, find_block
-from swerepo.state import HYGIENE_RULES
+from swerepo.state import HYGIENE_RULES, Chart, State, StateError
 
 CONFIG = ".seamspec/config.toml"
 INVARIANTS = ".seamspec/invariants"
@@ -73,11 +75,14 @@ HYGIENE = {
             "never what was found.",
             ("**/*",),
         ),
-        Hygiene(  # @2: each listed project's own index too, with service docs (review P10-D11)
-            "adr-index", "docs", 2,
+        # @2: each listed project's own index too, with service docs (review P10-D11); @3: a shared package has none
+        # (ADR-20261223-8c26)
+        Hygiene(
+            "adr-index", "docs", 3,
             "Every ADR is listed in its ADR index, and no index lists an ADR without a file",
             "Every ADR file (ADR-YYYYMMDD-xxxx-title.md) in the ADR folder ([adopted] adr_dir in .swerepo.toml, else "
-            "docs/adr), and, while [projects] service_docs is true, in each listed project's own ADR folder "
+            "docs/adr), and, while [projects] service_docs is true, in the own ADR folder of each "
+            "listed project that isn't in [projects] shared "
             "([projects.adopted.\"<project>\"] adr_dir, else <project>/docs/adr), is listed once in its folder's "
             "README.md index between the swerepo:adr-index markers, by its own row's link to the file "
             "([ADR-YYYYMMDD-xxxx](file.md) in the first cell; an ID named elsewhere in a row doesn't count), and no "
@@ -110,6 +115,32 @@ HYGIENE = {
             "and no exit before them.",
             (".github/workflows/swerepo-ci.yml", ".swerepo.toml", "pyproject.toml", "requirements.txt", "setup.py",
              "poetry.lock", "go.mod", "Cargo.toml"),
+        ),
+        # both ADR-20261223-8c26: proposed only where they pass (`applies`), so neither starts out failing
+        Hygiene(
+            "service-boundaries", "docs", 1,
+            "No project uses another's code, unless that other is a shared package",
+            "Of the projects in .swerepo.toml's [projects] listed, and the root's when it holds a manifest, none uses "
+            "the code of another that isn't in [projects] shared, as far as tracked files say: a Python requirement in "
+            "pyproject.toml or requirements*.txt that leads to it by path, file: URL or uv workspace, or a pytest "
+            "pythonpath entry in it; a Go import of its module outside vendor/ and testdata/; a Rust path dependency, "
+            "inherited ones included. A shared table or a call to an internal endpoint can't be seen.",
+            (".swerepo.toml", "**/pyproject.toml", "**/requirements*.txt", "**/pytest.ini", "**/tox.ini",
+             "**/setup.cfg", "**/*.go", "**/go.mod", "**/Cargo.toml"),
+        ),
+        Hygiene(
+            "charts", "deploy", 1,
+            "CI still checks every Helm chart, and ci-ok still needs it",
+            "Every project (listed and not shared, or the root's) has a chart under .swerepo.toml's [deploy.charts] or "
+            "is in [deploy] not_deployed, and every chart has enforce = true. In "
+            ".github/workflows/swerepo-ci.yml, the charts job checks each of those charts as recorded, failing the "
+            "job, with its own and each other values file: helm lint --strict, kubeconform -strict and kube-linter "
+            "lint with .github/swerepo/kube-linter.yaml, each reporting its failure, and the script ends with the "
+            "result. The job and its step aren't switched off (if: false) or allowed to fail (continue-on-error: "
+            "true), use GitHub's own bash or sh with no set +e, and ci-ok's needs names the job. "
+            ".github/swerepo/kube-linter.yaml includes the checks for CPU and memory requests and limits, both probes "
+            "and a non-root user, with no exclude and no ignorePaths.",
+            (".github/workflows/swerepo-ci.yml", ".github/swerepo/kube-linter.yaml", ".swerepo.toml", "**/Chart.yaml"),
         ),
     )
 }  # fmt: skip
@@ -224,11 +255,12 @@ def indexed_services(root: Path, services: list[str], own: set[str]) -> list[str
     return [folder for folder in services if folder not in own or index_intact(root, folder)]
 
 
-def applies(root: Path, name: str, adr_dir: str, services: list[str] | tuple[str, ...] = ()) -> bool:
+def applies(root: Path, name: str, adr_dir: str, services: list[str] | tuple[str, ...] = (),
+            files: Sequence[str] | None = None) -> bool:  # fmt: skip
     """Whether a hygiene rule has its subject in the repository as it is, so its test can pass from the start
     (review P7-F06): the ADR README with one intact index (and each listed project's, with service docs: P10-D11), a
-    CHANGELOG.md with `## [Unreleased]`, swerepo-ci.yml. The same answer for `init` (with what its plan creates) and
-    `check`."""
+    CHANGELOG.md with `## [Unreleased]`, swerepo-ci.yml; and for Phase 13's two, only where they pass. The same answer
+    for `init` (with what its plan creates) and `check`. `files`: the repository's, when they are read already."""
     if name == "adr-index":
         return all(index_intact(root, folder) for folder in (adr_dir, *services))
     if name == "changelog":
@@ -236,17 +268,53 @@ def applies(root: Path, name: str, adr_dir: str, services: list[str] | tuple[str
         return changelog is not None and _UNRELEASED.search(changelog) is not None
     if name == "ci-tests":
         return _text(root, ".github/workflows/swerepo-ci.yml") is not None
+    if name in ("service-boundaries", "charts"):
+        try:
+            state = State.load(root)
+        except StateError:
+            return False
+        if state is None:
+            return False
+        files = files if files is not None else detect(root).files
+        if name == "service-boundaries":
+            return boundaries_hold(root, state.projects_listed, state.projects_shared, files)
+        decided = {*state.charts, *state.not_deployed}
+        projects = deploy.projects(root, state.projects_listed, state.projects_shared, files)
+        workflow = _text(root, ".github/workflows/swerepo-ci.yml")
+        return set(projects) <= decided and charts_hold(state.charts, workflow, _text(root, deploy.KUBE_LINTER))
     return True
 
 
-def outgrown(root: Path, name: str, listed: list[str], services: list[str], locked: int = 1) -> str | None:
+def boundaries_hold(root: Path, listed: list[str], shared: list[str], files: Sequence[str]) -> bool:
+    """Whether hygiene/service-boundaries passes here: two or more projects, and none using another's code, read as
+    `check` reads it (ADR-20261223-8c26, change B.4)."""
+    own = ["."] if deploy.root_is_project(root, listed, files) else []
+    return len([*own, *listed]) > 1 and not boundaries.crossings(root, [*own, *listed], shared, files)
+
+
+def charts_hold(charts: dict[str, Chart], workflow: str | None, linter: str | None) -> bool:
+    """Whether hygiene/charts passes with these charts, this swerepo-ci.yml and these kube-linter settings, every
+    project being decided (change D.9): read as the rule reads them, whoever wrote them (review P13-F02)."""
+    if not charts or not all(chart.enforce for chart in charts.values()) or workflow is None or linter is None:
+        return False
+    expected = {check.path: (check.kind, set(check.values)) for check in deploy.checks(charts)}
+    return not chartrule.problems(workflow, linter, expected)
+
+
+def outgrown(root: Path, name: str, listed: list[str], services: list[str], locked: int = 1, shared: Sequence[str] = (),
+             ) -> str | None:  # fmt: skip
     """Why the earlier version of a hygiene rule locked here (`locked`, its version) no longer covers this repository,
-    or None while it still does (review P12-D14): adr-index@1 checks the root's ADR index only (PR #40 review);
-    ci-tests@1 and @2 accept only pytest (review P12-D01), and @1 asks for a root test job running `uv run pytest`
-    (review P11-D05); privacy@1 doesn't allow a crate's published authors (review P12-D09). Said after "the locked
-    rule"."""
+    or None while it still does (review P12-D14): adr-index@1 checks the root's ADR index only (PR #40 review), and
+    @2 asks a shared package (`shared`, with service docs on) for one too (ADR-20261223-8c26); ci-tests@1 and @2
+    accept only pytest (review P12-D01), and @1 asks for a root test job running `uv run pytest` (review P11-D05);
+    privacy@1 doesn't allow a crate's published authors (review P12-D09). Said after "the locked rule"."""
     if name == "adr-index":
-        return "checks only the root's ADR index, not the listed projects'" if services and locked < 2 else None
+        if services and locked < 2:
+            return "checks only the root's ADR index, not the listed projects'"
+        without = [folder for folder in shared if not index_intact(root, f"{folder}/docs/adr")]
+        if without and locked == 2:
+            return f"asks for an ADR index in {_where(without)}, a shared package"
+        return None
     if name == "privacy":
         if locked < 2 and privacy.cargo_declared(root):
             return "doesn't allow the authors a Cargo.toml declares"

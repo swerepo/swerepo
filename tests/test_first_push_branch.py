@@ -9,6 +9,7 @@ GitHub's default: SWERepo uses it, and says so when GitHub's name differs.
 
 from pathlib import Path
 
+import pytest
 from fake_gh import FakeGh
 from repo_helpers import commit, git, git_init, make
 from typer.testing import CliRunner
@@ -123,3 +124,39 @@ class TestChecksNextBeforeTheFirstCommit:
         commit(root, "start")  # once there is a commit: the default branch pushed first, as before
         done = CliRunner().invoke(app, ["check", "--path", str(root), "--only", "github"])
         assert "gh repo create --source . --remote origin --private && git push -u origin main" in done.output
+
+
+class TestGitInitByInit:
+    """`swerepo init` in a folder that isn't a repository yet: the branch `git init` starts is the one its files name
+    (CI on PR #64: git's own answer is `master` on Linux and `main` in Apple's git)."""
+
+    @pytest.mark.parametrize(("configured", "branch"), [(None, "main"), ("master", "master"), ("trunk", "trunk"),
+                                                        ("two words", "main")])  # fmt: skip
+    def test_the_files_and_the_branch_agree(self, tmp_path: Path, monkeypatch, configured, branch):
+        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        config = tmp_path / "gitconfig"
+        config.write_text(f'[init]\n\tdefaultBranch = "{configured}"\n' if configured else "")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+        root = make(tmp_path / "app", {"pyproject.toml": PYPROJECT, "uv.lock": "version = 1\n"})
+        done = init(root, monkeypatch, "--code-owner", "@dev")
+        assert done.exit_code == 0, done.output
+        assert git(root, "branch", "--show-current").strip() == branch
+        assert State.load(root).values["default_branch"] == branch
+        workflow = root / ".github/workflows/swerepo-ci.yml"
+        written = workflow.read_bytes()
+        assert f"branches: [{branch}]" in written.decode()
+        assert CliRunner().invoke(app, ["update", "--yes", "--path", str(root)]).exit_code == 0
+        assert workflow.read_bytes() == written
+
+    @pytest.mark.parametrize("start", [False, True])
+    def test_a_recorded_branch_is_the_one_started(self, tmp_path: Path, monkeypatch, staged, start):
+        """With `--start` too, whose `git init` runs before the starters (Copilot's second review of PR #64)."""
+        files = {".swerepo.toml": 'standard = 1\nswerepo = "0.5.1"\n[values]\ndefault_branch = "trunk"\n'}
+        if not start:
+            files |= {"pyproject.toml": PYPROJECT, "uv.lock": "version = 1\n"}
+        root = make(tmp_path / "app", files)
+        flags = ["--start", "go", "--go-module", "example.com/app"] if start else []
+        done = init(root, monkeypatch, "--code-owner", "@dev", *flags)
+        assert done.exit_code == 0, done.output
+        assert git(root, "branch", "--show-current").strip() == "trunk"
+        assert "branches: [trunk]" in (root / ".github/workflows/swerepo-ci.yml").read_text()

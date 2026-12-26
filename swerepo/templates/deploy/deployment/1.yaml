@@ -1,0 +1,86 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    app.kubernetes.io/name: {{ .Chart.Name }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+spec:
+  replicas: {{ .Values.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Chart.Name }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ .Chart.Name }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      # Kubernetes' "restricted" profile: not root, no new privileges, nothing writable but /tmp.
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: {{ .Chart.Name }}
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          {{- if .Values.port }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.port }}
+          {{- end }}
+          env:
+            - name: OTEL_SERVICE_NAME
+              value: {{ .Values.otel.serviceName | quote }}
+            {{- if .Values.otel.endpoint }}
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ .Values.otel.endpoint | quote }}
+            {{- else }}
+            - name: OTEL_TRACES_EXPORTER
+              value: "none"
+            - name: OTEL_METRICS_EXPORTER
+              value: "none"
+            - name: OTEL_LOGS_EXPORTER
+              value: "none"
+            {{- end }}
+          livenessProbe:
+            {{- if .Values.probes.liveness.exec }}
+            exec:
+              command: {{ toJson .Values.probes.liveness.exec }}
+            {{- else if .Values.port }}
+            httpGet:
+              path: {{ .Values.probes.liveness.path }}
+              port: http
+            {{- else }}
+            {{- fail "without a port, set probes.liveness.exec to a command" }}
+            {{- end }}
+          readinessProbe:
+            {{- if .Values.probes.readiness.exec }}
+            exec:
+              command: {{ toJson .Values.probes.readiness.exec }}
+            {{- else if .Values.port }}
+            httpGet:
+              path: {{ .Values.probes.readiness.path }}
+              port: http
+            {{- else }}
+            {{- fail "without a port, set probes.readiness.exec to a command" }}
+            {{- end }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: {{ .Values.tmp.sizeLimit }}

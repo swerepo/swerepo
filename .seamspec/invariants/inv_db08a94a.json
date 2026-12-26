@@ -1,0 +1,37 @@
+{
+  "schema_version": "1",
+  "id": "inv_db08a94a",
+  "title": "The bundled hygiene tests use only the standard library and pytest, pass ruff, and pass where init set things up",
+  "assertion": "Each of SWERepo's six hygiene rule tests (privacy, adr-index, changelog, ci-tests, service-boundaries, charts), as SWERepo renders them for `seamspec propose`, imports only the Python standard library and pytest, and passes `ruff check` and `ruff format --check` with this repository's settings. The first four, run alone with pytest (no conftest) from `.seamspec/tests/` of a git repository that `swerepo init --yes` set up and committed, passes: on that layout as `init` left it, and with its security policy moved to `.github/SECURITY.md` holding a contact address. Each of the four exits with failures, run alone, on the breakage it guards: a home-folder path in a tracked file, an ADR left out of the index, a changelog without `[Unreleased]`, `ci-ok` no longer needing `test`, `test`'s pytest step allowed to fail (`continue-on-error: true`), masked (`|| true`) or masked across a folded `run: >` block, `ci-ok`'s step that judges the jobs' results replaced with `echo ok`, and `ci-ok` no longer running `if: always()`. All six, run alone, pass in a repository of two services that `swerepo init --yes --projects --charts` set up and committed. There `service-boundaries` fails when one service's requirements install the other by path, and passes again once the other is recorded as shared; `charts` fails when the `charts` job is gone, not needed by `ci-ok`, allowed to fail, with kube-linter's failure masked (`|| true`), with a chart that only warns or with `exit 0` at its end, when the kube-linter file loses any one of its five required checks or gains an `exclude`, and when a chart's `enforce` is false in `.swerepo.toml`.",
+  "scope": {
+    "paths": [
+      "swerepo/templates/seamspec/",
+      "swerepo/seamspec_component.py",
+      "swerepo/boundaries.py",
+      "swerepo/deploy.py",
+      "swerepo/templates/ci/job-charts/",
+      "swerepo/templates/deploy/kube-linter/"
+    ],
+    "tags": []
+  },
+  "status": "LOCKED",
+  "origin": {
+    "type": "manual",
+    "text": "Supersedes inv_4eaaa886 (ADR-20261223-8c26, changes B.4 and D.9; accepted in design review P13-D, D06). Its test names exactly four hygiene rules, and Phase 13 adds two, service-boundaries and charts. Everything it checks for the four is kept word for word, and the two new ones get the same checks, on a repository of two services with charts. Strengthened after SeamSpec's reviewer read it (2026-12-23).",
+    "ref": "ADR-20261223-8c26"
+  },
+  "verification": {
+    "runner": "pytest",
+    "harness_path": ".seamspec/tests/test_inv_db08a94a.py",
+    "harness_sha256": "8764d8e3261dd16801e6da23db2dc5a9cd6a72254c586a600ddbfa84f68d3185",
+    "assertion_sha256": "fa4d610de89f83523bf0d085b3d06392568ec9a9f8619936045e1fe3809f6c20"
+  },
+  "adr_id": null,
+  "created_at": "2026-12-24T02:08:49.713023Z",
+  "approved_at": "2026-12-24T02:42:35.512549Z",
+  "approved_by": "Vamshidhar Pandrapagada <25401978+vamshidhar-pandrapagada@users.noreply.github.com>",
+  "superseded_by": null,
+  "status_reason": null,
+  "decided_via": "terminal",
+  "critical": false
+}

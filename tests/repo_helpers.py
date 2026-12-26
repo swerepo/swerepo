@@ -7,6 +7,10 @@ from pathlib import Path
 GIT = ["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.name=t"]
 TEST_EMAIL = "t@example.com"
 
+# what `uv init` and `cargo init` write
+UV = '[project]\nname = "{name}"\nversion = "0.1.0"\nrequires-python = ">=3.12"\ndependencies = []\n'
+CRATE = '[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2021"\n'
+
 
 def make(root: Path, files: dict[str, str]) -> Path:
     for name, text in files.items():

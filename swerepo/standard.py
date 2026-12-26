@@ -7,12 +7,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from swerepo.state import COMPONENTS
+from swerepo.state import COMPONENTS, OPT_IN
 
 STANDARD = 1
 
-# Checked when no `.swerepo.toml` says otherwise: all six (ADR-20261124-152d).
-DEFAULT_COMPONENTS = COMPONENTS
+# Checked when no `.swerepo.toml` says otherwise: all six (ADR-20261124-152d); never `deploy` (ADR-20261223-8c26).
+DEFAULT_COMPONENTS = tuple(c for c in COMPONENTS if c not in OPT_IN)
 
 # Spec §10's recommended order, one pull request per group; `check` suggests the first group with gaps.
 RECOMMENDED_ORDER = (("docs", "agents"), ("ci", "security"), ("seamspec",), ("github",))
@@ -43,6 +43,37 @@ RUNBOOKS = (
     "docs/agents/record-adr.md",
     "docs/agents/update-spec.md",
 )
+OBSERVABILITY = "docs/OBSERVABILITY.md"  # the telemetry contract, a starter (ADR-20261223-8c26, change C)
+TRACE_RUNBOOK = "docs/agents/debug-and-trace.md"  # with `[docs] observability` only
+
+
+def runbooks(observability: bool) -> tuple[str, ...]:
+    """The runbooks a repository has: debugging by trace only where it keeps the telemetry contract."""
+    return (*RUNBOOKS, TRACE_RUNBOOK) if observability else RUNBOOKS
+
+
+def telemetry_names(repository: str, projects: list[str]) -> dict[str, str]:
+    """Each project's `OTEL_SERVICE_NAME`: the last part of its folder, with the parts before it added while two would
+    share a name as written (`services/foo-bar` and `a/foo/bar`; Copilot on PR #64); the repository's name for the
+    root (`.`). Two whole paths that still read the same get a number. The charts use the same (review P13-D07)."""
+    parts = {project: [repository] if project == "." else project.split("/") for project in projects}
+    length = dict.fromkeys(parts, 1)
+    while True:
+        names = {project: "-".join(own[-length[project] :]) for project, own in parts.items()}
+        used = list(names.values())
+        longer = [p for p, name in names.items() if used.count(name) > 1 and length[p] < len(parts[p])]
+        if not longer:
+            break
+        for project in longer:
+            length[project] += 1
+    for project in sorted(names):
+        base, number = names[project], 2
+        while any(names[other] == names[project] for other in names if other < project):
+            names[project] = f"{base}-{number}"
+            number += 1
+    return names
+
+
 # Each editor's name, as init's plan and check's findings say it
 HOST_NAMES = {
     "claude": "Claude Code", "cursor": "Cursor", "vscode": "VS Code Copilot", "antigravity": "Antigravity",
@@ -63,13 +94,14 @@ COMMAND_DESCRIPTIONS = {
     "address-review": "Answer every review thread on the pull request, as the address-review runbook says",
     "record-adr": "Record a decision as an ADR, as the record-adr runbook says",
     "update-spec": "Update the spec for a change to behaviour, as the update-spec runbook says",
+    "debug-and-trace": "Find the cause of a failure across functions or services, as the debug-and-trace runbook says",
 }
 
 
-def editor_commands(hosts: list[str]) -> list[tuple[str, str, str]]:
+def editor_commands(hosts: list[str], observability: bool = False) -> list[tuple[str, str, str]]:
     """(host, runbook path, command path) for each chosen editor's command for each runbook, in the editors' order."""
     return [(host, runbook, EDITOR_COMMANDS[host].format(name=Path(runbook).stem))
-            for host in EDITOR_COMMANDS if host in hosts for runbook in RUNBOOKS]  # fmt: skip
+            for host in EDITOR_COMMANDS if host in hosts for runbook in runbooks(observability)]  # fmt: skip
 
 
 CI_WORKFLOW = ".github/workflows/swerepo-ci.yml"

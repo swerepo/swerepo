@@ -1,0 +1,25 @@
+# @@title@@: its starting values. An environment's own go in values-<environment>.yaml beside this file;
+# CI checks the chart with each. Never put a password or a key here: name a Secret instead.
+
+image:
+  repository: registry.example.com/@@chart@@ # change me: where your build pushes the image
+  tag: "0.1.0" # change me: one version, never latest
+
+schedule: "0 3 * * *" # change me: when it runs, in the cluster's time zone (03:00 each day)
+
+# A guess: measure a real run, then change.
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m # reaching it slows the job down
+    memory: 256Mi # reaching it restarts the job
+
+# /tmp is the only folder the job can write to. Files there are lost when it ends.
+tmp:
+  sizeLimit: 64Mi
+
+otel:
+  serviceName: @@service_name@@
+  endpoint: "" # the OpenTelemetry collector, such as http://collector:4318. Empty: nothing is exported

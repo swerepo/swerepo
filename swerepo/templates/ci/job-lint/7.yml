@@ -1,0 +1,5 @@
+@@comment@@  @@name@@:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+@@job_settings@@    steps:
+@@lint_steps@@

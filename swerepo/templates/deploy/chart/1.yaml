@@ -1,0 +1,5 @@
+apiVersion: v2
+name: @@chart@@
+description: @@title@@
+type: application
+version: 0.1.0 # the chart's own version: raise it when the chart changes

@@ -16,7 +16,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from swerepo import __version__, branches, ci, github, merge, privacy, rebuild, reminder, standard
+from swerepo import __version__, boundaries, branches, ci, deploy, github, merge, privacy, rebuild, reminder, standard
 from swerepo import seamspec_component as ssc
 from swerepo import spec as specs
 from swerepo.blocks import file_fingerprint, inside
@@ -24,7 +24,7 @@ from swerepo.commands import uv_run_tools
 from swerepo.detect import Detection, detect
 from swerepo.fingerprint import HASH, HTML, BlockError, comment_style, find_block, fingerprint
 from swerepo.render import TemplateError, TemplateStore, parse_id
-from swerepo.state import COMPONENTS, FILE_NAME, Record, State, StateError
+from swerepo.state import COMPONENTS, FILE_NAME, OPT_IN, Chart, Record, State, StateError
 
 OK, MISSING, CHANGED, OUTDATED, UNKNOWN, NOT_CHOSEN = "ok", "missing", "changed", "outdated", "unknown", "not-chosen"
 SYMBOL = {OK: "✓", MISSING: "✗", CHANGED: "~", OUTDATED: "↑", UNKNOWN: "?", NOT_CHOSEN: "–"}
@@ -307,6 +307,9 @@ def _docs(ctx: Context) -> list[Finding]:
     found.append(_spec(ctx))
     found.extend(_service_docs(ctx))
     found.extend(_grown_services(ctx))
+    found.extend(_boundaries(ctx))
+    if ctx.state is not None and ctx.state.observability:
+        found.append(_present(ctx, c, "docs.observability", standard.OBSERVABILITY))
 
     changelog = d.documents.get("changelog")
     if not changelog:
@@ -450,7 +453,8 @@ def _agents(ctx: Context) -> list[Finding]:
         else:
             found.append(_missing(c, "agents.gemini", "GEMINI.md missing or doesn't point to AGENTS.md", "GEMINI.md"))
     found.extend(_agents_tools(ctx))
-    absent = [path for path in standard.RUNBOOKS if not ctx.exists(path)]
+    observability = bool(ctx.state and ctx.state.observability)
+    absent = [path for path in standard.runbooks(observability) if not ctx.exists(path)]
     if absent:
         names = ", ".join(Path(p).name for p in absent)
         found.append(_missing(c, "agents.runbooks", f"docs/agents/ runbooks missing: {names}", "docs/agents"))
@@ -463,7 +467,7 @@ def _agents(ctx: Context) -> list[Finding]:
 def _editor_commands(ctx: Context, hosts: list[str]) -> list[Finding]:
     """The chosen editors' commands for the runbooks (v0.4): starter files, so only whether they exist, and never
     blocking, since a repository set up before v0.4 has none until `init` writes them (review P11-D07)."""
-    commands = standard.editor_commands(hosts)
+    commands = standard.editor_commands(hosts, bool(ctx.state and ctx.state.observability))
     if not commands:
         return []
     absent = [path for _, _, path in commands if not ctx.exists(path)]
@@ -1074,7 +1078,8 @@ def _grown_services(ctx: Context) -> list[Finding]:
     state = ctx.state
     if state is None or "docs" not in state.components or state.service_docs_recorded is not None:
         return []
-    python = _covered_below(ctx, state.projects_not_covered)  # Go and Rust too (ADR-20261208-4d3b)
+    # Go and Rust too (ADR-20261208-4d3b); a shared package has no docs of its own (ADR-20261223-8c26)
+    python = _covered_below(ctx, [*state.projects_not_covered, *state.projects_shared])
     if not python:
         return []
     projects = ",".join(dict.fromkeys([*state.projects_listed, *python]))
@@ -1083,6 +1088,42 @@ def _grown_services(ctx: Context) -> list[Finding]:
     message = (f"{', '.join(python)} {what}: {fix} gives each its own ADRs, spec and progress "
                "(swerepo init --only docs --no-service-docs if they share the root's)")  # fmt: skip
     return [_missing("docs", "docs.services", message, blocking=False, fix=fix)]
+
+
+def _boundaries(ctx: Context) -> list[Finding]:
+    """Rule 14 where files can tell: which listed project (or the root's) uses another's code, declared in a manifest
+    or a Go import (ADR-20261223-8c26, change B). A warning, never a failure: `hygiene/service-boundaries` is there for
+    a team that wants it enforced."""
+    c, state = "docs", ctx.state
+    if state is None:
+        return []
+    listed, shared = state.projects_listed, state.projects_shared
+    at_root = deploy.root_is_project(ctx.root, listed, ctx.detection.files)
+    projects = [*(["."] if at_root else []), *listed]
+    if len(projects) < 2:
+        return []
+    crossings = boundaries.crossings(ctx.root, projects, shared, ctx.detection.files)
+    if not crossings:
+        return [_ok(c, "docs.boundaries", f"no project uses another's code ({len(projects)} projects)"
+                                          if not shared else "projects use only shared packages' code")]  # fmt: skip
+    found = []
+    for project in dict.fromkeys(crossing.project for crossing in crossings):
+        own = [crossing for crossing in crossings if crossing.project == project]
+        others = ", ".join("the root's project" if x.other == "." else x.other for x in own)
+        name = "the root's project" if project == "." else project
+        if project in shared:
+            fix = f"move what {name} needs of {others} into a shared package"
+            message = f"{name} is a shared package, and uses {others} ({own[0].where})"
+        else:
+            fix = "move what they share into a shared package"
+            message = f"{name} uses the code of {others} ({own[0].where})"
+            record = [x.other for x in own if x.other != "."]
+            if record:
+                fix += f", or if {' and '.join(record)} is one, record it: swerepo init --shared "
+                fix += ",".join(dict.fromkeys([*shared, *record]))
+        item = "docs.boundaries" if project == "." else f"docs.boundaries.{project}"
+        found.append(_missing(c, item, f"{message}: {fix}", own[0].where, blocking=False, fix=fix))
+    return found
 
 
 def _seamspec_excluded(ctx: Context, linters: set[str]) -> Finding:
@@ -1769,13 +1810,14 @@ def _seamspec_rules(ctx: Context) -> list[Finding]:
         services = (ssc.indexed_services(ctx.root, list(ctx.state.service_adr_dirs().values()),
                                          ctx.state.own_service_adr_dirs()) if ctx.state else [])  # fmt: skip
         if rule.component not in chosen or (
-            status == "missing" and not ssc.applies(ctx.root, rule.name, adr_dir, services)
+            status == "missing" and not ssc.applies(ctx.root, rule.name, adr_dir, services, ctx.detection.files)
         ):
             continue  # no subject here yet: init wouldn't propose it either (review P7-F06)
         item, label = f"seamspec.hygiene.{rule.name}", f"hygiene/{rule.name}"
         listed = ctx.state.projects_listed if ctx.state else []
         older = ledger.older(rule) if status == "locked" else None
-        why = ssc.outgrown(ctx.root, rule.name, listed, services, older[2]) if older else None
+        shared = ctx.state.projects_shared if ctx.state and ctx.state.service_docs else []
+        why = ssc.outgrown(ctx.root, rule.name, listed, services, older[2], shared) if older else None
         if older and why and (older[1] is None or older[1].status == "PROPOSED"):  # PR #40; P11-D05; P12-D14
             then = (f"@{rule.version} ({older[1].id}) waiting for seamspec review to replace it" if older[1] else
                     f"swerepo init --only seamspec proposes @{rule.version} to replace it")  # fmt: skip
@@ -1984,6 +2026,79 @@ def _without_comments(text: str | None) -> str:
     return "\n".join(lines)
 
 
+def _charts_job(ctx: Context, charts: dict[str, Chart]) -> Finding:
+    """The `charts` job is in swerepo-ci.yml, `ci-ok` waits for it, and it checks each recorded chart as recorded."""
+    c, item, path = "deploy", "deploy.job", standard.CI_WORKFLOW
+    fix = "swerepo update --only ci,deploy"
+    text = ctx.read(path)
+    if text is None:
+        message = f"nothing checks the charts: {path} is missing"
+        return _missing(c, item, message, path, fix="swerepo init --only ci,deploy")
+    jobs = workflow_jobs(text)
+    if "charts" not in jobs:
+        return _missing(c, item, f"{path} has no charts job: nothing checks the charts ({fix})", path, fix=fix)
+    if "charts" not in jobs.get("ci-ok", []):
+        return _missing(
+            c, item, "ci-ok doesn't wait for charts: a broken chart wouldn't block a merge", path, fix=CI_OK
+        )
+    lines = {line.strip() for line in job_blocks(text)["charts"].splitlines()}
+    behind = [check.path for check in deploy.checks(charts) if check.line not in lines]
+    if behind:
+        message = f"the charts job doesn't check {', '.join(behind)} as {FILE_NAME} records ({fix})"
+        return _missing(c, item, message, path, fix=fix)
+    return _ok(c, item, "the charts job checks every chart", path)
+
+
+def _deploy(ctx: Context) -> list[Finding]:
+    """What is deployed with Helm (ADR-20261223-8c26, change D.7): each chart is there, every project is deployed or
+    recorded as not, and which charts' problems still only warn. A chart's content is the `charts` job's work."""
+    c, state = "deploy", ctx.state
+    charts = state.charts if state else {}
+    listed, shared = (state.projects_listed, state.projects_shared) if state else ([], [])
+    deployable = deploy.projects(ctx.root, listed, shared, ctx.detection.files)
+    found = []
+    for project, chart in charts.items():
+        item = "deploy.chart" if project == "." else f"deploy.chart.{project}"
+        name = deploy.named(project)
+        if why := deploy.problem(ctx.root, project, chart):
+            fix = f"correct its path under [deploy.charts] in {FILE_NAME}"
+            found.append(_missing(c, item, why, FILE_NAME, fix=fix))
+        elif project not in deployable:
+            fix = "swerepo init --only deploy"
+            message = f"{name} has a chart recorded, and isn't a listed project any more ({fix})"
+            found.append(_missing(c, item, message, chart.path, blocking=False, fix=fix))
+        elif missing := deploy.missing_files(ctx.root, chart):
+            fix = f"restore {', '.join(missing)}, or correct {name}'s entry under [deploy.charts] in {FILE_NAME}"
+            found.append(_missing(c, item, f"the chart of {name}: {', '.join(missing)} missing", missing[0], fix=fix))
+        else:
+            found.append(_ok(c, item, f"{chart.path} ({name}, {chart.kind})", f"{chart.path}/Chart.yaml"))
+    not_deployed = state.not_deployed if state else []
+    undecided = [p for p in deployable if p not in charts and p not in not_deployed]
+    if undecided:
+        fix = f"swerepo init --charts {','.join(undecided)} for those deployed"
+        message = (f"deployed or not? {', '.join(deploy.named(p) for p in undecided)}: {fix}, or add them to "
+                   f"not_deployed under [deploy] in {FILE_NAME}")  # fmt: skip
+        found.append(_missing(c, "deploy.undecided", message, FILE_NAME, blocking=False, fix=fix))
+    elif not charts:
+        found.append(_ok(c, "deploy.undecided", "every project is recorded as not deployed", FILE_NAME))
+    if charts:
+        found.append(_charts_job(ctx, charts))
+        # the job reads it, recorded or not (review P13-F02)
+        found.append(_present(ctx, c, "deploy.kube-linter", deploy.KUBE_LINTER, "kube-linter settings"))
+    lacking = [tool for tool in deploy.TOOLS if charts and ctx.local and shutil.which(tool) is None]
+    if lacking:
+        fix = f"install {' and '.join(lacking)}"
+        message = f"{' and '.join(lacking)} not on this machine's PATH: AGENTS.md's chart commands need {fix[8:]}"
+        found.append(_missing(c, "deploy.tools", message, blocking=False, fix=fix))
+    warning = [p for p, chart in charts.items() if not chart.enforce]
+    if warning:
+        fix = (f"once the charts job shows no problem, set enforce = true in {FILE_NAME}, then run swerepo update "
+               "--only ci,deploy")  # fmt: skip
+        message = f"chart problems only warn for {', '.join(deploy.named(p) for p in warning)}: {fix}"
+        found.append(_missing(c, "deploy.enforce", message, FILE_NAME, blocking=False, fix=fix))
+    return found
+
+
 CHECKERS = {
     "docs": _docs,
     "agents": _agents,
@@ -1991,6 +2106,7 @@ CHECKERS = {
     "security": _security,
     "github": _github,
     "seamspec": _seamspec,
+    "deploy": _deploy,
 }
 
 
@@ -2064,6 +2180,9 @@ def _applicable(store: TemplateStore, component: str, name: str, record: Record,
     versions = store.versions(component, name)
     if f"{component}/{name}" == "security/gitignore":
         return [v for v in versions if v <= ci.gitignore_version(ctx.detection)]
+    if f"{component}/{name}" == ci.PYPROJECT:  # @2 only where SWERepo started the project (ADR-20261223-8c26)
+        strict = (record.inputs or {}).get("dropped_errors") == "true"
+        return [v for v in versions if v <= ci.settings_version(strict)]
     if f"{component}/{name}" == ci.WORKFLOW and record.inputs is not None:
         try:
             newest = ci.workflow_version(rebuild.workflow_from(record.inputs))
@@ -2167,6 +2286,8 @@ def run_check(
         if component in exclude or (only is not None and component not in only):
             continue
         if component not in chosen and only is None:
+            if component in OPT_IN:  # not even "not chosen": nothing changes without it (ADR-20261223-8c26)
+                continue
             if component == "ci" and _rootless(ctx) and not ctx.exists(standard.CI_WORKFLOW):  # set up with 0.3
                 findings.append(_ci_never_written(ctx))
                 continue

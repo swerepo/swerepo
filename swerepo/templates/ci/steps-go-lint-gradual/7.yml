@@ -1,0 +1,37 @@
+      # Gradual lint (spec §6.3): only what this change touched is checked, so existing code isn't flagged all at once.
+      - name: gofmt on the changed files
+        id: changed
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -eu
+          if [ "$EVENT" = "pull_request" ]; then
+            base=$(git merge-base "origin/$BASE_REF" HEAD)
+          elif [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] \
+              && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            base=$BEFORE
+          elif git rev-parse -q --verify "HEAD~1^{commit}" >/dev/null; then
+            base=HEAD~1  # a new branch's first push
+          else
+            echo "No earlier commit to compare with: nothing to check."
+            exit 0
+          fi
+          git diff -z --name-only --relative --diff-filter=ACMR "$base" HEAD -- '*.go' > "$RUNNER_TEMP/changed"
+          if [ ! -s "$RUNNER_TEMP/changed" ]; then
+            echo "No Go files changed."
+            exit 0
+          fi
+          unformatted=$(xargs -0 gofmt -l -- < "$RUNNER_TEMP/changed")
+          if [ -n "$unformatted" ]; then
+            printf 'Not gofmt-formatted:\n%s\n' "$unformatted"
+            exit 1
+          fi
+          echo "base=$(git rev-parse "$base")" >> "$GITHUB_OUTPUT"
+      - if: steps.changed.outputs.base != ''
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a  # v9.3.0
+        with:
+          version: v2.15.0
+          working-directory: @@folder@@
+          args: --new-from-rev=${{ steps.changed.outputs.base }}

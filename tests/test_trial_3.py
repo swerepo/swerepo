@@ -9,7 +9,6 @@ import pytest
 from fake_gh import FakeGh
 from fake_seamspec import FakeSeamspec, no_seamspec
 from repo_helpers import commit, git_init, make
-from test_phase12_start import staged  # noqa: F401 (the fixture: starters without uv, go or cargo)
 from test_trial_p12 import ROOT_PROJECT, SERVICE, findings, run, services_only
 from typer.testing import CliRunner
 

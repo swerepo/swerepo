@@ -27,13 +27,16 @@ from swerepo.render import TEMPLATE_ID
 
 FILE_NAME = ".swerepo.toml"
 SUPPORTED_STANDARD = 1
-# Standard 1's six components (ADR-20261124-152d): no `openspec`, no `release`.
-COMPONENTS = ("docs", "agents", "ci", "security", "github", "seamspec")
+# Standard 1's six components (ADR-20261124-152d): no `openspec`, no `release`; and `deploy`, only when asked for
+# (ADR-20261223-8c26, change D).
+COMPONENTS = ("docs", "agents", "ci", "security", "github", "seamspec", "deploy")
+OPT_IN = ("deploy",)
+CHART_KINDS = ("service", "cron")  # `[deploy.charts."<project>"] kind`
 TYPECHECK_CHOICES = ("ty", "pyright", "mypy", "none")  # `[ci] typecheck` (ADR-20261207-7a95, change C)
 # `[github]`'s true-or-false settings; `copilot_advisory` from Phase 10 (review P10-D01 point 4)
 GITHUB_FLAGS = ("applied", "copilot_review", "copilot_review_on_push", "copilot_advisory")
 # The hygiene rules SWERepo proposes as SeamSpec rules (spec §6.8, ADR-20261124-cd64).
-HYGIENE_RULES = ("privacy", "adr-index", "changelog", "ci-tests")
+HYGIENE_RULES = ("privacy", "adr-index", "changelog", "ci-tests", "service-boundaries", "charts")
 # `[adopted]` keys that name a repository-relative path: two folders and the spec file (ADR-20261124-4d76).
 ADOPTED_PATHS = ("adr_dir", "progress_dir", "spec")
 # a listed project's own conventions, relative to the project (`[projects.adopted."<project>"]`, review P10-D03)
@@ -74,11 +77,27 @@ def check_path(path: object, *, key: str) -> str:
     return PurePosixPath(path).as_posix()
 
 
+def _project(value: object, *, key: str) -> str:
+    """A project's folder, or `.` for the root's."""
+    return "." if value == "." else check_path(value, key=key)
+
+
 def _version(value: str, *, key: str) -> Version:
     try:
         return Version(value)
     except InvalidVersion as error:
         raise StateError(f"{key}: {value!r} is not a version") from error
+
+
+@dataclass(frozen=True)
+class Chart:
+    """A deployed project's Helm chart (`[deploy.charts."<project>"]`, ADR-20261223-8c26): its folder, `service` or
+    `cron`, whether its problems fail CI (`enforce`), and values files kept outside it."""
+
+    path: str
+    kind: str = "service"
+    enforce: bool = False
+    values: tuple[str, ...] = ()
 
 
 class State:
@@ -188,6 +207,20 @@ class State:
         return [] if projects is None else [str(p) for p in projects.get("listed", [])]
 
     @property
+    def projects_shared(self) -> list[str]:
+        """The listed projects any other may use (`[projects] shared`, `--shared`): packages, with CI jobs but no
+        ADRs, spec or progress of their own (ADR-20261223-8c26). One no longer listed doesn't count."""
+        projects = self.doc.get("projects")
+        shared = [] if projects is None else [str(p) for p in projects.get("shared", [])]
+        return [p for p in self.projects_listed if p in shared]
+
+    @property
+    def services_listed(self) -> list[str]:
+        """The listed projects that aren't shared packages."""
+        shared = self.projects_shared
+        return [p for p in self.projects_listed if p not in shared]
+
+    @property
     def project_inputs(self) -> dict[str, dict[str, Any]]:
         """What each listed project's CI jobs were rendered from (`[projects.inputs."<folder>"]`: python, install,
         lint, linters), so `update` can rebuild them (review: Copilot on PR #8)."""
@@ -229,7 +262,7 @@ class State:
         if not self.service_docs:
             return {}
         adopted = self.project_adopted
-        return {p: f"{p}/{adopted.get(p, {}).get('adr_dir') or 'docs/adr'}" for p in self.projects_listed}
+        return {p: f"{p}/{adopted.get(p, {}).get('adr_dir') or 'docs/adr'}" for p in self.services_listed}
 
     def own_service_adr_dirs(self) -> set[str]:
         """The listed projects' ADR folders that are their own (`[projects.adopted."<project>"] adr_dir`),
@@ -352,6 +385,66 @@ class State:
         table["changelog"] = "fragments" if on else "file"
 
     @property
+    def observability(self) -> bool | None:
+        """`[docs] observability`: the telemetry contract and the debugging runbook (ADR-20261223-8c26, change C);
+        None until someone says."""
+        table = self.doc.get("docs")
+        value = table.get("observability") if table is not None else None
+        return value if isinstance(value, bool) else None
+
+    def set_observability(self, on: bool) -> None:
+        self._table("docs")["observability"] = bool(on)
+
+    @property
+    def charts(self) -> dict[str, Chart]:
+        """The deployed projects' charts, by project (`.` for the root's). One recorded by hand without `enforce`
+        warns first, as an adopted one does."""
+        deploy = self.doc.get("deploy")
+        charts = deploy.get("charts") if deploy is not None else None
+        return {} if charts is None else {
+            str(project): Chart(str(entry["path"]), str(entry.get("kind", CHART_KINDS[0])),
+                                bool(entry.get("enforce", False)), tuple(str(v) for v in entry.get("values", [])))
+            for project, entry in charts.unwrap().items()
+        }  # fmt: skip
+
+    @property
+    def not_deployed(self) -> list[str]:
+        """The projects recorded as not deployed with Helm (`[deploy] not_deployed`)."""
+        deploy = self.doc.get("deploy")
+        return [] if deploy is None else [str(p) for p in deploy.get("not_deployed", [])]
+
+    def set_deploy(self, charts: dict[str, Chart], not_deployed: list[str]) -> None:
+        """Record the deployed projects' charts and those not deployed. An entry that doesn't change stays as it is
+        written, a person's comments included."""
+        deploy = self._table("deploy")
+        if self.not_deployed != not_deployed or "not_deployed" not in deploy:
+            array = tomlkit.array()
+            array.extend(_project(p, key="deploy.not_deployed") for p in not_deployed)
+            deploy["not_deployed"] = array
+        before = self.charts
+        if not charts and not before:
+            return
+        if "charts" not in deploy:
+            deploy["charts"] = tomlkit.table(is_super_table=True)
+        table = deploy["charts"]
+        for project in [p for p in before if p not in charts]:
+            table.remove(project)
+        for project, chart in charts.items():
+            if before.get(project) == chart:
+                continue
+            if project not in table:
+                table[_project(project, key="deploy.charts")] = tomlkit.table()
+            entry = table[project]
+            entry["path"], entry["kind"] = check_path(chart.path, key="deploy.charts.path"), chart.kind
+            entry["enforce"] = chart.enforce
+            if chart.values:
+                array = tomlkit.array()
+                array.extend(check_path(v, key="deploy.charts.values") for v in chart.values)
+                entry["values"] = array
+            else:  # none any more: a list left there would still be asked for (Copilot on PR #64)
+                entry.pop("values", None)
+
+    @property
     def skip_progress_label(self) -> str | None:
         """`[pr] skip_progress_label`: a pull request with this label needs no progress entry; blank means unset
         (review P11-D04)."""
@@ -457,6 +550,17 @@ class State:
         array = tomlkit.array()
         array.extend(check_path(folder, key="projects.listed") for folder in folders)
         self._table("projects")["listed"] = array
+
+    def set_projects_shared(self, folders: list[str]) -> None:
+        """Record the listed projects any other may use (`[projects] shared`); none removes the key."""
+        _text_list(folders, key="projects.shared")
+        table = self._table("projects")
+        if not folders:
+            table.pop("shared", None)
+            return
+        array = tomlkit.array()
+        array.extend(check_path(folder, key="projects.shared") for folder in folders)
+        table["shared"] = array
 
     def set_services_folder(self, folder: str) -> None:
         """Record where services go (`[projects] services_folder`): `.`, or a folder inside the repository."""
@@ -709,7 +813,7 @@ def _validate(doc: TOMLDocument, running: str = __version__) -> None:
     for folder, values in inputs.items():
         check_path(folder, key="projects.inputs")
         _check_project_inputs(folder, values)
-    for key in ("ignore", "listed", "not_covered"):
+    for key in ("ignore", "listed", "shared", "not_covered"):
         folders = projects.get(key, [])
         if not isinstance(folders, list):
             raise StateError(f"projects.{key}: must be a list of folders")
@@ -776,11 +880,44 @@ def _validate(doc: TOMLDocument, running: str = __version__) -> None:
     if "changelog" in docs_table and not (isinstance(docs_table["changelog"], str) if newer
                                           else docs_table["changelog"] in ("file", "fragments")):  # fmt: skip
         raise StateError('docs.changelog: "file" or "fragments"')
+    if "observability" in docs_table and not isinstance(docs_table["observability"], bool):
+        raise StateError("docs.observability: must be true or false")
+    _check_deploy(data.get("deploy", {}), newer=newer)
     tools = data.get("tools", {})
     if not isinstance(tools, dict):
         raise StateError("tools: must be a table of versions")
     for name, version in tools.items():
         _check_tool(name, version)
+
+
+def _check_deploy(deploy: Any, *, newer: bool) -> None:
+    """`[deploy]` (ADR-20261223-8c26, change D). A newer SWERepo may know more kinds: still loads."""
+    if not isinstance(deploy, dict):
+        raise StateError("deploy: must be a table")
+    _text_list(deploy.get("not_deployed", []), key="deploy.not_deployed")
+    for project in deploy.get("not_deployed", []):
+        _project(project, key="deploy.not_deployed")
+    charts = deploy.get("charts", {})
+    if not isinstance(charts, dict):
+        raise StateError("deploy.charts: must be a table of projects")
+    for project, entry in charts.items():
+        key = f"deploy.charts.{_project(project, key='deploy.charts')}"
+        if not isinstance(entry, dict):
+            raise StateError(f"{key}: must be a table with path, kind and enforce")
+        if "path" not in entry:
+            raise StateError(f"{key}.path: the chart's folder is missing")
+        check_path(entry["path"], key=f"{key}.path")
+        kind = entry.get("kind", CHART_KINDS[0])
+        if not isinstance(kind, str) or (kind not in CHART_KINDS and not newer):
+            raise StateError(f"{key}.kind: one of {', '.join(CHART_KINDS)}")
+        if not isinstance(entry.get("enforce", False), bool):
+            raise StateError(f"{key}.enforce: must be true or false")
+        _text_list(entry.get("values", []), key=f"{key}.values")
+        for path in entry.get("values", []):
+            check_path(path, key=f"{key}.values")
+    both = sorted(set(charts) & set(deploy.get("not_deployed", [])))
+    if both:
+        raise StateError(f"deploy: {', '.join(both)} has a chart and is recorded as not deployed")
 
 
 # A tool's version (or a word such as "absent"): written into workflow commands, so one plain word only (P4-F03).

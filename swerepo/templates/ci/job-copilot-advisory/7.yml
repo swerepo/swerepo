@@ -1,0 +1,85 @@
+  # Copilot's review is advisory here (review P10-D, change E; ADR-20261204-8a90 point 6): no rule requires it, since
+  # each person's own Copilot reviews their pull requests, and a person without Copilot credits gets none. The job
+  # waits only while a review of the latest commit is coming (Copilot requested, or its review pending), asked every
+  # 30 seconds for up to 20 minutes, and passes when it is in. It never fails for a missing review: it passes with a
+  # warning on the pull request. Resolved threads stay required, so comments that do come are answered.
+  copilot-review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      pull-requests: read
+    steps:
+      - name: wait for Copilot's review while one is coming
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ "${DRAFT:-false}" = "true" ]; then
+            echo "A draft: this job runs again once it is marked ready for review."
+            exit 1
+          fi
+          if [ "${AUTHOR:-}" = "dependabot[bot]" ]; then
+            echo "Opened by Dependabot: no Copilot review comes for it, and none is needed here."
+            exit 0
+          fi
+          case "${HEAD_SHA:-}" in
+            "" | *[!0-9a-f]*)
+              echo "GitHub gave no head commit SWERepo can read: can't tell which commit Copilot would review."
+              exit 1
+              ;;
+          esac
+          # Whether Copilot is among the requested reviewers: GraphQL names it, REST never does (ADR-20261126-c228).
+          # A failed read says nothing either way.
+          query='query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
+            pullRequest(number: $number) { reviewRequests(first: 100) { nodes { requestedReviewer {
+            __typename ... on Bot { login } } } } } } }'
+          rechecked=0
+          for attempt in $(seq 1 40); do
+            # Copilot's reviews: their state and commit, on any page of the list. Advisory: a failed read never fails
+            # the job, it shows no review
+            reviews=$(gh api "repos/$REPOSITORY/pulls/$NUMBER/reviews" --paginate \
+              --jq '.[] | select(.user.login == "copilot-pull-request-reviewer[bot]") | "\(.state) \(.commit_id)"') \
+              || reviews=""
+            # grep reads every line (>/dev/null, never -q): with pipefail, -q stopping early ends the writer with
+            # SIGPIPE on a long list, and a match would read as none (PR #40 review)
+            if printf '%s\n' "$reviews" | grep -v '^PENDING ' | grep " $HEAD_SHA\$" >/dev/null; then
+              echo "Copilot has reviewed the latest commit (${HEAD_SHA:0:7})."
+              exit 0
+            fi
+            asked=$(gh api graphql -f query="$query" -f owner="${REPOSITORY%%/*}" -f name="${REPOSITORY#*/}" \
+              -F number="$NUMBER" --jq '[.data.repository.pullRequest.reviewRequests.nodes[].requestedReviewer
+              | select(.__typename == "Bot" and .login == "copilot-pull-request-reviewer")] | length' \
+              2>/dev/null) || asked=""
+            if [ "${asked:-0}" != "0" ] || printf '%s\n' "$reviews" | grep '^PENDING ' >/dev/null; then
+              echo "Copilot's review of the latest commit is coming: waiting ($attempt of 40)."
+              sleep 30
+              continue
+            fi
+            if [ "$rechecked" -eq 0 ]; then
+              # Actions can start before GitHub requests Copilot: look once more before deciding (P10-D04 point 1)
+              rechecked=1
+              echo "No Copilot review requested yet: looking once more in 30 seconds."
+              sleep 30
+              continue
+            fi
+            if printf '%s\n' "$reviews" | grep -v '^PENDING \|^$' >/dev/null; then
+              echo "::warning title=SWERepo::Copilot reviewed an earlier commit, not the latest one. Copilot's review is advisory here: it can merge without one."
+              echo "Copilot reviewed an earlier commit of this pull request; no review of the latest one is coming."
+              echo "To ask for it: gh pr edit $NUMBER --add-reviewer @copilot, then re-run this job."
+              exit 0
+            fi
+            echo "::warning title=SWERepo::No Copilot review is coming for this pull request. Copilot's review is advisory here (each person's own Copilot): it can merge without one."
+            echo "No Copilot review is coming for this pull request: Copilot's review is advisory here, so it can merge"
+            echo "without one. To ask for it: gh pr edit $NUMBER --add-reviewer @copilot, then re-run this job."
+            exit 0
+          done
+          echo "::warning title=SWERepo::Copilot's review didn't arrive within 20 minutes. Copilot's review is advisory here: it can merge without one."
+          echo "Copilot's review didn't arrive within 20 minutes. It is advisory here, so this pull request can merge"
+          echo "without it; re-run this job once it is in to see it counted."
+          exit 0

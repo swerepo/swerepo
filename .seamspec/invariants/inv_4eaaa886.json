@@ -10,7 +10,7 @@
     ],
     "tags": []
   },
-  "status": "LOCKED",
+  "status": "SUPERSEDED",
   "origin": {
     "type": "manual",
     "text": "ADR-20261124-cd64 point 5 and spec §6.8: the hygiene rule tests run in the target repository, so they use only the standard library and pytest, ship ruff-clean (a locked test can't be tidied afterwards), and pass on what init sets up. Step-level and policy-path cases from Gemini's Phase 7 review (P7-F04, P7-F05); exit codes, each file alone, the unmodified layout, the folded block, and ci-ok still failing when a job fails after SeamSpec's reviewer.",
@@ -18,7 +18,7 @@
   },
   "verification": {
     "runner": "pytest",
-    "harness_path": ".seamspec/tests/test_inv_4eaaa886.py",
+    "harness_path": ".seamspec/retired/inv_4eaaa886/test_inv_4eaaa886.py",
     "harness_sha256": "985532288912b1a0ba2ae5755123a7acc1bf965bfd85e1a2d7891a725d0f7904",
     "assertion_sha256": "0d9185de57bef3b2085624b5f1be77f309d272584552446569e574a7a696751a"
   },
@@ -26,8 +26,8 @@
   "created_at": "2026-11-24T23:10:24.512946Z",
   "approved_at": "2026-11-25T01:49:16.821347Z",
   "approved_by": "Vamshidhar Pandrapagada <25401978+vamshidhar-pandrapagada@users.noreply.github.com>",
-  "superseded_by": null,
-  "status_reason": null,
+  "superseded_by": "inv_db08a94a",
+  "status_reason": "Its test names exactly four hygiene rules, and Phase 13 adds two (service-boundaries and charts, ADR-20261223-8c26, design review P13-D06). The replacement keeps every check for the four and adds the same checks for the two new ones.",
   "decided_via": "terminal",
   "critical": false
 }

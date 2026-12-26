@@ -15,7 +15,6 @@ from pathlib import Path
 import pytest
 from fake_seamspec import FakeSeamspec
 from repo_helpers import commit, git_init, make
-from test_phase12_start import staged  # noqa: F401 (the fixture: starters without uv, go or cargo; review P12-T02)
 from typer.testing import CliRunner
 
 from swerepo import cli as cli_module

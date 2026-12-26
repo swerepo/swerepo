@@ -1,0 +1,36 @@
+{
+  "schema_version": "1",
+  "id": "inv_15cd3b49",
+  "title": "The charts job fails on an enforced chart without limits, probes or a non-root user",
+  "assertion": "In the repository `swerepo init --yes --only ci,deploy --projects --charts services/api,services/nightly=cron` sets up, the `charts` job's check step, run as written with bash and jq on stand-ins for Helm, kubeconform and kube-linter (kube-linter's does only what the `.github/swerepo/kube-linter.yaml` SWERepo writes says: the checks it includes, and how strict its CPU and memory settings are), passes when both charts have CPU and memory requests and limits, a liveness and a readiness probe and a non-root user. It exits 1 with an `::error` when any one of these is missing from the service's chart, or only with its `values-prod.yaml`, and when a request, a limit or the non-root user is missing from the scheduled job's; a scheduled job needs no probes. A chart recorded with `enforce = false`, as one that was there before SWERepo is, gets a `::warning` instead and the job passes. `ci-ok` needs the `charts` job.",
+  "scope": {
+    "paths": [
+      "swerepo/templates/ci/job-charts/",
+      "swerepo/templates/deploy/kube-linter/",
+      "swerepo/ci.py",
+      "swerepo/deploy.py",
+      "swerepo/init.py"
+    ],
+    "tags": []
+  },
+  "status": "LOCKED",
+  "origin": {
+    "type": "manual",
+    "text": "ADR-20261223-8c26, changes D.2 and D.5, from the rules table of design review P13-D. The owner accepted the design on 2026-12-23. The real Helm, kubeconform and kube-linter run in tests/test_phase13_charts_job.py where they are installed, since a locked rule can't rely on them. Strengthened after SeamSpec's reviewer read it (2026-12-23).",
+    "ref": "ADR-20261223-8c26"
+  },
+  "verification": {
+    "runner": "pytest",
+    "harness_path": ".seamspec/tests/test_inv_15cd3b49.py",
+    "harness_sha256": "7d6a226b1f4e15b1371cf6af654935472cdd66d4c4af862ab9b78bc5cb07abec",
+    "assertion_sha256": "6035136bad59aa7b1fb3d43a19682d7e0fed6cbf32ae5efe19b2c461186b2cdf"
+  },
+  "adr_id": null,
+  "created_at": "2026-12-24T02:08:50.203324Z",
+  "approved_at": "2026-12-24T02:43:50.936529Z",
+  "approved_by": "Vamshidhar Pandrapagada <25401978+vamshidhar-pandrapagada@users.noreply.github.com>",
+  "superseded_by": null,
+  "status_reason": null,
+  "decided_via": "terminal",
+  "critical": false
+}

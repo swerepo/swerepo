@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from swerepo import __version__, branches, ci, github, merge, privacy, rebuild, standard
+from swerepo import __version__, branches, ci, deploy, github, merge, privacy, rebuild, standard
 from swerepo import seamspec_component as ssc
 from swerepo import spec as specs
 from swerepo.adr import AdrError, list_adrs, with_index
@@ -39,7 +39,7 @@ from swerepo.commands import commands, make_targets, uv_run_tools
 from swerepo.detect import KNOWN_PYTHONS, Detection, adr_dirs_in, detect
 from swerepo.fingerprint import HTML, BlockError, comment_style, find_block, fingerprint
 from swerepo.render import TemplateError, TemplateStore, parse_id
-from swerepo.state import COMPONENTS, FILE_NAME, TYPECHECK_CHOICES, Record, State, StateError
+from swerepo.state import COMPONENTS, FILE_NAME, OPT_IN, TYPECHECK_CHOICES, Chart, Record, State, StateError
 
 HOSTS = ("claude", "cursor", "vscode", "antigravity", "gemini")
 HOST_NAMES = standard.HOST_NAMES  # shared with check (review P11-F09)
@@ -91,6 +91,18 @@ class Action:
 
 
 @dataclass
+class _Deploy:
+    """The projects deployed with Helm after this run (ADR-20261223-8c26, change D)."""
+
+    charts: dict[str, Chart]
+    not_deployed: list[str]
+    starters: list[str] = field(default_factory=list)  # projects whose chart SWERepo writes in this run
+    actions: list[Action] = field(default_factory=list)
+    ask: dict[str, tuple[str, deploy.Found]] = field(default_factory=dict)  # `Plan.deploy_ask`
+    undecided: list[str] = field(default_factory=list)  # neither deployed nor recorded as not
+
+
+@dataclass
 class Plan:
     folder: str
     components: list[str]
@@ -127,6 +139,12 @@ class Plan:
     service_docs_question: bool = False  # asked in a terminal: --projects lists two or more, nothing given or recorded
     service_adopt: dict[str, str] = field(default_factory=dict)  # a project's own spec to record, relative to it
     service_adopt_adr: dict[str, str] = field(default_factory=dict)  # its own ADR folder, likewise (P10-F02)
+    observability: bool | None = None  # to record as `[docs] observability` (ADR-20261223-8c26, change C)
+    # what the deploy component records, and in a terminal the projects to ask about: (the kind Enter takes, the
+    # charts each could have) (ADR-20261223-8c26, change D)
+    deploy: _Deploy | None = None
+    deploy_ask: dict[str, tuple[str, deploy.Found]] = field(default_factory=dict)
+    projects_shared: list[str] | None = None  # to record as `[projects] shared` (ADR-20261223-8c26, change B)
     projects_listed: list[str] | None = None  # --projects, recorded as `[projects] listed` whichever component runs
     # GitHub's first refusal, in plain words (`github.Explained`, review P10-D02, P10-D09): read when the plan was made,
     # or a write in this run. `github_stopped`: the run sent no more GitHub writes after it
@@ -254,9 +272,37 @@ def _go_module_name(root: Path) -> str:
     for line in text.splitlines():
         words = line.split("//", 1)[0].split()
         if len(words) == 2 and words[0] == "module":
-            name = words[1].strip('"`').rstrip("/").rsplit("/", 1)[-1]
-            return name if re.fullmatch(r"[A-Za-z0-9._-]+", name) else ""
+            return _last_of_module(words[1].strip('"`'))
     return ""
+
+
+def _last_of_module(module: str) -> str:
+    name = module.rstrip("/").rsplit("/", 1)[-1]
+    return name if re.fullmatch(r"[A-Za-z0-9._-]+", name) else ""
+
+
+def check_chart_places(root: Path, started: dict[str, tuple[str, str | None]], charts: dict[str, str],
+                       listed: list[str], shared: list[str]) -> None:  # fmt: skip
+    """`_deploy_choice`'s refusal of a starter chart, for projects not there yet: `started` has each one's name and
+    Go module, `listed` the projects once they are. Found as it finds them: a project's own chart is adopted."""
+    try:
+        state = State.load(root)
+    except StateError:
+        return  # the plan made before anything starts says it
+    files = detect(root).files
+    deployable = deploy.projects(root, listed, shared, files)
+    repository = _project_name(root)
+    if "." in started:
+        name, module = started["."]
+        deployable = list(dict.fromkeys([".", *deployable]))
+        repository = (_last_of_module(module) if module else name) or root.name
+    recorded = state.charts if state else {}
+    found = deploy.find(deploy.chart_folders(root, files), deployable, repository, [c.path for c in recorded.values()])
+    for project in charts:
+        if project not in started or project in recorded or found[project].one or found[project].unclear:
+            continue
+        if why := deploy.in_the_way(root, project):
+            raise UsageError(why)
 
 
 def _code(items: list[str]) -> str:
@@ -355,6 +401,14 @@ def with_typecheck(listed: str, runs: list[str]) -> str:
     return "\n".join([*lines[:at], f"- Type check: {_code(runs)}", *lines[at:]])
 
 
+def with_charts(listed: str, charts: dict[str, Chart]) -> str:
+    """AGENTS.md's commands with a line for each chart before the check of the standard (ADR-20261223-8c26)."""
+    lines = listed.splitlines()
+    at = next((i for i, line in enumerate(lines) if line.startswith("- Check the standard")), len(lines))
+    found = [f"- Chart `{path}`: {_code(runs)}" for path, runs in deploy.commands(charts)]
+    return "\n".join([*lines[:at], *found, *lines[at:]])
+
+
 def root_project(root: Path, detection: Detection) -> bool:
     """Whether the repository's root is a Python project of its own, or has a Makefile whose targets the commands
     use: a root `Cargo.toml` or `package.json` isn't one (review P10-T02)."""
@@ -408,14 +462,17 @@ def _project_commands(
 # --- planning -----------------------------------------------------------------------------------------
 
 
-def resolve_components(only: list[str] | None, skip: list[str] | tuple[str, ...] = ()) -> list[str]:
-    """The components this run is about: `only`, or every component; minus `skip`. Wrong names are usage errors."""
+def resolve_components(
+    only: list[str] | None, skip: list[str] | tuple[str, ...] = (), recorded: list[str] | tuple[str, ...] = ()
+) -> list[str]:
+    """The components this run is about: `only`, or every component; minus `skip`. An opt-in one (`deploy`) counts
+    among "every" once it is `recorded` (ADR-20261223-8c26). Wrong names are usage errors."""
     unknown = [c for c in [*(only or []), *skip] if c not in COMPONENTS]
     if unknown:
         raise UsageError(f"unknown component {', '.join(unknown)} (known: {', '.join(COMPONENTS)})")
     if only is not None and not only:
         raise UsageError(f"--only needs at least one component (known: {', '.join(COMPONENTS)})")
-    chosen = list(only) if only is not None else list(COMPONENTS)
+    chosen = list(only) if only is not None else [c for c in COMPONENTS if c not in OPT_IN or c in recorded]
     return [c for c in COMPONENTS if c in chosen and c not in skip]
 
 
@@ -446,11 +503,23 @@ class _Context:
     protected_given: bool = False
     skip: list[str] = field(default_factory=list)  # the components left out on the command line (`--no-…`; P9-D13)
     listed: list[str] = field(default_factory=list)  # the listed projects: given in this run, else recorded (Phase 10)
+    shared: list[str] = field(default_factory=list)  # those of them any project may use (`--shared`, Phase 13)
     service_docs_given: bool = False  # --service-docs or its --no-: the agents' files say where decisions go (Phase 10)
     projects_changed: bool = False  # --projects lists others than recorded: the commands move with them (P10-T03)
     typecheck: str | None = None  # --typecheck given in this run (ADR-20261207-7a95, change C)
     typecheck_enforce: bool = False  # --typecheck-enforce: the type check fails the job (review P11-D01)
     changelog_fragments: bool = False  # given or recorded: changelog.d/ and its README (change E)
+    observability: bool = False  # given or recorded: docs/OBSERVABILITY.md and the debugging runbook (Phase 13)
+    observability_changed: bool = False  # given, and not what was recorded: the agents' files move with it
+    started: list[str] = field(default_factory=list)  # the projects SWERepo started in this run
+    # the deployed projects' charts after this run, whether that changes what the agents' files say, whether the
+    # component runs, and `--helm` (ADR-20261223-8c26, change D)
+    charts: dict[str, Chart] = field(default_factory=dict)
+    charts_changed: bool = False
+    undecided: list[str] = field(default_factory=list)  # the projects neither deployed nor recorded as not
+    deploying: bool = False
+    charts_update: bool = False  # an update brought ci along: the chart tools' pins move, and nothing else of ci
+    helm: str | None = None
     changelog_fragments_given: bool = False  # --changelog-fragments or its --no-: the agents' files say so (P11-F03)
 
     def exists(self, path: str) -> bool:
@@ -863,9 +932,38 @@ def _docs(
     actions.append(_spec(ctx, found_spec, services or []))
     if ctx.changelog_fragments:  # change E: what the folder is for, and it stays in git (review P11-D06 point 2)
         actions.append(_starter(ctx, c, "changelog.d/README.md", "docs/changelog-fragments", ctx.values))
+    if ctx.observability:  # the team's from then on (ADR-20261223-8c26, change C)
+        actions.append(_starter(ctx, c, standard.OBSERVABILITY, "docs/observability", _telemetry(ctx)))
     if not d.documents.get("license"):
         actions.append(Action(c, NOTE, None, "no LICENSE: init never picks one; add the license you choose"))
     return actions
+
+
+# OpenTelemetry's own status per language (opentelemetry.io, 2026-12-23), with where to start
+TELEMETRY_LANGUAGES = {
+    "python": "| Python | stable | stable | development | [Python](https://opentelemetry.io/docs/languages/python/) |",
+    "go": "| Go | stable | stable | stable | [Go](https://opentelemetry.io/docs/languages/go/) |",
+    "rust": "| Rust | beta | stable | stable | [Rust](https://opentelemetry.io/docs/languages/rust/) |",
+}
+
+
+def _telemetry_names(ctx: _Context) -> dict[str, str]:
+    """Each project's `OTEL_SERVICE_NAME`, the same in `docs/OBSERVABILITY.md` and in its chart (review P13-D07)."""
+    projects = [p for p in ctx.listed if p not in ctx.shared]
+    if deploy.root_is_project(ctx.root, ctx.listed, ctx.detection.files):
+        projects.insert(0, ".")
+    return standard.telemetry_names(ctx.values["project"], projects)
+
+
+def _telemetry(ctx: _Context) -> dict[str, str]:
+    """`docs/OBSERVABILITY.md`'s values: the languages here, and each project's `OTEL_SERVICE_NAME`."""
+    names = _telemetry_names(ctx)
+    projects = list(names)
+    kinds = {ci.stack_of(ctx.root, project) for project in projects}
+    languages = [row for kind, row in TELEMETRY_LANGUAGES.items() if kind in kinds]
+    listed = [f"- `{name}`: {'the root' if project == '.' else f'`{project}`'}" for project, name in names.items()]
+    return {**ctx.values, "languages": "\n".join(languages or TELEMETRY_LANGUAGES.values()),
+            "names": "\n".join(listed) or "- (service name): (its folder)"}  # fmt: skip
 
 
 def _project_adr_dir(ctx: _Context, project: str) -> tuple[str, bool]:
@@ -898,14 +996,16 @@ def _services(ctx: _Context, services: list[str]) -> str:
     """The system spec's list of services, each linked to its own spec, then each other project found (another
     language's, which SWERepo doesn't list yet: the services trial), unlinked."""
     lines = []
+    shared = [f"- `{project}` (shared package): (what it holds, in one line)" for project in ctx.shared]
     for project in services:
         found = _project_spec(ctx, project)
         lines.append(f"- [`{project}`]({project}/{found.path or specs.DEFAULT}): (what it does, in one line)")
     for project in ctx.detection.projects:
         member = project.kind == "rust" and ci.cargo_workspace(ctx.root, project.path)  # its workspace's (P12-D10)
-        if project.path != "." and project.path not in services and project.kind != "python" and not member:
-            lines.append(f"- `{project.path}` ({project.kind}): (what it does, in one line)")
-    return "\n".join(lines)
+        if project.path in (".", *services, *ctx.shared) or project.kind == "python" or member:
+            continue
+        lines.append(f"- `{project.path}` ({project.kind}): (what it does, in one line)")
+    return "\n".join([*lines, *shared])
 
 
 SETTING_UP = "Setting up the SWERepo standard (`swerepo init`)."  # the root's first Now (docs/progress-index@1)
@@ -999,20 +1099,34 @@ def _agents(ctx: _Context, hosts: list[str]) -> list[Action]:
     # ... and the type check and changelog fragments they name, when given (review P11-F03)
     asked = (ctx.protected_given or ctx.service_docs_given or ctx.projects_changed or ctx.typecheck is not None
              or ctx.changelog_fragments_given)  # fmt: skip
-    actions = [_rewrite_block_if_asked(ctx, block, _latest(ctx, "agents/block"), asked)]
+    moved = asked or ctx.observability_changed or ctx.charts_changed  # the runbooks there are, the charts' commands
+    actions = [_rewrite_block_if_asked(ctx, block, _latest(ctx, "agents/block"), moved)]
     if standard.editor_chosen("CLAUDE.md", hosts):
         actions.append(_managed_block(ctx, c, "CLAUDE.md", "agents/claude"))
     if standard.editor_chosen("GEMINI.md", hosts):
         actions.append(_managed_block(ctx, c, "GEMINI.md", "agents/gemini"))
-    for path in standard.RUNBOOKS:
+    for path in standard.runbooks(ctx.observability):
         template = f"agents/{Path(path).stem}"
         action = _managed_file(ctx, c, path, template)
         actions.append(_rewrite_if_asked(ctx, action, _latest(ctx, template), asked))
-    for host, runbook, path in standard.editor_commands(hosts):  # starter files: written when missing, never changed
+    for host, runbook, path in standard.editor_commands(
+        hosts, ctx.observability
+    ):  # starter files: written when missing, never changed
         name = Path(runbook).stem  # (review P11-D07)
         values = {"name": name, "runbook": runbook, "description": standard.COMMAND_DESCRIPTIONS[name]}
         actions.append(_starter(ctx, c, path, f"agents/command-{host}", values))
     return actions
+
+
+def _agents_along(ctx: _Context, hosts: list[str]) -> list[Action]:
+    """What the agents component has to change when it isn't asked for itself, and nothing else of its own: the block,
+    for a new `--observability` answer or other charts, and for the first the debugging runbook with its commands
+    (review P13-D09)."""
+    mine = {"AGENTS.md"}
+    if ctx.observability_changed:
+        commands = standard.editor_commands(hosts, True)
+        mine |= {standard.TRACE_RUNBOOK, *(path for _, book, path in commands if book == standard.TRACE_RUNBOOK)}
+    return [a for a in _agents(dataclasses.replace(ctx, update=False), hosts) if a.path in mine]
 
 
 def _service_wording(on: bool, spec: str) -> dict[str, str]:
@@ -1031,6 +1145,25 @@ def _service_wording(on: bool, spec: str) -> dict[str, str]:
                       '(`swerepo adr new --scope <service> "Title"`); one that crosses services stays here.'),
         "spec_where": (" A change inside one listed service updates that service's own spec; one that crosses "
                        f"services, or changes a contract between them, updates `{spec}`."),
+    }  # fmt: skip
+
+
+def _several_projects(root: Path, detection: Detection, listed: list[str]) -> bool:
+    """Whether the repository has two or more projects: the listed ones, and the root when it holds one, never only a
+    workspace's manifest (review P13-D08, P13-D15, P13-F04)."""
+    return len(listed) + deploy.root_is_project(root, listed, detection.files) > 1
+
+
+def _design_wording(several: bool, spec: str) -> dict[str, str]:
+    """What the agents' block (@8) and Copilot's instructions (@3) say about services using one another (review P13-D,
+    change A): nothing with one project."""
+    if not several:
+        return {"services_rule": "", "services_review": ""}
+    return {
+        "services_rule": (f"\n14. A service uses another only through its contract in `{spec}`: never its code, its "
+                          "tables or its internal endpoints. What several services need goes in a shared package."),
+        "services_review": ("\n- one service reaching into another's code, tables or internal endpoints instead of "
+                            "using its contract;"),
     }  # fmt: skip
 
 
@@ -1194,7 +1327,10 @@ def _settings(ctx: _Context, folder: str, lint: str) -> list[Action]:
     length = ci.line_length(ctx.root, folder) if lint == "gradual" else None
     if ci.manager(ctx.root, folder) == "pip" and not ctx.exists(path) and not (ctx.root / path).is_symlink():
         return _pip_settings(ctx, folder, ruff=ruff, pytest=pytest, length=length)
-    return [_settings_block(ctx, path, ruff=ruff, pytest=pytest, length=length)]
+    record = ctx.state.blocks().get(path) if ctx.state else None
+    # errors caught and dropped are reported in a project SWERepo starts, and stay so (ADR-20261223-8c26, change C.5)
+    strict = ruff and (folder in ctx.started or bool(record and (record.inputs or {}).get("dropped_errors") == "true"))
+    return [_settings_block(ctx, path, ruff=ruff, pytest=pytest, length=length, dropped_errors=strict)]
 
 
 def _pip_settings(ctx: _Context, folder: str, *, ruff: bool, pytest: bool, length: str | None) -> list[Action]:
@@ -1212,9 +1348,13 @@ def _pip_settings(ctx: _Context, folder: str, *, ruff: bool, pytest: bool, lengt
     return actions  # both configured already: nothing to say, as no file of SWERepo's is involved
 
 
-def _settings_block(ctx: _Context, path: str, *, ruff: bool, pytest: bool, length: str | None) -> Action:
+def _settings_block(
+    ctx: _Context, path: str, *, ruff: bool, pytest: bool, length: str | None, dropped_errors: bool = False
+) -> Action:
     c = "ci"
-    render = ci.settings_block(ctx.store, ruff=ruff, pytest=pytest, ruff_line_length=length)
+    render = ci.settings_block(
+        ctx.store, ruff=ruff, pytest=pytest, ruff_line_length=length, dropped_errors=dropped_errors
+    )
     if render is None:
         return Action(c, KEEP, path, "ruff and pytest settings: yours")
     foreign = _foreign_in_block(ctx, path)
@@ -1226,7 +1366,9 @@ def _settings_block(ctx: _Context, path: str, *, ruff: bool, pytest: bool, lengt
         path,
         render[0],
         render=render,
-        inputs=rebuild.settings_block_inputs(ruff=ruff, pytest=pytest, ruff_line_length=length),
+        inputs=rebuild.settings_block_inputs(
+            ruff=ruff, pytest=pytest, ruff_line_length=length, dropped_errors=dropped_errors
+        ),
     )
     if action.verb == ADD_BLOCK:
         problem = _toml_problem(ctx.read(path), action.content or "", path, ruff, pytest)
@@ -1650,6 +1792,18 @@ def _ci(
     inputs = ci.Inputs(shared.default_branch, install, python, lint, linters, governance, seamspec,
                        project_inputs, copilot, shared.protected, advisory, not rootless, checker, checker_pin,
                        advisory_check, seamspec_project=seamspec_project, root_other=root_other)  # fmt: skip
+    if ctx.charts:
+        pins = ctx.state.tools if ctx.state else {}
+        inputs.charts = deploy.checks(ctx.charts)
+        inputs.chart_tools = {
+            tool: ci.chart_tool(tool, pins.get(tool), major=ctx.helm if tool == "helm" else None,
+                                newest=ctx.update or ctx.charts_update)
+            for tool in ci.CHART_TOOLS
+        }  # fmt: skip
+    checked = rebuild.workflow_inputs(inputs)
+    before_run = (ctx.state.files().get(standard.CI_WORKFLOW) if ctx.state else None) or Record("", "", "")
+    was = before_run.inputs or {}
+    asked = asked or (ctx.deploying and any(was.get(k) != checked.get(k) for k in ("charts", *ci.CHART_TOOLS)))
     if checker and python_root:
         inputs.typecheck_add = checker not in ci.installed_dependencies(ctx.root, ".")
         inputs.typecheck_args = ci.typecheck_args(ctx.root, ".", checker)
@@ -1680,6 +1834,8 @@ def _ci(
         workflow.note = f"Python {versions}; lint: {how}"
     elif workflow.verb in (OUTDATED, CHANGED) and (projects is not None or shared.with_governance or asked):
         workflow.note += "; what you asked for (--projects, --with-governance, --typecheck) waits for it"
+        if ctx.charts:
+            workflow.note += ", and so do the charts' checks: swerepo update --only ci,deploy"
     actions.append(workflow)
     if python_root:
         actions += _settings(ctx, ".", lint)
@@ -2311,6 +2467,15 @@ def _gets_jobs(ctx: _Context, folder: str) -> bool:
     return ci.install_command(ctx.root, folder)[0] is not None and bool(python)
 
 
+def _copilot_instructions(ctx: _Context) -> Action:
+    """What Copilot looks for in a review: it moves with the listed projects and with the charts."""
+    path, template = ".github/copilot-instructions.md", "github/copilot-instructions"
+    asked, render = ctx.projects_changed or ctx.charts_changed, _latest(ctx, template)
+    if ctx.exists(path) and not (ctx.state and path in ctx.state.files()):
+        return _rewrite_block_if_asked(ctx, _managed_block(ctx, "github", path, template), render, asked)
+    return _rewrite_if_asked(ctx, _managed_file(ctx, "github", path, template), render, asked)
+
+
 def _github(ctx: _Context, choice: _GitHubChoice, plan: Plan, files: _SettingsFiles) -> list[Action]:
     c, settings = "github", choice.settings
     shown = files.mode if files.ruleset_verb not in (CREATE, REWRITE) and files.mode else settings.mode
@@ -2336,11 +2501,7 @@ def _github(ctx: _Context, choice: _GitHubChoice, plan: Plan, files: _SettingsFi
         value = "false" if settings.delete_branch_on_merge else "true"
         actions.append(Action(c, NOTE, None, f'{why}, set "delete_branch_on_merge": {value} in {github.SETTINGS_FILE}'))
     rendered = files.applicable
-    instructions = ".github/copilot-instructions.md"
-    if ctx.exists(instructions) and not (ctx.state and instructions in ctx.state.files()):
-        actions.append(_managed_block(ctx, c, instructions, "github/copilot-instructions"))
-    else:
-        actions.append(_managed_file(ctx, c, instructions, "github/copilot-instructions"))
+    actions.append(_copilot_instructions(ctx))
     # other projects listed than recorded: Dependabot and the template's test command move with them (P10-T09)
     render, dependabot_inputs = _dependabot_file(ctx)
     dependabot = _managed_file(ctx, c, ".github/dependabot.yml", "github/dependabot", render=render,
@@ -3095,6 +3256,130 @@ def _seamspec(
     return actions
 
 
+def _deploy_choice(
+    ctx: _Context, charts: dict[str, str] | None, paths: dict[str, str], not_deployed: list[str], alone: bool = False
+) -> _Deploy:
+    """Which projects are deployed after this run, and with which chart (ADR-20261223-8c26, change D.2 to D.4): the
+    recorded ones, those `--charts` or a terminal named, and outside `update` those whose chart is there to be found.
+    With an answer given, the rest are recorded as not deployed, unless one has a chart nobody named; `alone`: the
+    answer is only about the projects it names (`add service`), and the rest stay as they are."""
+    c, state = "deploy", ctx.state
+    deployable = deploy.projects(ctx.root, ctx.listed, ctx.shared, ctx.detection.files)
+    for project in charts or {}:
+        if project in ctx.shared:
+            raise UsageError(f"--charts: {project} is a shared package, which its services deploy with them")
+        if project not in deployable:
+            why = "the root has no project of its own" if project == "." else f"{project} isn't a listed project"
+            raise UsageError(f"--charts: {why}" + ("" if project == "." else ": name it in --projects too"))
+    recorded = state.charts if state else {}
+    kept = {project: chart for project, chart in recorded.items() if project in deployable}
+    result = _Deploy(dict(kept), [p for p in (state.not_deployed if state else []) if p not in (charts or {})])
+    for project in recorded:
+        if project not in kept:
+            result.actions.append(Action(c, NOTE, None, f"{deploy.named(project)} is no longer a listed project: its "
+                                                        "chart is no longer recorded (the files stay)"))  # fmt: skip
+    for project, chart in kept.items():
+        if why := deploy.problem(ctx.root, project, chart):
+            raise InitError(f"{FILE_NAME}: {why}")
+    folders = deploy.chart_folders(ctx.root, ctx.detection.files)
+    found = deploy.find(folders, deployable, _project_name(ctx.root), [chart.path for chart in recorded.values()])
+    unclear = []
+    for project, kind in (charts or {}).items():
+        if project in kept:
+            result.charts[project] = dataclasses.replace(kept[project], kind=kind)
+            continue
+        path = paths.get(project) or found[project].one
+        new = deploy.starter_folder(project)
+        if path in folders:
+            result.charts[project] = _adopted(result, project, str(path), kind)
+        elif found[project].unclear and path != new:
+            unclear.append(project)
+        elif why := deploy.in_the_way(ctx.root, project):  # a library chart, one among tests: never written into
+            raise UsageError(why)
+        else:
+            result.charts[project] = Chart(new, kind, True)
+            result.starters.append(project)
+    result.not_deployed += [p for p in not_deployed if p in deployable and p not in result.not_deployed]
+    left = [p for p in deployable if p not in result.charts and p not in result.not_deployed and p not in unclear]
+    if (
+        ctx.terminal and not paths
+    ):  # --charts in a terminal: only which chart is a project's own, where that isn't clear
+        result.ask = {p: ((charts or {})[p], found[p]) for p in unclear}
+    if charts is not None and not alone:
+        rest = [p for p in left if not found[p].matches]
+        result.not_deployed += rest
+        if rest:
+            names = ", ".join(deploy.named(p) for p in rest)
+            result.actions.append(Action(c, NOTE, None, f"recorded as not deployed: {names}"))
+    elif not ctx.update and not alone:
+        if ctx.terminal:
+            result.ask = {p: (_asked_kind(ctx, p, found[p], deployable), found[p]) for p in left}
+        for project in left:
+            if path := found[project].one:
+                result.charts[project] = _adopted(result, project, path, deploy.kind_of(ctx.root, path))
+    for project in deployable:
+        if project not in result.charts and project not in result.not_deployed:
+            result.undecided.append(project)
+            result.actions.append(Action(c, NOTE, None, _undecided(project, found[project])))
+    return result
+
+
+def _usable_charts(ctx: _Context, recorded: dict[str, Chart]) -> dict[str, Chart]:
+    """The recorded charts, for a run without the deploy component: what it renders (CI, AGENTS.md) names them too."""
+    for project, chart in recorded.items():
+        if why := deploy.problem(ctx.root, project, chart):
+            raise InitError(f"{FILE_NAME}: {why}")
+    return dict(recorded)
+
+
+def _asked_kind(ctx: _Context, project: str, found: deploy.Found, deployable: list[str]) -> str:
+    """What Enter answers for a project: its own chart's kind; a service; and nothing for a root beside services."""
+    if found.one:
+        return deploy.kind_of(ctx.root, found.one)
+    return "none" if project == "." and len(deployable) > 1 and not found.matches else deploy.SERVICE
+
+
+def _adopted(result: _Deploy, project: str, path: str, kind: str) -> Chart:
+    note = f"the chart of {deploy.named(project)} ({kind}); its problems are warnings until enforce = true"
+    result.actions.append(Action("deploy", ADOPT, path, note))
+    return Chart(path, kind, False)
+
+
+def _undecided(project: str, found: deploy.Found) -> str:
+    """How to say whether a project is deployed, or which chart is its own."""
+    if found.unclear:
+        could = ", ".join(found.matches or found.others)
+        line = f'[deploy.charts."{project}"] with path = "<folder>" and kind = "service" or "cron"'
+        return (f"{deploy.named(project)}: which chart is its own ({could})? Run swerepo init --only deploy in a "
+                f"terminal, or record it in {FILE_NAME}: {line}")  # fmt: skip
+    return (f"{deploy.named(project)}: deployed or not? swerepo init --charts {project} (or {project}=cron for a "
+            f"scheduled job), or add it to not_deployed under [deploy] in {FILE_NAME}")  # fmt: skip
+
+
+def _deploy(ctx: _Context, plan: Plan, chosen: _Deploy) -> list[Action]:
+    """The starter charts, the team's from then on, and what was adopted (ADR-20261223-8c26, change D.4)."""
+    c, actions = "deploy", list(chosen.actions)
+    if chosen.charts:
+        actions.append(_managed_file(ctx, c, deploy.KUBE_LINTER, "deploy/kube-linter"))
+    names = _telemetry_names(ctx)
+    for project in chosen.starters:
+        chart = chosen.charts[project]
+        service_name = names.get(project) or ctx.values["project"]
+        chart_name = deploy.chart_name(service_name)
+        title = f"The {chart_name} {'scheduled job' if chart.kind == deploy.CRON else 'service'}"
+        values = {"chart": chart_name, "title": title, "service_name": json.dumps(service_name)}
+        for name, template in deploy.STARTER_FILES[chart.kind]:
+            actions.append(_starter(ctx, c, f"{chart.path}/{name}", template, values))
+    if chosen.starters:
+        files = ", ".join(f"{chosen.charts[project].path}/values.yaml" for project in chosen.starters)
+        kinds = {chosen.charts[project].kind for project in chosen.starters}
+        what = ["the image", *(["a service's port and health paths"] if deploy.SERVICE in kinds else []),
+                *(["a scheduled job's schedule"] if deploy.CRON in kinds else [])]  # fmt: skip
+        plan.before_merge.append(f'set what only you know in each new chart, marked "change me" ({", ".join(what)}): '
+                                 f"{files}")  # fmt: skip
+    return actions
+
+
 def _readable(root: Path, path: str) -> str | None:
     """A file of the person's, as written (line endings kept), or None: missing, a link, out of the repository, or
     unreadable. Never read through a link (review P8-R03)."""
@@ -3172,7 +3457,8 @@ def _indexed_services(ctx: _Context, plan: Plan) -> list[str]:
 def _outgrown(ctx: _Context, plan: Plan, name: str, locked: int) -> str | None:
     """Why an earlier version of a locked hygiene rule (`locked`, its version) no longer covers this repository, or
     None while it still does (PR #40 review; review P11-D05, P12-D14)."""
-    why = ssc.outgrown(ctx.root, name, list(ctx.listed), _indexed_services(ctx, plan), locked)
+    shared = ctx.shared if _service_docs_on(ctx, plan) else []
+    why = ssc.outgrown(ctx.root, name, list(ctx.listed), _indexed_services(ctx, plan), locked, shared)
     return f"the locked one {why}" if why else None
 
 
@@ -3186,13 +3472,30 @@ def _hygiene_applies(ctx: _Context, plan: Plan, name: str, adr_dir: str) -> bool
     subject = {"changelog": "CHANGELOG.md", "ci-tests": standard.CI_WORKFLOW}
     if name in subject and subject[name] in created:
         return True
+    if name == "service-boundaries":  # Phase 13's two as this run leaves things, not as the files are now
+        return ssc.boundaries_hold(ctx.root, ctx.listed, ctx.shared, ctx.detection.files)
+    if name == "charts":
+        ours = next((a for a in plan.actions if a.path == standard.CI_WORKFLOW and a.content is not None), None)
+        workflow = (
+            ours.content if ours else ctx.read(standard.CI_WORKFLOW) if ctx.exists(standard.CI_WORKFLOW) else None
+        )
+        linter = None
+        if ctx.exists(deploy.KUBE_LINTER):
+            linter = ctx.read(deploy.KUBE_LINTER)
+        elif ctx.deploying:  # written after SeamSpec's part of the plan
+            linter = ctx.store.latest("deploy", "kube-linter").render(ctx.values)
+        return not ctx.undecided and ssc.charts_hold(ctx.charts, workflow, linter)
     return ssc.applies(ctx.root, name, adr_dir)
 
 
 def _service_adr_dirs(ctx: _Context, plan: Plan) -> dict[str, str]:
     """Each listed project's ADR folder while service docs are on, as this run leaves them (P10-D11)."""
-    on = plan.service_docs if plan.service_docs is not None else bool(ctx.state and ctx.state.service_docs)
-    return {project: _project_adr_dir(ctx, project)[0] for project in ctx.listed} if on else {}
+    services = [project for project in ctx.listed if project not in ctx.shared]
+    return {project: _project_adr_dir(ctx, project)[0] for project in services} if _service_docs_on(ctx, plan) else {}
+
+
+def _service_docs_on(ctx: _Context, plan: Plan) -> bool:
+    return plan.service_docs if plan.service_docs is not None else bool(ctx.state and ctx.state.service_docs)
 
 
 def _seamspec_project(ctx: _Context, folder: str) -> ci.Project | None:
@@ -3280,6 +3583,14 @@ def make_plan(
     typecheck: str | None = None,
     typecheck_enforce: bool = False,
     changelog_fragments: bool | None = None,
+    shared: list[str] | None = None,
+    observability: bool | None = None,
+    started: list[str] | None = None,
+    charts: dict[str, str] | None = None,
+    chart_paths: dict[str, str] | None = None,
+    not_deployed: list[str] | None = None,
+    helm: str | None = None,
+    deploy_alone: bool = False,
 ) -> Plan:
     """What `swerepo init` would do. Writes nothing. `lint`: "kept" or "gradual" when other linters are found
     (spec §6.3); `contact`: "github", "placeholder" or an email address for SECURITY.md (ADR-20261122-a48e).
@@ -3300,17 +3611,40 @@ def make_plan(
     change E); `service_docs`: each listed project keeps its own ADRs and spec (`--service-docs`, change A).
     `typecheck`: the type checker CI runs (`ty`, `pyright`, `mypy`, or `none`), and `typecheck_enforce` makes its
     check fail the job (ADR-20261207-7a95, change C); `changelog_fragments`: entries in `changelog.d/`, compiled at
-    release (change E)."""
+    release (change E). `shared`: the listed projects any other may use (`--shared`), listed too when they aren't yet
+    (ADR-20261223-8c26, change B); `observability`: the telemetry contract and the debugging runbook
+    (`--observability`, change C); `started`: the projects SWERepo started in this run; `charts`: the projects
+    deployed with Helm, each `service` or `cron` (`--charts`, change D), the rest recorded as not deployed;
+    `chart_paths` and `not_deployed`: a terminal's answers, the folder of a project's chart and what isn't deployed;
+    `helm`: the major version of Helm CI renders the charts with, `4` or `3` (`--helm`); `deploy_alone`: those answers
+    are only about the projects they name."""
     call = dict(locals())
-    components = resolve_components(only, skip)
     state_for_seamspec = _load_quietly(root)
+    recorded_components = state_for_seamspec.components if state_for_seamspec else []
+    if charts is not None:
+        if "deploy" in skip:
+            raise UsageError("--charts names what is deployed: it needs the deploy component, which --no-deploy skips")
+        only = [*only, "deploy"] if only is not None and "deploy" not in only else only
+    components = resolve_components(only, skip, [*recorded_components, *(["deploy"] if charts is not None else [])])
+    deploy_left_out = False
+    if "deploy" in components and "ci" not in components and ("ci" in skip or "ci" not in recorded_components):
+        if only is not None or charts is not None:
+            raise UsageError("deploy needs the ci component, where its charts are checked: choose it too "
+                             "(swerepo init --only ci,deploy), or set it up first")  # fmt: skip
+        components, deploy_left_out = [c for c in components if c != "deploy"], True
+    if helm is not None:
+        if helm not in ci.HELM_MAJORS:
+            raise UsageError(f"--helm: one of {', '.join(ci.HELM_MAJORS)}")
+        if "deploy" not in components:
+            raise UsageError("--helm says which Helm checks the charts: it needs the deploy component")
     declined_recorded = bool(state_for_seamspec and state_for_seamspec.seamspec_declined)
     declined = seamspec_declined if seamspec_declined is not None else declined_recorded
     left_out = only is None and not update and declined and "seamspec" in components  # P8-S02
     if left_out:
         components = [c for c in components if c != "seamspec"]
-    if projects is not None and not set(components) & {"ci", "docs", "agents", "github"}:  # P10-D03 point 1
-        raise UsageError("--projects lists Python projects: it needs ci, docs, agents or github")
+    if (projects is not None or shared is not None) and not set(components) & {"ci", "docs", "agents", "github"}:
+        flag = "--projects" if projects is not None else "--shared"  # P10-D03 point 1
+        raise UsageError(f"{flag} lists projects: it needs ci, docs, agents or github")
     if lint is not None and lint not in ("kept", "gradual"):
         raise UsageError(f"lint choice {lint!r}: kept or gradual")
     if typecheck is not None and typecheck not in TYPECHECK_CHOICES:
@@ -3319,6 +3653,9 @@ def make_plan(
         raise UsageError("--typecheck and --typecheck-enforce change swerepo-ci.yml: they need the ci component")
     if changelog_fragments is not None and "docs" not in components:
         raise UsageError("--changelog-fragments changes how CHANGELOG.md is kept: it needs the docs component")
+    if observability is not None and "docs" not in components:
+        flag = "--observability" if observability else "--no-observability"
+        raise UsageError(f"{flag} decides whether docs/OBSERVABILITY.md is kept: it needs the docs component")
     unknown_hosts = [h for h in hosts or [] if h not in HOSTS]
     if unknown_hosts:
         raise UsageError(f"unknown editor {', '.join(unknown_hosts)} (known: {', '.join(HOSTS)})")
@@ -3346,6 +3683,11 @@ def make_plan(
     ctx.default_branch = default_branch or branches.default_branch(root, recorded.get("default_branch")).name
     ctx.allow_privacy = list(dict.fromkeys(allow_privacy or []))
     ctx.skip = list(skip)
+    ctx.started = list(started or [])
+    ctx.deploying, ctx.helm = "deploy" in components, helm
+    told = state.observability if state else None
+    ctx.observability = observability if observability is not None else bool(told)
+    ctx.observability_changed = observability is not None and observability != bool(told)
     ctx.typecheck, ctx.typecheck_enforce = typecheck, typecheck_enforce
     if protected_branches is not None:
         if problem := branches.protected_problem(protected_branches):
@@ -3370,15 +3712,23 @@ def make_plan(
     if service_docs is not None and "docs" not in components:
         flag = "--service-docs" if service_docs else "--no-service-docs"
         raise UsageError(f"{flag} changes each listed project's ADRs and spec: it needs the docs component")
+    if shared is not None:  # a shared package is a listed project too (ADR-20261223-8c26)
+        shared = list(dict.fromkeys(folder.strip().strip("/") for folder in shared))
+        base = projects if projects is not None else (state.projects_listed if state else [])
+        projects = list(dict.fromkeys([*(folder.strip().strip("/") for folder in base), *shared]))
     if projects is not None:
         listed = _listed_projects(ctx, projects)
     else:
         listed = [p for p in (state.projects_listed if state else []) if (root / p).is_dir()] if docs_on else []
-    if service_docs and not listed:
+    ctx.shared = [p for p in (shared if shared is not None else state.projects_shared if state else []) if p in listed]
+    services = [p for p in listed if p not in ctx.shared]
+    if service_docs and not services:
         raise UsageError("--service-docs gives listed projects their own ADRs and spec: list them with --projects")
     # `--projects ''` lists none, on purpose: only an omitted flag keeps the recorded ones (Copilot on PR #41)
     recorded_projects = [p for p in (state.projects_listed if state else []) if (root / p).is_dir()]
     ctx.listed = listed if projects is not None else (listed or recorded_projects)
+    if projects is None:
+        ctx.shared = [p for p in (state.projects_shared if state else []) if p in ctx.listed]
     ctx.projects_changed = projects is not None and set(listed) != set(state.projects_listed if state else [])
     # the commands once the listed projects are known: each one's own, and the root's tests without them (the
     # services trial, 2026-12-06)
@@ -3386,6 +3736,25 @@ def make_plan(
                               _stack_projects(ctx))  # fmt: skip
     computed.update(branches.wording(ctx.default_branch, ctx.protected))  # every render has them (P9-D05 point 1)
     computed.update(_service_wording(docs_on, found_spec.name))  # review P10-D, change A.5
+    computed.update(_design_wording(_several_projects(root, detection, ctx.listed), found_spec.name))  # P13-D, change A
+    computed["runbooks"] = ", ".join(f"`{Path(runbook).name}`" for runbook in standard.runbooks(ctx.observability))
+    chosen_deploy = (
+        _deploy_choice(ctx, charts, chart_paths or {}, not_deployed or [], deploy_alone) if ctx.deploying else None
+    )
+    recorded_charts = state.charts if state and "deploy" in state.components else {}
+    ctx.charts = chosen_deploy.charts if chosen_deploy else _usable_charts(ctx, recorded_charts)
+    if chosen_deploy is not None:
+        ctx.undecided = chosen_deploy.undecided
+    elif recorded_charts and state is not None:
+        projects_now = deploy.projects(ctx.root, ctx.listed, ctx.shared, ctx.detection.files)
+        ctx.undecided = [p for p in projects_now if p not in recorded_charts and p not in state.not_deployed]
+    ctx.charts_changed = deploy.commands(ctx.charts) != deploy.commands(recorded_charts)
+    computed["commands"] = with_charts(computed["commands"], ctx.charts)
+    computed["deploy_review"] = (
+        f"\n- a chart value that turns on stored state (a volume, a database, a queue) without an ADR in `{adr_dir}/`;"
+        if ctx.charts
+        else ""
+    )
     checker = typecheck if typecheck is not None else (state.typecheck if state else None)
     if checker in ci.TYPECHECKERS:  # the type check CI runs, for agents too (change C)
         pinned = state.tools.get(checker) if state else None
@@ -3404,7 +3773,8 @@ def make_plan(
     ctx.before = {**computed, **{k: str(recorded[k]) for k in RECORDED_VALUES if isinstance(recorded.get(k), str)}}
     # update brings the project's commands as they are now, and so does init when it lists other projects: AGENTS.md
     # and prepare-pr.md move with swerepo-ci.yml (review P10-T03)
-    refresh = update or ctx.projects_changed or typecheck is not None  # a new type check is a new command
+    # a new type check is a new command, and so is a chart's
+    refresh = update or ctx.projects_changed or typecheck is not None or ctx.charts_changed
     ctx.values = {**ctx.before, **({k: computed[k] for k in REFRESHED_VALUES} if refresh else {})}
 
     hosts_recorded = bool(state and state.hosts_chosen)
@@ -3415,13 +3785,22 @@ def make_plan(
         note = f"editors: {before} → {', '.join(hosts) or 'none'} (--editors; recorded in .swerepo.toml)"
         plan.actions.append(Action("agents", NOTE, None, note))
     plan.command = "update" if update else "init"
+    if deploy_left_out:
+        plan.actions.append(Action("deploy", NOTE, None, "left out: its charts are checked in ci, which --no-ci skips"))
     plan.state_before = _state_text(root)
     plan.service_docs = service_docs
     plan.services_folder = services_folder
     plan.changelog_fragments = changelog_fragments
+    plan.observability = observability
+    if chosen_deploy is not None:
+        plan.deploy, plan.deploy_ask = chosen_deploy, chosen_deploy.ask
+        for project in chosen_deploy.undecided if deploy_alone else []:  # `add service` without an answer (E.1)
+            plan.before_merge.append(f"say whether {project} is deployed: swerepo init --charts {project} (or "
+                                     f"{project}=cron), or not_deployed under [deploy] in {FILE_NAME}")  # fmt: skip
     plan.projects_listed = listed if projects is not None else None
+    plan.projects_shared = ctx.shared if projects is not None else None
     recorded_docs = state.service_docs_recorded if state else None
-    plan.service_docs_question = (terminal and "docs" in components and projects is not None and len(listed) > 1
+    plan.service_docs_question = (terminal and "docs" in components and projects is not None and len(services) > 1
                                   and service_docs is None and recorded_docs is None)  # fmt: skip
 
     if not detection.git.is_work_tree:
@@ -3477,7 +3856,8 @@ def make_plan(
     else:
         copilot = bool(state and state.github.get("copilot_review"))
         advisory = copilot and bool(state and state.github.get("copilot_advisory"))
-    ci_along = (choice is not None and "ci" not in components and "ci" not in skip
+    # deploy alone brings it along too, for the charts job (ADR-20261223-8c26, change D.2)
+    ci_along = ((choice is not None or ctx.deploying) and "ci" not in components and "ci" not in skip
                 and state is not None and "ci" in state.components)  # fmt: skip
     # update: a newer SeamSpec installed moves the pin forward, never back; ci comes along for the pin only
     # (ADR-20261124-cd64 point 8)
@@ -3501,7 +3881,7 @@ def make_plan(
                 ci_result = _ci_pin_only(ctx)
                 plan.actions += ci_result.actions if ci_result else []
                 continue
-            ci_ctx = dataclasses.replace(ctx, update=False) if ci_along else ctx
+            ci_ctx = dataclasses.replace(ctx, update=False, charts_update=update) if ci_along else ctx
             ci_result = _ci(ci_ctx, shared, (lint_mode, kept), projects, copilot, asked=choice is not None,
                             advisory=advisory)  # fmt: skip
             plan.actions += ci_result.actions
@@ -3514,9 +3894,9 @@ def make_plan(
         elif component == "github" and choice is not None and files is not None:
             plan.actions += _github(ctx, choice, plan, files)
         elif component == "docs":
-            plan.actions += _docs(ctx, adr_dir, adopted, found_spec, plan.components, listed if docs_on else [])
+            plan.actions += _docs(ctx, adr_dir, adopted, found_spec, plan.components, services if docs_on else [])
             if docs_on:
-                service_actions, plan.service_adopt, plan.service_adopt_adr = _service_docs(ctx, plan, listed)
+                service_actions, plan.service_adopt, plan.service_adopt_adr = _service_docs(ctx, plan, services)
                 plan.actions += service_actions
         elif component == "agents":
             agents_actions = _agents(ctx, chosen_hosts)
@@ -3527,12 +3907,19 @@ def make_plan(
             agents_write = agents_actions[0].changes
             moved = isinstance(recorded.get("commands"), str) and recorded["commands"] != computed["commands"]
             # init --projects brought them only where it wrote AGENTS.md: an edited block waits (review P10-T09)
-            if moved and not (update or (ctx.projects_changed and agents_write)):
+            if moved and not (update or ((ctx.projects_changed or ctx.charts_changed) and agents_write)):
                 note = "the project's commands changed since they were recorded: `swerepo update` brings them in"
                 plan.actions.append(Action("agents", NOTE, None, note))
         elif component == "seamspec":
             plan.actions += _seamspec(ctx, plan, components, shared, chosen_hosts, adr_dir)
-    services = ctx.listed
+        elif component == "deploy" and plan.deploy is not None:
+            plan.actions += _deploy(ctx, plan, plan.deploy)
+    along = [c for c in state.components if c not in [*components, *skip]] if state else []
+    if (ctx.observability_changed or ctx.charts_changed) and "agents" in along:
+        plan.actions += _agents_along(ctx, chosen_hosts)
+    if ctx.charts_changed and "github" in along:  # what Copilot looks for in a review of a chart
+        plan.actions += [_copilot_instructions(dataclasses.replace(ctx, update=False))]
+    services = [p for p in ctx.listed if p not in ctx.shared]
     owners = next((a for a in plan.actions if a.component == "github" and a.path == (
         detection.documents.get("codeowners") or github.CODEOWNERS)), None)  # fmt: skip
     if services and owners is not None and owners.verb in (CREATE, ADD_BLOCK):  # review P10-D, change A.6
@@ -3581,6 +3968,8 @@ def make_plan(
         for c in components
         if not (c == "ci" and (ci_result is None or not ci_result.inputs))
         and not (c == "seamspec" and not plan.seamspec_set_up)
+        # deploy without an answer yet: nothing to record (ADR-20261223-8c26)
+        and not (c == "deploy" and not (plan.deploy and (plan.deploy.charts or plan.deploy.not_deployed)))
     ]
     plan.state_text = _new_state(ctx, plan, applied, adr_dir if adopted else None, shared, ci_result, privacy, choice,
                                  files)  # fmt: skip
@@ -3657,6 +4046,8 @@ def _new_state(
     ci_written = bool(ci_result and ci_result.written)  # swerepo-ci.yml written: its jobs record the projects
     answered = answered or (not ci_written and plan.projects_listed is not None
                             and plan.projects_listed != (ctx.state.projects_listed if ctx.state else []))  # fmt: skip
+    answered = answered or (plan.projects_shared is not None
+                            and plan.projects_shared != (ctx.state.projects_shared if ctx.state else []))  # fmt: skip
     if not applied and not answered and not any(a.verb in WRITES and a.record is not None for a in plan.actions):
         return None
     before = ctx.state.dumps() if ctx.state else None
@@ -3697,6 +4088,10 @@ def _new_state(
             state.set_service_docs(plan.service_docs)
         if plan.changelog_fragments is not None and state.changelog_fragments != plan.changelog_fragments:
             state.set_changelog_fragments(plan.changelog_fragments)
+        if plan.observability is not None and state.observability != plan.observability:
+            state.set_observability(plan.observability)
+            if not plan.observability:  # the runbook stays, the team's from now on
+                state.remove_file(standard.TRACE_RUNBOOK)
         for name, adopt in (("spec", plan.service_adopt), ("adr_dir", plan.service_adopt_adr)):
             for project, value in adopt.items():
                 if state.project_adopted.get(project, {}).get(name) != value:
@@ -3736,6 +4131,9 @@ def _new_state(
             pin = ci.run_prefix(poetry[0]).split("@", 1)[1].removesuffix(" run")
             if state.tools.get("poetry") != pin:
                 state.set_tool("poetry", pin)
+        for tool, version in inputs.chart_tools.items():
+            if state.tools.get(tool) != version:
+                state.set_tool(tool, version)
         if inputs.typecheck and state.tools.get(inputs.typecheck) != inputs.typecheck_pin:
             state.set_tool(inputs.typecheck, inputs.typecheck_pin)
         checker = inputs.typecheck or ("none" if ctx.typecheck == "none" else None)
@@ -3743,6 +4141,12 @@ def _new_state(
             state.set_typecheck(checker, inputs.typecheck_advisory)
     elif plan.seamspec_pin_written and state.tools.get("seamspec") != plan.seamspec_pin_written:
         state.set_tool("seamspec", plan.seamspec_pin_written)  # no swerepo-ci.yml: SWERepo's seamspec.yml pins it
+    # beside the listed projects, once they are recorded above (ADR-20261223-8c26, change B)
+    packages = plan.projects_shared
+    if packages is not None and packages != state.projects_shared and set(packages) <= set(state.projects_listed):
+        state.set_projects_shared(packages)
+    if "deploy" in applied and plan.deploy is not None:
+        state.set_deploy(plan.deploy.charts, plan.deploy.not_deployed)  # writes only what changes
     if "seamspec" in applied:
         for name, rule_id in ctx.adopt.items():
             if state.seamspec_adopted.get(name) != rule_id:
@@ -3925,10 +4329,13 @@ def _check_targets(plan: Plan, root: Path) -> None:
         raise InitError(f"{FILE_NAME} changed since the plan was made: nothing written; run init again")
 
 
-def git_init(root: Path) -> None:
-    """`git init` in `root`; the error names neither the folder nor git's output, which hold the absolute path."""
+def git_init(root: Path, branch: str = "") -> None:
+    """`git init` in `root`, on `branch` (the one the plan's files name) or `ci.new_branch`'s; the error names neither
+    the folder nor git's output, which hold the absolute path."""
+    start = f"init.defaultBranch={branch or ci.new_branch(root)}"
     try:
-        done = subprocess.run(["git", "init", "-q", str(root)], check=False, capture_output=True, timeout=60)
+        done = subprocess.run(["git", "-c", start, "init", "-q", str(root)], check=False, capture_output=True,
+                              timeout=60)  # fmt: skip
     except (OSError, subprocess.SubprocessError) as error:
         reason = error.strerror if isinstance(error, OSError) and error.strerror else type(error).__name__
         raise InitError(f"git init failed ({reason})") from error
@@ -3946,7 +4353,7 @@ def apply(plan: Plan, root: Path, *, writing: Callable[[], None] | None = None) 
         writing()
     for action in plan.actions:
         if action.verb == GIT_INIT:
-            git_init(root)
+            git_init(root, plan.default_branch)
     for action in plan.actions:
         if action.verb not in WRITES or action.path is None or action.content is None:
             continue

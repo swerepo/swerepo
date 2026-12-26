@@ -58,6 +58,15 @@ def workflow_inputs(inputs: ci.Inputs) -> dict[str, str]:
             if inputs.root_other is not None
             else {}
         ),
+        # workflow@7's (ADR-20261223-8c26): the charts it checks and the tools' versions, only with charts
+        **(
+            {
+                "charts": json.dumps([chart.line for chart in inputs.charts], separators=(",", ":")),
+                **{tool: version for tool, version in inputs.chart_tools.items()},
+            }
+            if inputs.charts
+            else {}
+        ),
     }
 
 
@@ -95,18 +104,27 @@ def workflow_from(inputs: Mapping[str, str]) -> ci.Inputs:
     args, project = inputs.get("typecheck_args", ""), inputs.get("seamspec_project", "")
     if args not in ("", ".") or (project and project not in [p.folder for p in projects]):
         raise ValueError("a workflow's inputs aren't ones standard 1 writes")
+    lines = json.loads(inputs.get("charts", "[]"))
+    if not isinstance(lines, list) or not all(isinstance(line, str) for line in lines):
+        raise ValueError("a workflow's charts aren't ones standard 1 writes")
+    charts = [ci.ChartCheck.from_line(line) for line in lines]
+    tools = {tool: inputs[tool] for tool in ci.CHART_TOOLS} if charts else {}
     return ci.Inputs(
         inputs["default_branch"], inputs["install"], python, inputs["lint"],
         _listed(inputs["linters"]), inputs["swerepo"], inputs["seamspec"], projects,
         inputs["copilot_review"] == "true", _listed(inputs.get("protected", "")),
         inputs.get("copilot_advisory", "false") == "true", root == "true", checker, pin,
-        _true(inputs, "typecheck_advisory"), _true(inputs, "typecheck_add"), args, project, other,
+        _true(inputs, "typecheck_advisory"), _true(inputs, "typecheck_add"), args, project, other, charts, tools,
     )  # fmt: skip
 
 
-def settings_block_inputs(*, ruff: bool, pytest: bool, ruff_line_length: str | None) -> dict[str, str]:
-    """The pyproject.toml settings block's inputs, as text."""
-    return {"ruff": _flag(ruff), "pytest": _flag(pytest), "ruff_line_length": ruff_line_length or ""}
+def settings_block_inputs(
+    *, ruff: bool, pytest: bool, ruff_line_length: str | None, dropped_errors: bool = False
+) -> dict[str, str]:
+    """The pyproject.toml settings block's inputs, as text; `dropped_errors` recorded only when on, so every earlier
+    record stays as it was."""
+    inputs = {"ruff": _flag(ruff), "pytest": _flag(pytest), "ruff_line_length": ruff_line_length or ""}
+    return {**inputs, "dropped_errors": "true"} if dropped_errors else inputs
 
 
 def github_inputs(settings: github.Settings) -> dict[str, str]:
@@ -199,9 +217,12 @@ def rebuild(store: TemplateStore, template_id: str, inputs: Mapping[str, str]) -
         if family == ci.WORKFLOW:
             return ci.render_workflow(store, workflow_from(inputs), version)[1]
         if family == ci.PYPROJECT:
+            strict = _true(inputs, "dropped_errors")
+            if version != ci.settings_version(strict):
+                return None
             block = ci.settings_block(
                 store, ruff=inputs["ruff"] == "true", pytest=inputs["pytest"] == "true",
-                ruff_line_length=inputs["ruff_line_length"] or None, version=version,
+                ruff_line_length=inputs["ruff_line_length"] or None, dropped_errors=strict,
             )  # fmt: skip
             return block[1] if block else None
         if github.is_builder(template_id):

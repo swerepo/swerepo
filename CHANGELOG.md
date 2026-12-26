@@ -4,13 +4,25 @@ All notable changes to this project are documented here. The format is based on 
 
 ## [Unreleased]
 
+### Added
+
+- **Helm charts checked from the first day** (the opt-in `deploy` component, ADR-20261223-8c26): `--charts services/api,services/nightly=cron` says what is deployed. A new `charts` job, inside `ci-ok`, checks each chart with every environment's values, using Helm 4 (or `--helm 3`), kubeconform and kube-linter: valid Kubernetes objects, CPU and memory requests and limits, health probes and a non-root user. A project without a chart gets a starter; an existing one is never edited, and only warns until you set `enforce = true`. A pull request that makes a chart keep stored data, or opts out of a check, needs an ADR. SWERepo never deploys.
+- **Service boundaries:** in a repository with several projects, `check` warns when one uses another's code (Python and Rust manifests, Go imports). `--shared packages/common` names the packages any of them may use; depending on one needs no ADR, since it isn't a new outside dependency.
+- **Observability:** `--observability` writes `docs/OBSERVABILITY.md`, a starter for the team's OpenTelemetry contract, and `docs/agents/debug-and-trace.md`, a runbook from a trace ID to a tested fix, with its editor commands.
+- **Two hygiene rules for SeamSpec,** proposed only where they apply: `service-boundaries` and `charts`.
+- **`swerepo add service --chart service|cron|none`** says whether the new service is deployed; a terminal asks.
+
 ### Changed
 
+- **Design rules for agents:** `AGENTS.md` gains rule 12 (reuse before adding, the simplest design that meets the spec), rule 13 (the domain's rules apart from transport and storage) and, with several projects, rule 14 (a service uses another only through its contract). Copilot's review instructions ask for the same, and `swerepo update` brings both.
+- **New specs** start with the domain's terms; a multi-service one also with which data each service owns. Existing specs aren't touched.
+- **Python projects SWERepo starts** also get ruff's S110 and S112, which report errors caught and dropped.
 - **Working rules for agents:** rule 5 in `AGENTS.md` now asks for a test with every change to behaviour, bug fixes included, besides running the full suite. `swerepo update` brings it to a repository already set up (ADR-20261213-ee68).
 - **SeamSpec 0.1.3 by default:** `swerepo init` pins it in CI when no SeamSpec is installed (0.1.2 before). A repository already set up keeps its version (ADR-20261222-6753).
 
 ### Fixed
 
+- **A new repository's first branch** is the one its CI names. In a folder without git, `init` wrote a workflow for `main`, then git on Linux started `master`, so pushes ran no CI until the next `swerepo update`. `init` now starts the branch recorded in `.swerepo.toml`, else your own `init.defaultBranch`, else `main`.
 - **Starting a project** lists `git init` among what it runs, before asking, when the folder isn't a git repository.
 - **"What's left"** keeps GitHub's settings after `swerepo init --only seamspec` in a repository not pushed yet, and `swerepo add service` gives the line to add to the root spec's Services list.
 - **`check`** no longer asks about `.seamspec` where only listed services have linters, and names `swerepo init --only seamspec` when SeamSpec's `pytest.ini` is missing, instead of "fix what seamspec doctor reports".

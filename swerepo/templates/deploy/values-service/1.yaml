@@ -1,0 +1,39 @@
+# @@title@@: its starting values. An environment's own go in values-<environment>.yaml beside this file;
+# CI checks the chart with each. Never put a password or a key here: name a Secret instead.
+
+image:
+  repository: registry.example.com/@@chart@@ # change me: where your build pushes the image
+  tag: "0.1.0" # change me: one version, never latest
+
+# Raise it once the service is known to run as several copies.
+replicas: 1
+
+port: 8080 # change me: the port the service listens on. 0 for a worker without one
+
+service:
+  enabled: true # false for a queue worker: nothing calls it
+
+# A guess: measure under real load, then change.
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m # reaching it slows the service down
+    memory: 256Mi # reaching it restarts the service
+
+# /tmp is the only folder the service can write to. Files there are lost when it restarts.
+tmp:
+  sizeLimit: 64Mi
+
+# Change me: the two paths your service answers. A worker without a port uses a command instead of a path:
+#   liveness: {exec: ["python", "-m", "worker", "--alive"]}
+probes:
+  liveness:
+    path: /healthz # is the process stuck? Never checks a database or another service
+  readiness:
+    path: /readyz # can it take traffic now?
+
+otel:
+  serviceName: @@service_name@@
+  endpoint: "" # the OpenTelemetry collector, such as http://collector:4318. Empty: nothing is exported

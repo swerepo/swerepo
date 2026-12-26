@@ -6,6 +6,7 @@ index rule needs no diff: the `docs` component checks it on every run.
 
 from __future__ import annotations
 
+import functools
 import re
 import shutil
 import tempfile
@@ -17,11 +18,12 @@ from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
-from swerepo import standard
+from swerepo import deploy, standard
+from swerepo.boundaries import Repository
 from swerepo.check import MISSING, NOT_CHOSEN, OK, UNKNOWN, Finding, UsageError
 from swerepo.detect import cargo_member_folders
 from swerepo.fingerprint import fingerprint
-from swerepo.state import DEFAULT_EXEMPT_AUTHORS
+from swerepo.state import DEFAULT_EXEMPT_AUTHORS, FILE_NAME, State, StateError
 
 if TYPE_CHECKING:
     from swerepo.check import Context
@@ -320,19 +322,82 @@ def _cargo_names(
     return names, bad
 
 
+def _state_at(ctx: Context, merge_base: str) -> State | None:
+    """SWERepo's record as it was at the merge base; None when there was none, or it can't be read."""
+    try:
+        return State.parse(ctx.git("show", f"{merge_base}:{FILE_NAME}") or "")
+    except StateError:
+        return None
+
+
+class _AtBase(Repository):
+    """The repository as it was at the merge base: its files and what they held, never the working tree's."""
+
+    def __init__(self, root: Path, projects: list[str], files: list[str], before) -> None:
+        super().__init__(root, projects, files)
+        self.before, self.held = before, frozenset(files)
+
+    def text(self, path: str) -> str:
+        return self.before(path) or ""
+
+    def holds(self, path: str) -> bool:
+        return path in self.held
+
+
+class _Base:
+    """The merge base as the new-dependency rule reads it, and which dependencies are the repository's own shared
+    packages, there and now."""
+
+    def __init__(self, ctx: Context, merge_base: str) -> None:
+        self.read = functools.cache(lambda path: ctx.git("show", f"{merge_base}:{path}"))  # each project asks again
+        listing = ctx.git("ls-tree", "-r", "-z", "--name-only", merge_base) or ""
+        self.files = [name for name in listing.split("\0") if name]  # as git writes names, never quoted (PR #51)
+        state = _state_at(ctx, merge_base)
+        listed = ctx.state.projects_listed if ctx.state else []
+        self.shared = ctx.state.projects_shared if ctx.state else []
+        # shared now or then: a package can be retired, or recorded, in the change that replaces it (review P13-F07)
+        self.ever = list(dict.fromkeys([*self.shared, *(state.projects_shared if state else [])]))
+        projects = [".", *dict.fromkeys([*listed, *(state.projects_listed if state else [])])]
+        self.then = _AtBase(ctx.root, projects, self.files, self.read)
+        self.still = Repository(ctx.root, projects, list(ctx.detection.files))
+        self.now = Repository(ctx.root, [".", *listed], list(ctx.detection.files))
+
+    def outside(self, project: str, path: str, old: set[str], new: set[str]) -> tuple[set[str], set[str]]:
+        """`old` and `new`, what `path` depends on then and now, without the shared packages. One that came from a
+        shared folder and now comes from elsewhere is new; one that still comes from there isn't, shared or not."""
+        both = old & new
+        if self.ever and both:
+            moved = _from_shared(self.then, project, path, self.ever, both)
+            old = old - (moved - _from_shared(self.still, project, path, self.ever, moved))
+        return old, new - _from_shared(self.now, project, path, self.shared, new)
+
+
+def _from_shared(repo: Repository, project: str, path: str, shared: list[str], candidates: set[str]) -> set[str]:
+    """The dependencies `path`, a manifest of `project`'s, names that are the repository's own shared packages (review
+    P13-F, spec §6.5): a Go module by its path; a Python one only where every source it has there leads into the shared
+    folder, as one with the same name from an index is somebody else's. Its own name isn't asked for: a `setup.py`
+    has it in code (review P13-F08)."""
+    if not shared or not candidates:
+        return set()
+    if path.endswith("go.mod"):
+        return {name for name in candidates if repo.modules().get(name) in shared}
+    sources: dict[str, list[bool]] = {}
+    for name, other, where in repo.python_declared(project or ".", repo.package_names()):
+        if where == path:
+            sources.setdefault(name, []).append(other in shared)
+    return {name for name in candidates if all(sources.get(name) or [False])}
+
+
 def _new_dependencies(
-    ctx: Context, merge_base: str, project: str, adr: bool, ok, missing, scoped: bool = False
+    ctx: Context, base: _Base, project: str, adr: bool, ok, missing, scoped: bool = False
 ) -> list[Finding]:
     """New runtime dependencies of the project in `project` ("" for the root), each needing an ADR (spec §6.5): in
     its pyproject.toml and pip's requirements.txt, its go.mod's direct requires, and its Cargo.toml's runtime and build
-    dependencies, a workspace's unlisted members included (ADR-20261208-4d3b, change D)."""
+    dependencies, a workspace's unlisted members included (ADR-20261208-4d3b, change D); never the repository's own
+    shared packages (ADR-20261223-8c26)."""
     c = "pr"
     item = f"pr.dependencies.{project}" if project else "pr.dependencies"
     listed = ctx.state.projects_listed if ctx.state else []
-
-    def before(path: str) -> str | None:
-        return ctx.git("show", f"{merge_base}:{path}")
-
     found: list[Finding] = []
     added: set[str] = set()
     path = ""
@@ -341,16 +406,15 @@ def _new_dependencies(
     ]  # fmt: skip
     for name, reader in readers:  # pip's runtime file (P11-D12)
         where = _join(project, name)
-        old, _ = reader(before(where))
+        old, _ = reader(base.read(where))
         new, bad = reader(ctx.read(where))
         found += [Finding(c, item, UNKNOWN, f"can't read dependencies: {e}", where) for e in bad]
+        old, new = base.outside(project, where, old, new)
         if new - old and not path:
             path = where
         added |= new - old
     if ctx.exists(_join(project, "Cargo.toml")):
-        listing = ctx.git("ls-tree", "-r", "-z", "--name-only", merge_base) or ""
-        at_base = [name for name in listing.split("\0") if name]  # as git writes names, never quoted (Copilot on #51)
-        old, _ = _cargo_names(ctx, before, project, listed, at_base)
+        old, _ = _cargo_names(ctx, base.read, project, listed, base.files)
         new, bad = _cargo_names(ctx, ctx.read, project, listed)
         found += [Finding(c, item, UNKNOWN, f"can't read dependencies: {e}", _join(project, "Cargo.toml"))
                   for e in bad]  # fmt: skip
@@ -411,6 +475,61 @@ def _only_commits_by(ctx: Context, merge_base: str, base: str, author: str) -> b
     (Copilot on PR #16). Read-only; a git error counts as no, so the rules apply (review DB-F02)."""
     names = ctx.git("log", "--format=%an", f"{merge_base}..{_pull_request_head(ctx, base)}")
     return names is not None and all(name == author for name in names.splitlines() if name)
+
+
+def _charts(ctx: Context, merge_base: str, changes, adr: bool, adr_in, ok, missing) -> list[Finding]:
+    """A chart that starts to keep state, or opts out of a check, needs an ADR (ADR-20261223-8c26, change D.8): each
+    recorded chart now against what was recorded at the merge base, its values files included, so registering one that
+    was there already counts (Copilot on PR #64). The root's ADR folder satisfies any; a service's own only a chart
+    that service alone uses. A change of what kube-linter requires, other than SWERepo's own, too."""
+    state = ctx.state
+    if state is None:
+        return []
+    found = []
+    services = state.service_adr_dirs()
+    users: dict[str, list[str]] = {}
+    for project, chart in state.charts.items():
+        users.setdefault(chart.path, []).append(project)
+    recorded = _state_at(ctx, merge_base) if users else None
+    earlier = recorded.charts if recorded else {}
+    for path, projects in users.items():
+        values = {name for project in projects for name in state.charts[project].values}
+        # this chart as recorded then, by whichever project; else, moved, its projects' own; else, just adopted, as now
+        old = ([chart for chart in earlier.values() if chart.path == path]
+               or [earlier[project] for project in projects if project in earlier]
+               or [state.charts[project] for project in projects])  # fmt: skip
+        old_values = {name for chart in old for name in chart.values}
+        folders = tuple({f"{path}/", *(f"{chart.path}/" for chart in old)})
+        same = values == old_values and all(chart.path == path for chart in old)
+        if same and not any(p.startswith(folders) or p in values for _, p in changes):
+            continue
+        listing = (ctx.git("ls-tree", "-r", "-z", "--name-only", merge_base) or "").split("\0")
+        then = {name for chart in old for name in deploy.chart_texts(listing, chart.path, chart.values)}
+        base = [ctx.git("show", f"{merge_base}:{name}") or "" for name in sorted(then)]
+        now = [ctx.read(name) or "" for name in deploy.chart_texts(ctx.detection.files, path, values)]
+        before = deploy.needs_adr(base)
+        new = [name for name, count in deploy.needs_adr(now).items() if count > before.get(name, 0)]
+        if not new:
+            continue
+        project = projects[0]
+        item = "pr.deploy" if project == "." else f"pr.deploy.{project}"
+        scoped = len(projects) == 1 and project in services
+        message = f"{path} now has {', '.join(new)}"
+        if adr or (scoped and adr_in(services[project])):
+            found.append(ok(item, f"{message}, with an ADR", path))
+        else:
+            fix = f"record an ADR (swerepo adr new, or swerepo adr new --scope {project})" if scoped else ADR
+            found.append(missing(item, f"{message}: it needs an ADR", path, fix))
+    record = state.files().get(deploy.KUBE_LINTER)
+    changed = {p: status for status, p in changes}.get(deploy.KUBE_LINTER)
+    # a file kept from before SWERepo has no record, and counts once it changes; one just added has nothing to compare
+    if changed and (record is not None or ("deploy" in state.components and changed != "A")):
+        text = ctx.read(deploy.KUBE_LINTER)
+        if text is None or record is None or fingerprint(text) != record.written:  # SWERepo's own change isn't one
+            item, message = "pr.deploy.checks", f"what every chart must have changed ({deploy.KUBE_LINTER})"
+            found.append(ok(item, f"{message}, with an ADR", deploy.KUBE_LINTER) if adr else
+                         missing(item, f"{message}: it needs an ADR", deploy.KUBE_LINTER, ADR))  # fmt: skip
+    return found
 
 
 def pr_findings(
@@ -487,13 +606,16 @@ def pr_findings(
 
     adr_changed = adr_in(str(ctx.adopted.get("adr_dir") or standard.ADR_DIR))
 
-    found.extend(_new_dependencies(ctx, merge_base, "", adr_changed, ok, missing))
+    at_base = _Base(ctx, merge_base)
+    found.extend(_new_dependencies(ctx, at_base, "", adr_changed, ok, missing))
     # each listed project's own pyproject.toml, on its own: the root's ADR folder satisfies any project; a project's
     # own folder only that project, and only while service docs are on (review P10-D03 point 4)
     services = state.service_adr_dirs() if state else {}
     for project in state.projects_listed if state else []:
         own = project in services and adr_in(services[project])
-        found.extend(_new_dependencies(ctx, merge_base, project, adr_changed or own, ok, missing, project in services))
+        found.extend(_new_dependencies(ctx, at_base, project, adr_changed or own, ok, missing, project in services))
+
+    found.extend(_charts(ctx, merge_base, changes, adr_changed, adr_in, ok, missing))
 
     recorded = state.files() if state else {}
     workflows = []
