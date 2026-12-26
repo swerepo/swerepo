@@ -169,10 +169,13 @@ def test_it_writes_a_release_once_and_nothing_else(tool, tmp_path: Path, monkeyp
     assert "never changes" in capsys.readouterr().err
 
 
-def test_it_covers_phase_13(tool):
-    """Phase 13's inputs reach the snapshot release 0.6.0 writes (ADR-20261223-8c26): the `charts` job for a root's own
-    chart and for services', a scheduled job, a chart that only warns, a values file kept elsewhere, and both Helms."""
-    renders = [e for e in tool.snapshot("0.6.0")["renders"] if "charts" in e["inputs"]]
+def test_it_covers_phase_13():
+    """Phase 13's inputs reach the released snapshot (release 0.6.0), read from `tests/released/0.6.0.json` itself
+    (ADR-20261223-8c26): the `charts` job for a root's own chart and for services', a scheduled job, a chart that only
+    warns, a values file kept elsewhere, and both Helms; and the settings of a project SWERepo started."""
+    recorded = json.loads((RELEASED / "0.6.0.json").read_text())["renders"]
+    assert "ci/pyproject@2" in {e["template"] for e in recorded}  # a project SWERepo started
+    renders = [e for e in recorded if "charts" in e["inputs"]]
     assert {e["template"] for e in renders} == {"ci/workflow@7"}
     workflows = [rebuild.workflow_from(e["inputs"]) for e in renders]
     charts = [chart for inputs in workflows for chart in inputs.charts]
