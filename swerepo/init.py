@@ -1543,8 +1543,8 @@ def _stack_project(
 
 # When `--projects` lists another language's projects (spec §20)
 _LANGUAGE_WHEN = {
-    "typescript": "TypeScript comes in v0.7",
-    "javascript": "TypeScript comes in v0.7",
+    "typescript": "TypeScript isn't supported yet",
+    "javascript": "TypeScript isn't supported yet",
 }
 
 

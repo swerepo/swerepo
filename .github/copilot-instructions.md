@@ -31,6 +31,10 @@ Every comment you leave must be answered before this pull request can merge, so 
 - a change to user-visible behaviour, CLI flags, APIs or configuration that leaves `SWEREPO-SPEC.md` as it was (a refactor or a bug fix needs no spec change);
 - a missing progress entry in `docs/progress/`, or a design, process or dependency change without an ADR in `docs/adr/`;
 - changes to locked SeamSpec rules (`.seamspec/`) or to CI workflows (`.github/workflows/`): say what they weaken;
+- a new helper, type or dependency that repeats one this repository already has: name the existing one;
+- a domain rule written inside a request handler, a queue consumer or a database query instead of the domain code;
+- an error caught and dropped, or hidden by a retry;
+- personal data, a secret or a whole request body written to a log or a trace;
 - security problems: secrets, injection, unsafe defaults, personal data in tracked files;
 - bugs: wrong results, crashes, missed edge cases.
 

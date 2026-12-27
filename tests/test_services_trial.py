@@ -337,4 +337,4 @@ def test_a_services_stale_index_and_another_languages_release_are_named(with_roo
     assert index.message.startswith(f"{CRON}'s ADR index out of date")
     make(with_root, {"apps/web/package.json": "{}\n", "apps/web/tsconfig.json": "{}\n"})
     refused = CliRunner().invoke(app, ["init", "--path", str(with_root), "--dry-run", "--projects", "apps/web"])
-    assert refused.exit_code == 2 and "(TypeScript comes in v0.7)" in " ".join(refused.output.split())
+    assert refused.exit_code == 2 and "(TypeScript isn't supported yet)" in " ".join(refused.output.split())

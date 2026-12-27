@@ -75,6 +75,8 @@ These rules apply to every agent and every person working on swerepo (the SWERep
 9. When a test fails, fix the code; never weaken the test. With SeamSpec, never edit a locked rule's test: request a supersede.
 10. A change to behaviour, CLI flags, APIs or configuration updates `SWEREPO-SPEC.md` in the same pull request (`update-spec.md`).
 11. After adding, moving or removing a project (a `pyproject.toml`, `Cargo.toml`, `go.mod` or `package.json`) or a folder of services, run `swerepo check` and follow its Next. When it says to run `swerepo init` or `swerepo update`, tell the person.
+12. Before adding a helper, a type or a dependency, search this repository for one that does the job, and use or extend it. Choose the simplest design that meets the spec: no option, layer or interface for a need nobody has yet.
+13. Keep the domain's rules (what the spec describes) apart from transport and storage: HTTP handlers, queue consumers, database queries and file writes call the domain code, never the reverse.
 
 ## Commands
 
