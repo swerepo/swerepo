@@ -140,7 +140,7 @@ Without a project at the root, CI holds only the services' jobs, each with its m
 
 **Keeping services apart** (0.6): `swerepo check` warns when one service uses another's code instead of its contract, read from Python and Rust manifests and Go imports. `--shared packages/common` names a package they may all use.
 
-**Observability** (0.6): `--observability` writes `docs/OBSERVABILITY.md`, a starter for your OpenTelemetry contract (names, propagation, what every log line carries, what must never be logged), and a runbook that takes an agent from a trace ID to a failing test and a fix. SWERepo adds no telemetry package: that choice stays yours.
+**Observability** (0.6): `--observability` writes `docs/OBSERVABILITY.md`, a starter for your OpenTelemetry contract (names, propagation, what every log line carries, what must never be logged), and a runbook that takes an agent from a trace ID to a failing test and a fix. From 0.7, a rule in `AGENTS.md` tells agents to follow the contract when they build a service. SWERepo adds no telemetry package: that choice stays yours.
 
 **Helm charts** (0.6): `--charts services/orders,services/nightly=cron` says what you deploy, a service or a scheduled job. CI then checks each chart with Helm 4 (`--helm 3` if your deployment tool uses Helm 3), kubeconform and kube-linter, inside `ci-ok`. A pull request that makes a chart keep stored data, or opts out of a check, needs an ADR. SWERepo never deploys anything: your own pipeline does.
 

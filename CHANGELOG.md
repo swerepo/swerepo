@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format is based on 
 
 ## [Unreleased]
 
+### Changed
+
+- **Agents follow the telemetry contract:** where `--observability` is on, `AGENTS.md` has a rule telling agents to wire in what `docs/OBSERVABILITY.md` describes when they build a service or add an endpoint, a queue consumer, a scheduled job or a call to another service. `swerepo update` brings it to a repository already set up (ADR-20261226-c09a).
+
 ## [0.6.0] - 2026-12-26
 
 ### Added

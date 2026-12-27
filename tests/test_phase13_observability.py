@@ -13,9 +13,10 @@ from typer.testing import CliRunner
 from swerepo import cli, rebuild, standard
 from swerepo.check import MISSING, OK, UsageError, run_check
 from swerepo.cli import app
+from swerepo.fingerprint import fingerprint
 from swerepo.init import KEEP, apply, make_plan
 from swerepo.render import TemplateStore
-from swerepo.state import State, StateError
+from swerepo.state import Record, State, StateError
 
 API, BILLING = "services/api", "services/billing"
 GUIDE, RUNBOOK = "docs/OBSERVABILITY.md", "docs/agents/debug-and-trace.md"
@@ -88,6 +89,53 @@ def test_turning_it_off_deletes_nothing_and_asks_for_nothing(shop: Path):
     found = findings(shop)
     assert "docs.observability" not in found and found["agents.runbooks"].status == OK
     assert not make_plan(shop, only=["docs", "agents"], hosts=["claude"], update=True).changes
+
+
+def telemetry_rule(root: Path) -> str | None:
+    """The number of the block's rule that sends agents to the guide."""
+    said = [line for line in (root / "AGENTS.md").read_text().splitlines() if f"`{GUIDE}`" in line]
+    assert len(said) < 2
+    return said[0].split(".")[0] if said else None
+
+
+@pytest.mark.parametrize(("listed", "number"), [([API], "14"), ([API, BILLING], "15")])
+def test_agents_are_told_to_follow_the_guide_where_there_is_one(shop: Path, listed, number):
+    """The last rule, after the services rule where there is one (ADR-20261226-c09a)."""
+    apply(make_plan(shop, only=["docs", "agents"], hosts=[], projects=listed), shop)
+    before = (shop / "AGENTS.md").read_text()
+    assert telemetry_rule(shop) is None
+    apply(make_plan(shop, only=["docs"], observability=True), shop)
+    assert telemetry_rule(shop) == number
+    block = (shop / "AGENTS.md").read_text().split("<!-- swerepo:begin -->")[1].split("<!-- swerepo:end -->")[0]
+    numbered = [int(line.split(".")[0]) for line in block.splitlines() if line[:1].isdigit()]
+    assert numbered == list(range(1, int(number) + 1)) and len(block.strip().splitlines()) < 40  # spec §19.9
+    assert not make_plan(shop, only=["docs", "agents"], hosts=[]).changes
+    apply(make_plan(shop, only=["docs"], observability=False), shop)
+    assert (shop / "AGENTS.md").read_text() == before
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_update_brings_the_rule_to_a_repository_set_up_by_0_6_0(shop: Path, edited):
+    apply(make_plan(shop, only=["docs", "agents"], hosts=[], projects=[API, BILLING], observability=True), shop)
+    agents, state = shop / "AGENTS.md", State.load(shop)
+    record = state.blocks()["AGENTS.md"]
+    rule = next(line for line in agents.read_text().splitlines() if f"`{GUIDE}`" in line)
+    inputs = {**record.inputs, "services_rule": record.inputs["services_rule"].replace(f"\n{rule}", "")}
+    old = STORE.get("agents/block@8").render(inputs)  # as 0.6.0 wrote it
+    assert rule not in old and "\n14. " in old
+    text = agents.read_text().replace(STORE.get("agents/block@8").render(record.inputs).strip(), old.strip())
+    assert telemetry_rule(shop) == "15" and rule not in text
+    ours = "- Everything: `make test`"
+    assert "## Commands\n\n" in text
+    agents.write_text(text.replace("## Commands\n\n", f"## Commands\n\n{ours}\n") if edited else text)
+    state.set_block("AGENTS.md", Record("agents/block@8", fingerprint(old), fingerprint(old), inputs))
+    state.save(shop)
+    if edited:  # into the team's own text only after their yes
+        apply(make_plan(shop, only=["agents"], update=True), shop)
+        assert telemetry_rule(shop) is None
+    apply(make_plan(shop, only=["agents"], update=True, merge=edited), shop)
+    assert telemetry_rule(shop) == "15"
+    assert (ours in agents.read_text()) is edited
 
 
 def test_a_block_the_team_edited_is_left_alone(shop: Path):
