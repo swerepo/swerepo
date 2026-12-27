@@ -144,6 +144,7 @@ class Plan:
     # charts each could have) (ADR-20261223-8c26, change D)
     deploy: _Deploy | None = None
     deploy_ask: dict[str, tuple[str, deploy.Found]] = field(default_factory=dict)
+    offers: list[str] = field(default_factory=list)  # in a terminal: the flags of what wasn't asked about (`_offers`)
     projects_shared: list[str] | None = None  # to record as `[projects] shared` (ADR-20261223-8c26, change B)
     projects_listed: list[str] | None = None  # --projects, recorded as `[projects] listed` whichever component runs
     # GitHub's first refusal, in plain words (`github.Explained`, review P10-D02, P10-D09): read when the plan was made,
@@ -1171,6 +1172,18 @@ def _design_wording(several: bool, spec: str, observability: bool) -> dict[str, 
                      "request, and log nothing it forbids.")  # fmt: skip
     numbered = "".join(f"\n{number}. {rule}" for number, rule in enumerate(rules, 14))
     return {"services_rule": numbered, "services_review": review}
+
+
+def _offers(ctx: _Context, components: list[str], skip: list[str], observability: bool | None) -> list[str]:
+    """The flags of the opt-in parts a whole `init` can add and nobody has said yes or no to (ADR-20261226-c3bb).
+    Helm only with a project to deploy."""
+    state, offers = ctx.state, []
+    if "docs" in components and observability is None and (state is None or state.observability is None):
+        offers.append("--observability")
+    decided = "deploy" in [*components, *skip] or (state is not None and bool(state.charts or state.not_deployed))
+    if not decided and "ci" in components and deploy.projects(ctx.root, ctx.listed, ctx.shared, ctx.detection.files):
+        offers.append("--deploy")
+    return offers
 
 
 def _latest(ctx: _Context, template: str) -> tuple[str, str]:
@@ -3815,6 +3828,8 @@ def make_plan(
     plan.services_folder = services_folder
     plan.changelog_fragments = changelog_fragments
     plan.observability = observability
+    if terminal and not update and only is None:
+        plan.offers = _offers(ctx, components, list(skip or []), observability)
     if chosen_deploy is not None:
         plan.deploy, plan.deploy_ask = chosen_deploy, chosen_deploy.ask
         for project in chosen_deploy.undecided if deploy_alone else []:  # `add service` without an answer (E.1)

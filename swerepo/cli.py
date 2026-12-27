@@ -666,6 +666,7 @@ def _init(
         if helm not in (None, *ci.HELM_MAJORS):  # before anything starts
             raise UsageError(f"--helm: one of {', '.join(ci.HELM_MAJORS)}")
         asked_none = not start_specs and not listed and not packages
+        no_helm = False  # the start menu's answer
         if menu and interactive and not dry_run and asked_none and _menu_applies(path, chosen):
             # change F, points 18 to 24: the answers become flags; Helm only where nobody chose components (Phase 13)
             asks_deploy = components is None and "deploy" not in skipped and wanted is None
@@ -673,6 +674,7 @@ def _init(
             if answers is not None:
                 start_specs, service_docs, go_module, services_folder, menu_charts, equals = answers
                 wanted = _parse_charts(menu_charts, skipped) if menu_charts else wanted
+                no_helm = menu_charts == ""
                 typer.echo(f"The start menu's answers as flags: {equals}")
                 # said again at the end, as what it is: only the menu's answers (the first trial, finding 2)
                 after = [*(after or []), f"The start menu's answers as flags (later questions are asked each time): "
@@ -777,6 +779,8 @@ def _init(
                                             yes=yes, dry_run=dry_run, as_json=as_json)  # fmt: skip
         if not as_json:
             typer.echo(plan.render_text())
+            if plan.changes and command == "init":
+                _say_offers([flag for flag in plan.offers if not (no_helm and flag == "--deploy")])
         if dry_run or not plan.changes:
             if as_json:
                 typer.echo(json.dumps(plan.to_dict(applied=False), indent=2, ensure_ascii=False))
@@ -1001,7 +1005,8 @@ def _start_menu(
     path: Path, asks_docs: bool = True, asks_deploy: bool = False
 ) -> tuple[list[str], bool | None, str | None, str | None, str | None, str] | None:
     """Point 19: what to start, as `--start` values, the service-docs answer, the Go module (asked once without
-    `origin`), the services folder, `--charts`' value (ADR-20261223-8c26), and the command they equal (point 24).
+    `origin`), the services folder, `--charts`' value (ADR-20261223-8c26; "" for a no), and the command they equal
+    (point 24).
     None for "nothing yet"."""
     root = path.resolve()
     typer.echo("No project here yet. What are you starting?\n  1) one project\n  2) a monorepo with services\n"
@@ -1027,9 +1032,11 @@ def _start_menu(
         specs = [f"{target}={stack}" for target, stack in services]
         if services and asks_docs:  # only with the docs component, whose files it changes (review P12-F08)
             docs = typer.confirm("Give each service its own ADRs and spec?", default=True)
-        if services and asks_deploy and typer.confirm("Deploy them with Helm?", default=False):
-            _say_kinds("How does each one run? SWERepo adds a Helm chart for it.", none=False)
-            kinds = {t: _ask_one(f"  {t}", ("service", "cron"), deploy.kind_by_name(t)) for t, _ in services}
+        if services and asks_deploy:
+            kinds: dict[str, str] = {}
+            if typer.confirm("Deploy them with Helm?", default=False):
+                _say_kinds("How does each one run? SWERepo adds a Helm chart for it.", none=False)
+                kinds = {t: _ask_one(f"  {t}", ("service", "cron"), deploy.kind_by_name(t)) for t, _ in services}
             charts = ",".join(target if kind == "service" else f"{target}={kind}" for target, kind in kinds.items())
     go_module = None
     if any(spec.rpartition("=")[2] == "go" for spec in specs) and github.repository(root) is None:
@@ -1138,7 +1145,16 @@ def _shared_after(path: Path, packages: list[str] | None) -> list[str]:
     return state.projects_shared if state else []
 
 
+OFFERS = {"--observability": "a telemetry guide for agents, with a runbook for debugging by trace",
+          "--deploy": "Helm: CI checks each chart, with a starter chart where there is none"}  # fmt: skip
 OBSERVABILITY_ASK = "Add an OpenTelemetry guide for the services, with a runbook for debugging by trace?"
+
+
+def _say_offers(flags: list[str]) -> None:
+    """What this repository could also have, which `init` didn't ask about (ADR-20261226-c3bb)."""
+    if flags:
+        typer.echo("\n".join(["Also available, once this is applied:",
+                              *(f"  swerepo init {flag:<16} {OFFERS[flag]}" for flag in flags)]))  # fmt: skip
 
 
 def _observability_question(path: Path, plan, service_docs: object) -> bool:

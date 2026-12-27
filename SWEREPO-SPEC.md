@@ -1,6 +1,6 @@
 # SWERepo — Specification
 
-**Status:** released as `swerepo 0.6.0` (Alpha); v0.7 (Phase 14, TypeScript and polyglot monorepos) next; the owner reviews each change · **Version:** 0.34 · **Date:** 2026-12-26
+**Status:** released as `swerepo 0.6.0` (Alpha); v0.7 (Phase 14, TypeScript and polyglot monorepos) next; the owner reviews each change · **Version:** 0.35 · **Date:** 2026-12-26
 **Name:** SWERepo, command `swerepo`, at `github.com/swerepo/swerepo` (renamed from Golden Repo in v0.6, ADR-20261120-1a27)
 **What changed:** Appendix A. **How the BLUEPRINT's ideas were handled:** Appendix B.
 
@@ -413,6 +413,7 @@ swerepo --version
 - **`--shared P,…`** (v0.6, ADR-20261223-8c26): packages any project may use (§6.5), recorded as `[projects] shared`. Each is listed as `--projects` would.
 - **`--observability`** / **`--no-observability`** (v0.6): the telemetry contract and the debugging runbook (§6.5, §6.6). It needs `docs` in the run. In a terminal it is asked once, when service docs are on or being turned on (default yes); `--yes` alone leaves it off. The answer refreshes `AGENTS.md`'s runbooks in the same run.
 - **`--charts P[=cron],…`** (v0.6): what is deployed with Helm (§6.9); it turns `deploy` on. A shared package, a folder that isn't a listed project, `--no-deploy` beside it, or `deploy` without `ci` is wrong usage (exit `2`), refused before any branch or starter runs.
+- **What `init` didn't ask about** (v0.7, ADR-20261226-c3bb): in a terminal, a whole `init` (no `--only`) with something to do shows "Also available, once this is applied:" after its plan, naming `--observability` and `--deploy` while nobody has said yes or no to them, by flag, record or answer; Helm only with a project to deploy. It asks nothing. `--yes`, `--dry-run`, `--json`, `update` and `add service` never show it.
 - **`--helm 4|3`** (v0.6): the major version of Helm the `charts` job uses, 4 unless given; it needs `deploy`.
 - **`--start python|go|rust|none`** and **`--start <folder>=<stack>`** (v0.5, repeatable; ADR-20261208-4d3b): start a project at the root or in a folder, then set the repository up around it (§10). Each started folder is listed as if named with `--projects`. `none` starts nothing. `--start` needs `ci` in the run; a place already holding a project of that stack has nothing to start, and another stack there, a file the starter would create, a folder outside the repository, a name that isn't plain (letters, digits, `.`, `_`, `-` and `/`, starting with a letter or a digit) or one whose jobs would take another's name (`swerepo-ci.yml`'s own, or another listed project's) is wrong usage (exit `2`), refused before any branch or starter runs (review P12-F02); so is `--service-docs` or `--no-service-docs` without `docs`, or `--service-docs` with no project listed (review P12-F08). A listed project's macOS job is `test-macos-<project>` only when the root has no jobs of its own, and is checked then too (P12-F09). Without a terminal it needs `--yes`; `--yes` alone never starts a project.
 - **`--go-module PATH`** (v0.5): the module path of a Go project `--start` makes (with several, the prefix each folder is added to). Default: the path of the `origin` remote; without one, asked in a terminal, and under `--yes` the folder's name made safe. Before asking, `init` says that a module path is usually the repository's address without `https://` (`github.com/<owner>/<repository>`), and that the folder-name default builds and tests the same but can't be fetched by others.
@@ -659,7 +660,7 @@ A **monorepo** holds several projects in one repository, for example `services/o
     - the commands (§6.6) give each listed project a line of its own, run from the root with `--directory`, and with no project at the root list only theirs;
     - with no `swerepo-ci.yml` possible (no project at the root uv installs), the ruleset requires no `ci-ok`, which nothing would report (§12), recorded as `ci_ok = "false"` among its inputs;
     - with no root project and Python projects below it, the plan's CI note names them, with `--projects` for Dependabot and `--service-docs` now and their CI in v0.4;
-    - a project of another language named in `--projects` is refused as one, with when its language comes (§20's roadmap: since v0.4, Go and Rust in v0.5 and TypeScript in v0.7), the plan and `check` point it to `[projects] not_covered` or `[github] extra_required_checks`, and the root `SPEC.md` lists it, unlinked, beside the listed services;
+    - a project of another language named in `--projects` is refused as one, saying its language isn't supported yet (TypeScript, until Phase 14, §20), the plan and `check` point it to `[projects] not_covered` or `[github] extra_required_checks`, and the root `SPEC.md` lists it, unlinked, beside the listed services;
     - each listed project's ADR README names the project, and `check`'s index line says whose index it is;
     - "What's left" gives each listed project's own `uv add --directory <project> --dev …` for the tools its jobs run, beside the root's.
   - **Services keep their own progress, and a repository that grows services is told what to run** (ADR-20261207-b1dd, 2026-12-07):
@@ -950,6 +951,10 @@ Each phase after v0.1 is closed by a peer review (ADR-20261124-2452).
 ---
 
 ## Appendix A: Revision history
+
+### 0.34 → 0.35
+
+1. **`init` names the opt-in parts it didn't ask about** (§7, ADR-20261226-c3bb): observability and Helm, in a terminal, after the plan.
 
 ### 0.33 → 0.34
 

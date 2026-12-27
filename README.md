@@ -64,8 +64,10 @@ swerepo update    # later: bring what SWERepo wrote up to the current standard
  swerepo init
    │
    ├─ a new branch: swerepo-setup, from your freshly fetched default branch
-   ├─ a few questions: editors, security contact, mode, code owner, SeamSpec, test files with fake keys
-   ├─ the plan: every file it creates, every block it adds, every GitHub change
+   ├─ a few questions: editors, security contact, mode, code owner, SeamSpec, test files with fake keys;
+   │     with several services, their own specs and a telemetry guide
+   ├─ the plan: every file it creates, every block it adds, every GitHub change;
+   │     and from 0.7, the opt-in parts it didn't ask about
    │
    ├─ your yes ──► files written on swerepo-setup (yours kept: SWERepo only adds)
    ├─ GitHub, each change asked first:
@@ -88,10 +90,12 @@ Why the ruleset waits: it requires the `ci-ok` check. Applied before `swerepo-ci
 
 ```text
  swerepo init                      (no commits yet, maybe no GitHub repository)
+   ├─ no project yet: a menu starts one, or a monorepo with services
    ├─ files written on your default branch
    └─ What's left:
          1. commit them on main: the one commit that goes straight to it
-         2. gh repo create --source . --push      (or git push, to an empty repository)
+         2. gh repo create --source . --remote origin --private --push
+            (--public on GitHub Free, where rulesets need it; or git push, to an empty repository)
          3. swerepo init --only github            ► branch ruleset, merge settings, Dependabot
 ```
 
@@ -102,7 +106,7 @@ Six components by default, and a seventh, `deploy`, when you ask for it. Each is
 | Component | What you get |
 |---|---|
 | `docs` | `SPEC.md` (what the project does), decision records in `docs/adr/` with a generated index, a progress log (`docs/PROGRESS.md` and one entry per change in `docs/progress/`, `swerepo progress new "Title"` writes it), `CHANGELOG.md` (or, with `--changelog-fragments`, one file per change in `changelog.d/`), `CONTRIBUTING.md` |
-| `agents` | `AGENTS.md` with the working rules and the project's commands, read by Cursor, VS Code Copilot and Antigravity; `CLAUDE.md` (Claude Code) and `GEMINI.md` (Antigravity, Gemini CLI) pointing to it, only for the editors you use; design rules (reuse before adding, the domain apart from transport and storage, services only through their contracts); four runbooks for agents in `docs/agents/`, and a command for each in every editor you use (`/swerepo:prepare-pr` in Claude Code and Gemini CLI, a prompt file in VS Code, a skill in Antigravity) |
+| `agents` | `AGENTS.md` with the working rules and the project's commands, read by Cursor, VS Code Copilot and Antigravity; `CLAUDE.md` (Claude Code) and `GEMINI.md` (Antigravity, Gemini CLI) pointing to it, only for the editors you use; design rules (reuse before adding, the domain apart from transport and storage, services only through their contracts); four runbooks for agents in `docs/agents/` (a fifth, for debugging by trace, with `--observability`), and a command for each in every editor you use (`/swerepo:prepare-pr` in Claude Code and Gemini CLI, a prompt file in VS Code, a skill in Antigravity) |
 | `ci` | `.github/workflows/swerepo-ci.yml`, and ruff and pytest settings in a marked block at the end of `pyproject.toml` where you have none: lint (ruff, your own linters, or a gradual move to ruff for a codebase never linted), tests on every Python version `requires-python` allows, for uv, Poetry and pip projects alike, an optional type check (`--typecheck ty`, `pyright` or `mypy`), macOS on pushes, a workflow audit (zizmor), dependency review, SeamSpec's locked rules, Copilot's review, and one required check, `ci-ok`, which fails if any job didn't do what it should |
 | `security` | `SECURITY.md` (GitHub's private vulnerability reporting on a public repository; else an email address or a link to your team's page), a privacy scan for personal email addresses, home-folder paths and obvious secrets (by file and line, never what was found), run in CI by `.github/workflows/swerepo-privacy.yml`, a `.gitignore` block, and `swerepo hook install` for a pre-push hook that refuses such a push |
 | `github` | the branch rulesets and merge settings as code in `.github/swerepo/`, applied through `gh`; Dependabot's alerts and security updates, private vulnerability reporting, secret scanning and push protection, each turned on after your yes; Dependabot (each new version once it is a week old; Python's minor and patch updates as one pull request); Copilot review instructions; pull request and issue templates; CODEOWNERS for governance files |
@@ -124,7 +128,7 @@ Your own files are never replaced: where one exists, SWERepo adds its block at t
 | Copilot reviews every push (CI waits for the latest commit's review) | off by default | ✓ |
 | Merging | squash only | squash only |
 
-Copilot's review needs GitHub Copilot code review on your account or organisation. `init` looks for signs of it on GitHub (Copilot's rules, its settings, or its reviews on recent pull requests) and, in a terminal, asks with what it found as the default; `--copilot-review` or `--no-copilot-review` decides without asking. Without Copilot's review, the ruleset leaves it out (in `solo`, the thread rule too), and CI doesn't wait for a review that would never come. Otherwise, once the ruleset is applied, CI's `copilot-review` job waits up to 20 minutes on every pull request and then fails, saying whether Copilot was asked at all. `--copilot-review-on-push` or `--no-copilot-review-on-push` chooses whether Copilot reviews every push. In an organisation where each person's own Copilot reviews their pull requests, `--copilot-advisory` makes the review advice: no rule requests it, and CI waits only while a review is coming. Where Copilot's review depends on each person's own licence or credits, answer no: a pull request whose author has none left would wait 20 minutes and fail.
+Copilot's review needs GitHub Copilot code review on your account or organisation. `init` looks for signs of it on GitHub (Copilot's rules, its settings, or its reviews on recent pull requests) and, in a terminal, asks with what it found as the default; `--copilot-review` or `--no-copilot-review` decides without asking. Without Copilot's review, the ruleset leaves it out (in `solo`, the thread rule too), and CI doesn't wait for a review that would never come. Otherwise, once the ruleset is applied, CI's `copilot-review` job waits up to 20 minutes on every pull request and then fails, saying whether Copilot was asked at all. `--copilot-review-on-push` or `--no-copilot-review-on-push` chooses whether Copilot reviews every push. In an organisation where each person's own Copilot reviews their pull requests, `--copilot-advisory` makes the review advice: no rule requests it, and CI waits only while a review is coming. Where Copilot's review depends on each person's own licence, answer no: a pull request whose author has none would wait 20 minutes and fail. When a person's Copilot quota runs out, Copilot answers that it was unable to review, and `copilot-review` passes on that answer: read what Copilot wrote before you merge.
 
 **Protected `develop` and `release` branches:** `--protected-branches develop,release` protects them beside the default branch. Feature branches start from `develop` and are squash-merged into it; `develop` is merged into `release` with a merge commit (a second ruleset, `swerepo-release`, allows merge commits only). Every workflow runs on pushes to each of them, and each ruleset is applied once `swerepo-ci.yml` has reached its branches.
 
@@ -134,15 +138,15 @@ The default follows who owns the repository: `solo` for a personal account, `tea
 
 A repository with several projects (Python, Go or Rust), such as `services/orders/` and `services/payments/`, names them with `--projects services/orders,services/payments`. Each gets its own lint and test jobs in CI, its own commands in `AGENTS.md` and `CONTRIBUTING.md` (the root's tests leave its folder out), and Dependabot for its folder. `--service-docs` also gives each one its own ADRs (`swerepo adr new --scope services/orders "Title"`), `SPEC.md` and progress (`swerepo progress --scope services/orders`), while decisions across services stay at the root. Add a service later by listing it again with `--projects`; `swerepo check` says when one is missing.
 
-Without a project at the root, CI holds only the services' jobs, each with its macOS tests, and `ci-ok` is required as usual; a service can be a uv, Poetry or `requirements.txt` project. Projects in other languages are named, with when their language comes (TypeScript in 0.7).
+Without a project at the root, CI holds only the services' jobs, each with its macOS tests, and `ci-ok` is required as usual; a service can be a uv, Poetry or `requirements.txt` project. Projects in other languages, such as TypeScript, aren't supported yet: the plan names them as outside `ci-ok`.
 
-**Starting from an empty folder** (0.5): in a terminal, `swerepo init` in a folder with no project asks what you are starting (one project, or a monorepo with services) and in which language, then starts each project (`uv init`, `go mod init` or `cargo init`, with a first test) and sets the repository up around it. `--start python|go|rust` or `--start services/orders=python` does the same without questions, and the menu prints the command its answers equal. `swerepo add service billing --lang rust` adds a service later, on a branch of its own; inside a Cargo workspace, a uv workspace or a `go.work` it adds the service as a member.
+**Starting from an empty folder** (0.5): in a terminal, `swerepo init` in a folder with no project asks what you are starting (one project, or a monorepo with services) and in which language, then starts each project (`uv init`, `go mod init` or `cargo init`, with a first test) and sets the repository up around it. `--start python|go|rust` or `--start services/orders=python` does the same without questions, and the menu prints the command its answers equal. `swerepo add service billing --lang rust` adds a service later, on a branch of its own; inside a Cargo workspace, a uv workspace or a `go.work` it adds the service as a member. Where Helm charts are checked, `--chart service|cron|none` says how it runs.
 
 **Keeping services apart** (0.6): `swerepo check` warns when one service uses another's code instead of its contract, read from Python and Rust manifests and Go imports. `--shared packages/common` names a package they may all use.
 
-**Observability** (0.6): `--observability` writes `docs/OBSERVABILITY.md`, a starter for your OpenTelemetry contract (names, propagation, what every log line carries, what must never be logged), and a runbook that takes an agent from a trace ID to a failing test and a fix. From 0.7, a rule in `AGENTS.md` tells agents to follow the contract when they build a service. SWERepo adds no telemetry package: that choice stays yours.
+**Observability** (0.6): `--observability` writes `docs/OBSERVABILITY.md`, a starter for your OpenTelemetry contract (names, propagation, what every log line carries, what must never be logged), and a runbook that takes an agent from a trace ID to a failing test and a fix. From 0.7, a rule in `AGENTS.md` tells agents to follow the contract when they build a service. SWERepo adds no telemetry package: that choice stays yours. In a terminal, `init` asks about it when each service gets its own ADRs and spec; any other repository turns it on with `swerepo init --observability`.
 
-**Helm charts** (0.6): `--charts services/orders,services/nightly=cron` says what you deploy, a service or a scheduled job. CI then checks each chart with Helm 4 (`--helm 3` if your deployment tool uses Helm 3), kubeconform and kube-linter, inside `ci-ok`. A pull request that makes a chart keep stored data, or opts out of a check, needs an ADR. SWERepo never deploys anything: your own pipeline does.
+**Helm charts** (0.6): `--charts services/orders,services/nightly=cron` says what you deploy, a service or a scheduled job. CI then checks each chart with Helm 4 (`--helm 3` if your deployment tool uses Helm 3), kubeconform and kube-linter, inside `ci-ok`. A pull request that makes a chart keep stored data, or opts out of a check, needs an ADR. SWERepo never deploys anything: your own pipeline does. `init` asks about Helm only when it starts a new monorepo; in a repository already set up, `swerepo init --deploy` asks how each project runs.
 
 ## Locked rules with SeamSpec
 
@@ -164,6 +168,13 @@ Without a project at the root, CI holds only the services' jobs, each with its m
 After approving rules, refresh the earned spec before committing; CI checks it's current. SWERepo's "What's left" and `check` both say so.
 
 ## Keeping it current
+
+Upgrade SWERepo, then update each repository, from its top-level folder:
+
+```bash
+uv tool install swerepo@latest
+swerepo update --dry-run      # the plan; then swerepo update
+```
 
 ```text
  swerepo update
@@ -204,9 +215,10 @@ In repositories set up with a released SWERepo, CI's `governance` job runs `swer
 
 | Command | What it does |
 |---|---|
-| `swerepo init` | set a repository up (`--only`, `--no-<component>`, `--mode`, `--code-owner`, `--no-copilot-review`, `--copilot-review-on-push`, `--copilot-advisory`, `--protected-branches`, `--projects`, `--shared`, `--service-docs`, `--observability`, `--charts`, `--helm`, `--editors`, `--typecheck`, `--typecheck-enforce`, `--changelog-fragments`, `--dry-run`, `--yes`, `--apply-github`, `--json`) |
+| `swerepo init` | set a repository up (`--only`, `--no-<component>`, `--deploy`, `--start`, `--mode`, `--code-owner`, `--no-copilot-review`, `--copilot-review-on-push`, `--copilot-advisory`, `--protected-branches`, `--projects`, `--shared`, `--service-docs`, `--observability`, `--charts`, `--helm`, `--editors`, `--typecheck`, `--typecheck-enforce`, `--changelog-fragments`, `--dry-run`, `--yes`, `--apply-github`, `--json`) |
+| `swerepo add service NAME` | add a service to a repository already set up (`--lang`, `--folder`, `--service-docs`, `--chart`, `--dry-run`, `--yes`) |
 | `swerepo check` | report what the repository meets and misses (`--only`, `--json`, `--ci`, `--base`) |
-| `swerepo update` (`-u`) | bring what SWERepo wrote up to the current standard (`--only`, `--dry-run`, `--yes`, `--merge`, `--apply-github`, `--protected-branches`) |
+| `swerepo update` (`-u`) | bring what SWERepo wrote up to the current standard (`--only`, `--dry-run`, `--yes`, `--merge`, `--apply-github`, `--protected-branches`, `--observability`, `--helm`) |
 | `swerepo diff` | the merge `update` would make in files you edited |
 | `swerepo status` | components, mode, versions, and files by state |
 | `swerepo adr new "Title"` / `adr index` | a new decision record from the template (`--scope` for a service's own); regenerate the ADR index |
