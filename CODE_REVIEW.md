@@ -1,0 +1,639 @@
+# Code Review · Phase 14: TypeScript and polyglot monorepos (reviews P14-D and P14-F)
+
+SWERepo 0.7.0 is Phase 14 (spec §20): TypeScript and JavaScript projects get what Python, Go and Rust projects have (CI, Dependabot, the commands agents read, services' own docs), alone or beside the other languages. This round designs the changes before any code.
+
+**Status:** design frozen 2026-12-26 after two rounds (P14-D01 to D15) and the owner's three choices; being built · **Developer:** Claude · **Reviewer:** Gemini · **Owner decides:** the options, ties, merges, SeamSpec approvals
+**Process:** ADR-20261119-9f87. Finding IDs `P14-D<nn>` (design) and later `P14-F<nn>` (implementation); severities `blocker | should-fix | suggestion | question`; responses Fix / Push back / Defer, then Accept / Maintain. Branch `phase-14/design`. Design ADR: ADR-20261226-1e88 (PROPOSED).
+
+Points the owner has already decided are marked **(decided)**. For those, this round designs how, not whether.
+
+---
+
+## Developer summary (design round, before code)
+
+### What 0.7.0 holds
+
+| # | Change | Component |
+|---|---|---|
+| A | **A Node project:** what counts as one, its package manager, its Node versions | detection, `.swerepo.toml` |
+| B | **CI:** install, lint, format, types and tests in `ci/workflow@8` | `ci` |
+| C | **npm and pnpm workspaces,** listed members included | `ci` |
+| D | **Dependabot** for `npm` (`github/dependabot@5`) | `github` |
+| E | **The new-dependency rule** for `package.json` | `docs`, `check` |
+| F | **Service boundaries** in TypeScript (`hygiene/service-boundaries@2`) | `docs`, `seamspec` |
+| G | **Starting a TypeScript project:** `--start typescript`, the menu, `swerepo add service` | `cli` |
+| H | **SeamSpec:** the CI rule for TypeScript, and locked rules written in vitest | `seamspec` |
+| I | **Smaller items:** commands, `check`, `.gitignore`, the privacy scan, Helm, observability | several |
+
+**(decided)** by the roadmap: npm and pnpm, vitest and jest, biome, eslint and prettier.
+
+Already on `main` for 0.7.0: agents follow the telemetry contract (ADR-20261226-c09a), and setup names the opt-in parts it didn't ask about (ADR-20261226-c3bb).
+
+### What stays true
+
+1. **SWERepo never edits an existing project's dependencies.** An existing project is checked with the tools it already has. The only exception is a project SWERepo starts itself (ADR-20261208-4d3b).
+2. **No existing project turns red on day one** (`inv_197d9002`'s principle): a check the project didn't have before starts as advice, or looks only at what a change touches.
+3. **Nothing free-form from `package.json` reaches a workflow.** Script names come from a fixed list and folders are checked by `valid_folder`; a script's text is never copied.
+4. **No new Python dependency for SWERepo,** so no YAML parser (it matters for `pnpm-workspace.yaml`, C.2).
+5. **Repositories without a Node project see no change:** they stay on `ci/workflow@5` to `@7`, `dependabot@2` to `@4` and `gitignore@2` or `@3`.
+
+### Checked before designing
+
+**Run here** (2026-12-26, Node 26.10.0, npm 11.19.1, offline, in throwaway folders):
+
+| What | Answer |
+|---|---|
+| `npm ci` with no lock file | exit 1, `EUSAGE` |
+| `npm test` with no `test` script | exit 1; `npm run <name> --if-present` exits 0 |
+| `npm init -y` | writes a `test` script that prints "no test specified" and **exits 1**, licence ISC and `type: commonjs` |
+| `vitest run` (5.1.2) with no tests | exit 1 |
+| `node --test` with no tests | **exit 0**, so it proves nothing by itself |
+| `node --test` on a `.test.ts` file | runs it, with no build and no extra package |
+| `eslint .` (9.39.2) with no configuration | exit 2 |
+| `prettier --check .` (3.8.1) with no configuration | runs with its defaults; exit 1 on an unformatted file |
+| A type error in a file no test imports | vitest exits **0**; `tsc` (5.9.3) exits 2 |
+| A type error behind project references | plain `tsc --noEmit` exits **0**; `tsc -b --noEmit` finds it, exit 1, and leaves only `.tsbuildinfo` files |
+| `vitest` without `run`, `CI` unset | with no terminal, as an agent runs it: runs once and ends |
+| `vitest run --exclude 'tests/seamspec/**'` | leaves a failing rule there out |
+| `prettier --check .` in a subfolder | reads that folder's `.prettierignore`, not the root's; fails on a Helm chart's templates, which aren't plain YAML |
+| `prettier --check .` after `swerepo init` | **exit 1 on six files SWERepo wrote**, and on `.seamspec`'s JSON; exit 0 with them in `.prettierignore` |
+| `npm ci` from a workspace member's folder | installs that member and what it needs, but **not the root's own tools**: a sibling's build that uses the root's `typescript` fails, exit 127 |
+| `npm ci` at the workspace's root, then a script or `npx --no-install tsc` in a member's folder | works: both find the root's tools |
+| `npm run build -w packages/common` | works from the root; fails from `apps/web`, since npm reads the path from the current folder |
+| `npm install --package-lock-only` | writes the lock file and no `node_modules` |
+| A new workspace member, lock file not refreshed | `npm ci` exits 1; exit 0 after `npm install --package-lock-only` at the root |
+| A member's tests when a sibling package it uses isn't built | **exit 1**, "Cannot find package … dist/index.js"; exit 0 after `npm run build -w packages/common` |
+| `npm run test --workspaces` when one member has no `test` script | exit 1; exit 0 with `--if-present` |
+| A starter: `package.json`, `tsconfig.json`, two source files and a vitest test | `npm ci`, `npm start`, `npm test` and `tsc` all pass |
+
+**Read** (npm registry, GitHub, the tools' own documentation):
+
+| What | Answer |
+|---|---|
+| Current versions | TypeScript 7.1.2, vitest 5.1.2, jest 30.5.2, eslint 10.17.0, prettier 3.10.3, biome 2.6.12, npm 12.2.3, pnpm 12.31.0 |
+| typescript-eslint 8.77.0 | accepts `typescript >=4.8.4 <6.1.0`: **not TypeScript 7** |
+| Node lines still supported | 22 (until 2027-04-30), 24 (2028-04-30), 26 (LTS since 2026-10-28, until 2029-04-30); 20 ended 2026-04-30 |
+| Corepack | not shipped with Node 25 and later; pnpm's CI page says not to use it |
+| `actions/setup-node` v7.2.0 | `node-version-file` reads `.nvmrc`, `.node-version` and `package.json`; `cache` needs a lock file, and for pnpm needs pnpm installed first |
+| pnpm in CI | uses the frozen lock file by itself. A dependency's install script nobody allowed fails the install from pnpm 11 on (`strictDepBuilds` is true); pnpm 10 skips it with a warning |
+| pnpm's own npm package | 12.31.0 has an install script that puts its native program in place; 9, 10 and 11 have none |
+| Biome 2 | `files.ignore` is gone: `files.includes` with `!!` patterns; `biome lint` with no path reads the whole folder; its formatter's default is tabs |
+| TypeScript 6 defaults | `strict` on; `types` empty, so Node projects need `"types": ["node"]` |
+| Node's type stripping | on by default from 22.18; doesn't check types; refuses enums, parameter properties and decorators |
+| SeamSpec 0.1.3 (the latest) | runs pytest and **vitest**; jest is planned for its 0.2. It looks for vitest in the **root** `package.json` only, and its rules live in `tests/seamspec/` |
+| The 40 locked rules' tests | none names TypeScript, `package.json` or npm |
+
+**Not verified yet.** pnpm, biome, jest and TypeScript 7 aren't on this machine, and nothing was downloaded. The build checks each before relying on it:
+- every pnpm command (`pnpm add --lockfile-only` in the starter included), `npm install --global pnpm@<version>` on a runner, and whether pnpm then switches to the version `packageManager` names;
+- `biome lint` with no `biome.json`, its exit code for warnings, and whether `biome ci .` objects to JSON files SWERepo and SeamSpec write;
+- `jest --ci` with no tests;
+- `tsc --noEmit`, `tsc -b --noEmit`, `erasableSyntaxOnly` and `allowImportingTsExtensions` on TypeScript 7;
+- `setup-node`'s `cache-dependency-path` and `node-version-file` for a project in a subfolder;
+- SeamSpec running its pytest and vitest runners in one repository;
+- `npm ci` with npm 12, which has new settings for install scripts;
+- Dependabot's `npm` entry for a pnpm workspace.
+
+---
+
+### Change A: a Node project
+
+1. **The stack is `node`** in `.swerepo.toml` (`stack = "node"`), one stack for both languages. Messages say "TypeScript" where the project has a `tsconfig.json`, else "JavaScript". On the command line it is `typescript` (G).
+2. **What counts:** a folder with a `package.json`. A `tsconfig.json` alone no longer makes a project: `tests/tsconfig.json` is common and isn't one. Detection keeps its two kinds, `typescript` and `javascript`; both map to the stack `node`.
+   - **A root `package.json` that only holds tools isn't a project.** Many repositories keep one for prettier or commit hooks. It is tools only when it has no workspace, no `test`, `start` or `build` script, no `main`, `bin` or `exports`, no vitest or jest, and no JavaScript or TypeScript source at the root outside other projects. Configuration files (`*.config.*`, dotfiles such as `.prettierrc.js`) don't count as source. The plan says so. One function decides, for CI, Dependabot, `.gitignore`, Helm and the hygiene rules, so a Python or Go repository with such a file keeps the templates it has.
+3. **Order in one folder:** Python, Go, Rust, then Node (`KIND_ORDER` has them the other way today). A Python or Go project often keeps a `package.json` for prettier or commit hooks. The plan names the one left out, as it does for a Python root with a `go.mod`.
+4. **The package manager,** in this order:
+   - `packageManager`, or `devEngines.packageManager`, in the project's or its workspace's `package.json`;
+   - the lock file: `package-lock.json` or `npm-shrinkwrap.json` is npm, `pnpm-lock.yaml` is pnpm;
+   - `yarn.lock`, `bun.lock` or `bun.lockb`, or a `packageManager` naming yarn or bun: not supported, looked for before the next line;
+   - none: npm.
+   - Two lock files and no `packageManager`: the project gets no jobs, and the plan says which file to remove.
+   - **yarn and bun aren't supported in 0.7:** named with the way out that exists today (`[projects] not_covered`, or `[github] extra_required_checks` for the project's own workflow).
+5. **Node versions** for the test matrix, following Python's principle (`inv_2c3b6053`: test what the project declares):
+   - `.nvmrc` or `.node-version`, in the project's folder, then its workspace's: that version alone, through `node-version-file` with that path (never `package.json`, where it picks one version of a range);
+   - else `engines.node`: each supported line it allows, of 22, 24 and 26. If it allows only an ended line, that line, with a warning;
+   - else the newest LTS, 26, pinned as `NODE_PIN` and moved by `update`, as Rust's is.
+   - Ranges are read by a small reader (`>=`, `^`, `~`, `x`, `||`, hyphens, and two conditions together, such as `>=22.18 <25`). One it can't read takes the last case, with a note.
+6. **Recorded** per project: `stack`, `lint`, `manager`, `node` (versions, or `file`), `locked`, `checks` (B.2), `workspace` and `builds` (C). `Project._stack_from` checks each one as strictly as Rust's.
+
+### Change B: CI (`ci/workflow@8`)
+
+1. **The job names don't change:** `lint`, `test` and `test-macos`, with `-<job>` for a listed project. So `ci-ok`, the ruleset and `macos_jobs()` stay as they are.
+2. **Which command runs each check.** Teams keep their options in `package.json` scripts, so SWERepo asks there first:
+
+   | Check | The project's script, first found | Else, when the tool is in its dependencies |
+   |---|---|---|
+   | tests | `test` (not npm's placeholder) | `vitest run`, `jest --ci`; with neither, `npm test`, which fails until there is one |
+   | lint | `lint` | `biome lint`, `eslint .` (each only with its own configuration file) |
+   | format | `format:check`, `check:format`, `prettier:check` | `biome format`, `prettier --check .` (the same); not when the `lint` script already runs `biome check` or `biome ci` |
+   | types | `typecheck`, `type-check`, `check-types` | `tsc --noEmit`, or `tsc -b --noEmit` with project references |
+
+   - A `lint` script that changes files isn't used, since it would repair the problem in CI and pass: `--fix`, `--write`, Biome 1's `--apply` and `--apply-unsafe`, and `-w` after `prettier` (after `npm run` it means a workspace). The tool's own row is used instead.
+   - **No test script and no known runner:** the job runs `npm test` and fails, as a Python project with no tests does. The plan says so before anything is applied.
+   - A tool runs through `npx --no-install` (`pnpm exec`), so CI never downloads one the project doesn't have.
+   - What is recorded is the choice (`checks = ["script:test", "tool:eslint"]`), from a fixed list. The workflow is rebuilt from that.
+3. **Types are checked in the `lint` job.** vitest passes with a type error (checked), so without this step a broken TypeScript project is green. `--typecheck` stays Python's. It runs last, so what it writes can't disturb the other checks. A Vue, Svelte or Astro project with no script of its own is left out with a note, since plain `tsc` can't read its files.
+4. **Day one:**
+   - A check the project already has a script or a configured tool for is required.
+   - Types without a script of its own: advisory, until `lint = "strict"`, as Rust's clippy is.
+   - No linter at all: `biome lint`, at a version SWERepo pins, on the changed files only, downloaded by `npx` as `uvx` does for ruff. **Not its formatter:** its default is tabs, and touching one line would reformat a whole file.
+   - With no changed file it stops before calling biome, which would otherwise read the whole folder. `.seamspec` and `tests/seamspec` are left out of the list. Both as the Python version does.
+   - **Prettier and SWERepo's own files:** `prettier --check .` fails on files SWERepo writes (checked), so its setup pull request would turn such a project red. Where CI runs Prettier, the `ci` component adds a marked block to `.prettierignore`, as `security` does to `.gitignore`. It names only SWERepo's own files, `docs/adr/` and `docs/progress/` (where it also writes later), `.seamspec/`, `tests/seamspec/` and a Helm chart's `templates/`, never a whole folder of the person's such as `docs/`. Prettier reads the file only from the folder it runs in (checked), so each project whose format check runs there gets its own.
+   - **Biome** formats JSON too, and SWERepo's and SeamSpec's JSON files aren't laid out its way. Its settings are JSON, which SWERepo can't extend with a marked block, so the line to add to `files.includes` (`"!!.github/swerepo"`, `"!!.seamspec"`, `"!!tests/seamspec"`) is one of the steps **before merging** the setup pull request, and `check` reports it (I.2). ESLint reads only JavaScript and TypeScript: only `tests/seamspec` matters.
+   - A project SWERepo starts is strict from the first day.
+5. **Install:** `npm ci`, or `pnpm install --frozen-lockfile`. With no lock file, `npm install` (or pnpm's), and the plan and `check` say to commit one.
+6. **pnpm without a third-party action:** `npm install --global pnpm@<version>`, after `setup-node`. No corepack. The version is the one `packageManager` or `devEngines.packageManager` names, read when the job runs so it can't go stale; else one SWERepo pins.
+   - A `+sha512…` ending is removed. What is left must be a version or a range (digits, letters and `. - ^ ~ < > = | *` and spaces only), with at least one digit, so no address, path or tag such as `latest` gets through; otherwise the job fails and says why. It is passed as one quoted word (`"pnpm@$version"`), so a space can't add a second package.
+7. **Cache:** npm's through `setup-node`, with `cache-dependency-path` naming the project's or workspace's lock file; none without a lock file. None for pnpm in 0.7, whose cache needs pnpm before Node (question 4).
+8. **Dependencies' install scripts** follow the project's own settings. SWERepo adds no `--ignore-scripts`: packages such as `better-sqlite3` need theirs. Jobs keep `contents: read` and `persist-credentials: false`.
+9. **No build step** for the project itself (question 3).
+
+### Change C: workspaces
+
+TypeScript monorepos are usually npm or pnpm workspaces: one lock file at the top, many packages below. They are treated as Cargo's are (P12-D10, P12-D23).
+
+1. **A workspace is one project,** at its root, until a member is listed. Its members aren't reported as missing from `--projects`.
+2. **Finding members:** npm's `workspaces` in `package.json`; for pnpm, the `packages:` list in `pnpm-workspace.yaml`, read by a small reader for a list of strings, quoted or not, with comments. Other keys (`catalog:`, `allowBuilds:`) are passed over. Both forms of npm's (`[...]` and `{"packages": [...]}`) and exclusions (`!**/test/**`) are read. Anything else in that key: a note, and only the root's jobs.
+3. **The root's checks** (its own script is often `turbo run test` or `nx`). With no member listed, the first of these that exists:
+   1. the root's own script;
+   2. the members' scripts, all at once with `--if-present` (a member without the script would fail the run, checked), when at least one member has it;
+   3. the root's tool (`vitest run`, `jest --ci`);
+   4. for tests only: `npm test`, which fails, since nothing is tested.
+4. **A listed member** has its own jobs. They install the **whole workspace at its root**, as its developers do, and build the siblings there; the member's own checks then run in its folder, as plain `npm run lint` and `npm test`. Installing only the member leaves out the root's shared tools (checked).
+5. **Sibling packages are built first.** A service using `packages/common` fails if that isn't built (checked), and nothing in the service's own scripts builds it. So its jobs first run `build --if-present` for each workspace package it uses, directly or through another, in dependency order. SWERepo reads that order from the manifests and records it as `builds`; `check` says when it no longer matches.
+   - All four dependency lists count, `devDependencies` too, at every step: a sibling's own build may need another package's.
+   - Packages that depend on each other are built in the order of their folders, with a note.
+   - Code generation outside `build` (`prisma generate`) isn't guessed: a note in the spec.
+6. **When members are listed, the root's own script is left out,** because `turbo run test` would run the listed members twice and can't exclude them. The root's tool is left out for the same reason. The plan says so.
+   - Each member that isn't listed and has code gets its own steps in the root's jobs, **run in its folder** as a listed member's are, with the choices of B.2. `AGENTS.md` writes them as `(cd packages/common && npm test)`.
+   - A member that has code and no test is named in the plan and by `check`. If none of them has a test, the first one's `npm test` runs and fails; `[projects] not_covered` is the way out, as for any project.
+   - A member with no code (shared settings, or only `.d.ts` files) has nothing to check. When only such members are left, or none, the root has no jobs. One function decides, `node_has_own_work`, for CI, Helm and the hygiene rules, as Cargo's does.
+7. **Polyglot:** a workspace, a Go module and a Python service in one repository need nothing more. Each is a project of its own stack, as in 0.5.
+
+### Change D: Dependabot (`github/dependabot@5`)
+
+1. An `npm` entry after `cargo`, which covers npm and pnpm. Its folders are a workspace's root once, and each other project's own, with or without a lock file. yarn and bun projects are left out. A root Node project no longer gets the `pip` entry that a repository with no manifest gets.
+2. The week-long cooldown (`inv_abcc9759`), and minor and patch updates as one pull request, as for every other ecosystem.
+3. `rebuild` keeps building `@2` to `@4` as they were.
+4. `workflow_version` asks about Node first: `@8` with a Node project, charts or not; the rest as today.
+
+### Change E: the new-dependency rule
+
+1. A new name in `dependencies`, `optionalDependencies` or `peerDependencies` needs an ADR. `devDependencies` don't.
+2. The repository's own packages don't: `workspace:`, `file:` and `link:` inside the repository, and a name that belongs to a member of the same workspace. The members are read at both ends of the comparison, as Cargo's are. Swapping a shared package for a registry one of the same name still needs an ADR.
+3. `catalog:` (pnpm) is a normal entry: the name is what counts. For `"x": "npm:real@^1"` the name is `real`.
+4. A workspace's unlisted members count with its root, as Cargo's do.
+5. **A limit, said in the spec:** front-end projects bundled by Vite often list everything under `devDependencies`, and the rule can't tell which of those reach users.
+
+### Change F: service boundaries
+
+`swerepo check` warns when one service uses another's code, and says where. TypeScript has three ways:
+
+1. **`package.json`:** a dependency on the other project's package name through the workspace, or a `file:` or `link:` path into its folder.
+2. **`tsconfig.json`:** `paths` (from `baseUrl` when set), `references` or `extends` into its folder. The file allows comments and trailing commas. The reader takes strings whole first, since `"@orders/*"` contains what looks like the start of a comment.
+3. **An import** by relative path, such as `../../orders/src/db`: `import`, `export … from`, `import()` and `require()` in `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs` and `.cjs` files. The source is read in pieces (comments, strings, the rest), so an import inside a comment or a string doesn't count. Installed and built folders are skipped.
+
+**Members nobody listed.** Today a file in a workspace member that isn't listed belongs to no project, so its imports aren't looked at. From `@2`:
+- Such a member's own imports are checked as its workspace's: `packages/common` importing `apps/web` is reported.
+- A service using that member isn't reported: `apps/web` using `packages/common` is what the workspace is for.
+- A listed member using another listed member is reported, unless `[projects] shared` names it.
+- The same for Cargo and uv workspaces, so the rule means one thing.
+- Workspaces are found from the repository's files, not from the listed projects. A uv workspace whose root has no project of its own, or a workspace in a subfolder nobody listed, isn't in that list, and its unlisted members would be skipped (reproduced). Such a member is then reported under its own folder's name.
+
+`hygiene/service-boundaries@1` is released, so `@2` carries the new reading. `outgrown` offers it where `@1` is locked and the root or a listed project is Node, or a workspace has a member nobody listed. The rule's scope gains `package.json`, `pnpm-workspace.yaml`, `tsconfig*.json` and the source files; `ci-tests`' gains the first two.
+
+### Change G: starting a TypeScript project
+
+1. **`--start typescript`** and `--start services/web=typescript`; "typescript" in the start menu; `swerepo add service web --lang typescript`.
+2. **SWERepo writes the files,** since `npm init -y` leaves a test that fails and no TypeScript (checked). Staged in a temporary folder, then moved, as the others are:
+   - `package.json`: private, `type: module`, `engines.node >=22.18`, and the scripts `start`, `test`, `lint`, `format:check` and `typecheck`;
+   - `tsconfig.json`: strict, `noEmit`, `types: ["node"]`, `erasableSyntaxOnly` (only the syntax Node runs itself) and `allowImportingTsExtensions` (Node needs `./greeting.ts` written out);
+   - `biome.json`: spaces, and `.github/swerepo`, `.seamspec` and `tests/seamspec` left out with Biome 2's `files.includes`;
+   - `src/index.ts`, `src/greeting.ts` and `tests/greeting.test.ts`.
+3. **Then,** still in the temporary folder, `npm install --package-lock-only --save-dev typescript vitest @biomejs/biome @types/node`: it records the versions and writes the lock file, with no `node_modules` to move (checked). After the move, `npm ci` installs them, as `uv sync` does for Python; a failure there is a note with the command to finish.
+4. **Why these tools:**
+   - **biome** is one tool for lint and format, and works with TypeScript 7. ESLint's TypeScript rules don't yet (checked). An existing project keeps its ESLint and Prettier.
+   - **vitest** is what SeamSpec runs, so rules can be written in TypeScript.
+   - **No build step:** Node runs the files directly.
+5. **npm,** unless the folder is inside a pnpm workspace. There the same step is `pnpm add --save-dev --lockfile-only …`, so npm isn't needed, and `pnpm` is the tool looked for before starting.
+6. **Inside a workspace** it joins as a member: nothing to add when a pattern such as `services/*` already covers it; else one line in `package.json`'s `workspaces`. A `pnpm-workspace.yaml` that would need a new line is refused, with the line to add.
+   - The member brings no lock file: the one made in the temporary folder isn't moved. The workspace's own is refreshed after the move (`npm install --package-lock-only`, or `pnpm install --lockfile-only`), or CI's install fails (checked).
+   - The line goes into either form of `workspaces`, with every other byte kept, and the result is read back as JSON before anything is written.
+7. The menu, `--yes`, `--dry-run` and the single "Apply?" work as they do for the other languages (`inv_5f6d4aff`).
+
+### Change H: SeamSpec
+
+1. **`hygiene/ci-tests@4`** also accepts a Node project's test command: `npm test`, `pnpm test`, or the tool directly. Offered through `outgrown`, as `@3` was for Go and Rust; so are `service-boundaries@2` and `privacy@3`.
+   - `--if-present` is accepted only with `--workspaces` or `pnpm -r`, and only while a member has a `test` script. On one project's test it would hide a deleted script.
+   - With members listed, each other member that has a test needs its own test step, run in its folder. One tested member doesn't stand for the rest.
+   - Flags that run nothing are refused: `--version`, `--help`, `vitest list`, `jest --listTests`, `--passWithNoTests`.
+2. **SWERepo's own hygiene rules stay pytest,** in a `.venv` at the root, as in a Go or Rust repository.
+3. **Rules in TypeScript, new:** where SeamSpec has its vitest runner on, the `seamspec` job also sets up Node and installs the root project, beside the `.venv`. One function writes these steps for `swerepo-ci.yml` and for the separate `seamspec.yml`, which a Node-only repository gets too. This is the first language besides Python whose code a locked rule can import.
+4. **Only at the root:** SeamSpec 0.1.3 looks for vitest in the root's `package.json`. In a monorepo of services it doesn't, and SWERepo says so. Per-service rules wait for SeamSpec's own support, as for Go and Rust.
+5. A vitest project's normal tests would also pick up `tests/seamspec/*.test.ts`. The starter's `test` script leaves that folder out (`vitest run --exclude 'tests/seamspec/**'`); in vitest's settings instead, it would hide the rules from SeamSpec too. An existing project gets a note.
+6. **`[runners.pytest]` is added beside `[runners.vitest]`,** never in its place.
+
+### Change I: smaller items
+
+1. **Commands** in `AGENTS.md` and `CONTRIBUTING.md` are the ones CI runs, from one function, as `stack_runs` does.
+2. **`check`** warns when `node` or `pnpm` isn't installed, when a project has no test, when there is no lock file, and when what CI was built from has changed: the manager, Node versions, scripts, or `builds`. It also says when the project's Biome, ESLint or Prettier would touch `.seamspec` or `tests/seamspec`, whose files are locked by their hash, and gives the line to add. A project whose test command passes with no tests (`node --test`, `--passWithNoTests`) and has none is named too.
+3. **`.gitignore`** (`security/gitignore@4`): `node_modules/`, `coverage/`, `*.tsbuildinfo`. Not `dist/`, which some projects commit on purpose.
+4. **Privacy** (`hygiene/privacy@3` and `swerepo privacy`): the `author`, `contributors` and `maintainers` a `package.json` declares are allowed, as a crate's are, whether written as text or as an object. An `_authToken`, `_auth` or `_password` in any `.npmrc` with a value in it is reported; `${NPM_TOKEN}` isn't, but a real value given as a default (`${NPM_TOKEN:-abc}`) is. `swerepo privacy` counts `*.test.*` and `*.spec.*` files in every JavaScript and TypeScript ending, and `__tests__/`, as tests.
+5. **Helm:** a root Node project counts as deployable.
+6. **`docs/OBSERVABILITY.md`:** a JavaScript row, its status read from OpenTelemetry's page during the build.
+7. **`prepare-pr`:** the "no tests yet?" step names vitest and jest, which fail with no tests, and `node --test`, which passes.
+8. **Wording:** "TypeScript isn't supported yet" goes, from the plan, `check`, the README and the spec.
+9. **Speed:** the 40 locked rules take 85 to 115 seconds of a 230-second budget. No test of this phase downloads a package: fixtures are files, and the real installs run on GitHub.
+
+### End to end: a shop with three languages
+
+The root has a pnpm workspace of `apps/web` and `packages/common`; beside it, `services/api` (Go) and `services/forecast` (Python).
+
+1. `swerepo init --projects apps/web,services/api,services/forecast --service-docs`
+2. `swerepo-ci.yml` (`@8`):
+   - `lint-apps-web`: install the workspace at its root, build `packages/common`, then in `apps/web` the project's `lint`, `format:check` and `typecheck` scripts;
+   - `test-apps-web`: the same first two steps, then `pnpm test`, on each Node line `engines` allows;
+   - `lint` and `test` for the workspace's root: `packages/common`, the member that isn't listed;
+   - the Go and Python jobs exactly as in 0.6; `ci-ok` waits for all of them.
+3. `dependabot.yml` (`@5`): `github-actions`, `uv` for `/services/forecast`, `gomod` for `/services/api`, `npm` for `/`.
+4. A pull request adding `zod` to `apps/web`'s `dependencies` needs an ADR in `apps/web/docs/adr/`. One adding `@shop/common` doesn't.
+5. If `apps/admin` is listed later, `import { db } from "../../web/src/db"` in it gets a boundary warning.
+
+### Locked rules this touches
+
+| Rule | How it holds |
+|---|---|
+| `inv_7bc9c95a` (released templates never change) | `workflow@8`, `dependabot@5`, `gitignore@4`, `ci-tests@4`, `service-boundaries@2` and `privacy@3` are new versions |
+| `inv_2c3b6053` (exactly the declared Python versions) | unchanged; Node's matrix follows its principle |
+| `inv_197d9002` (never red on day one) | B.4 follows its principle; a new rule can lock it for Node |
+| `inv_d60c0b08` (uv the only Python installer) | its pattern lists pip, pipx, poetry, brew and apt; `npm` and `pnpm` don't match |
+| `inv_b55c3d80` (`ci-ok` waits for every job) | the job names are unchanged |
+| `inv_abcc9759`, `inv_3a2cee7d` (Dependabot waits a week) | the `npm` entry has the cooldown |
+| `inv_406a6a60` (services' ADRs and specs) | Node services get the same docs and per-project dependency rule |
+| `inv_bba29144` (Go and Rust CI), `inv_15cd3b49` (charts) | the same jobs, copied to `@8` |
+| `inv_5f6d4aff` (starting a project) | unchanged; the same steps for one more language |
+| `inv_9744d166` (never editing the person's files) | **needs a supersede.** It names the three workspaces `--start` may add a member to (Cargo, uv, `go.work`). The replacement adds npm's `workspaces` and the npm or pnpm lock file, with a test. Proposed in build step 6; the owner approves it before that commit. The `.prettierignore` block is already allowed: one marked block at the end |
+| `inv_db08a94a` (the six hygiene rules work as rendered) | holds for the new versions; run on them in steps 4, 5 and 7 |
+| `inv_62d51113` (no personal data) | unchanged here: it is this repository's own |
+
+**Rules the build would propose** (the owner approves): Node CI runs the declared versions and never downloads an undeclared tool; a check the project didn't have never blocks on day one; a listed workspace member builds its siblings first.
+
+### Not in this phase
+
+- yarn, bun and Deno; Vue and Svelte type checks without a script; browser tests (Playwright, Cypress).
+- Dockerfiles, bundling and publishing to npm.
+- Enterprises that allow only GitHub's own actions: this design adds no new third-party action, but the older gap (`setup-uv`, `golangci-lint-action`) stays under Later.
+- SeamSpec's jest runner and per-service rules.
+
+### Build order
+
+1. A and B: detection, records, the workflow. 2. C: workspaces. 3. D and E. 4. F. 5. H. 6. G: start, menu, `add service`, and the supersede of `inv_9744d166`. 7. I, the spec, the README, and a trial on a real TypeScript repository on GitHub before Gemini's code review.
+
+### Questions for the reviewer
+
+1. **Scripts first** (B.2): is asking `package.json`'s scripts before the tools right? The risk is a script that checks less than its name says.
+2. **Types inside `lint`,** or a `typecheck` job of its own as Python's opt-in has?
+3. **A project's own `build`:** should CI run it when the script exists? Proposed: no. Many need settings CI doesn't have (Next.js, for example), but a broken build then goes unnoticed.
+4. **pnpm's cache:** none (proposed), or `pnpm/action-setup`, pinned, for the cache it makes possible?
+5. **`builds`** (C.5): is computing the order right, or is there a case where `build --if-present` for each sibling isn't enough?
+6. **C.6:** is leaving out the root's `turbo` or `nx` script when a member is listed the right trade?
+7. **`peerDependencies`** (E.1): an ADR, as proposed, or not?
+8. **Does an unsupported manager (yarn, bun) need more** than being named?
+9. **What did "Not verified yet" miss,** and can you confirm any of it?
+10. **Anything in §20's Phase 14 this design misses?**
+
+### Owner choices
+
+The owner accepted all three proposals on 2026-12-26.
+
+1. **The starter's tools:** vitest and biome with npm **(decided)**, or vitest with ESLint and Prettier? ESLint's TypeScript rules don't support TypeScript 7 yet, so that choice means starting on TypeScript 6.
+2. **Type errors in an existing project without a type-check script:** a warning at first **(decided)**, or required from day one?
+3. **yarn and bun:** named but not supported in 0.7 **(decided)**.
+
+---
+
+## Reviewer findings (design round 1)
+
+### What was checked and what wasn't
+
+- **Read in the repository:** `CODE_REVIEW.md`, `docs/adr/ADR-20261226-1e88-typescript-and-javascript-projects-npm-and-pnpm-their-own.md`, `SWEREPO-SPEC.md` (especially §6, §10, §11, §13, §15 and §20), `docs/reviews/phase-12.md`, `swerepo/detect.py`, `swerepo/ci.py`, `swerepo/start.py`, `swerepo/prrules.py`, `swerepo/boundaries.py`, `swerepo/init.py`, `swerepo/seamspec_component.py`, `swerepo/check.py`, `swerepo/github.py`, `swerepo/rebuild.py`, `swerepo/deploy.py`, `swerepo/privacy.py`, `swerepo/commands.py`, the workflow and hygiene templates under `swerepo/templates/`, and all 40 `LOCKED` SeamSpec invariants under `.seamspec/invariants/` (with full test reads of `inv_9744d166`, `inv_db08a94a`, `inv_7bc9c95a`, `inv_d60c0b08` and `inv_5f6d4aff`).
+- **Run locally in throwaway folders outside the repository** (Node `26.10.0`, npm `11.19.1`, offline with local `npm pack` tarballs, cleaned up afterwards):
+  1. `cd apps/web && npm ci` in an npm workspace where `apps/web` depends on `packages/common` and `packages/common`'s `build` script invokes both a tool in `packages/common`'s `devDependencies` and a tool in the workspace root's `devDependencies` (`P14-D01`);
+  2. `npm run build -w packages/common`, `-w @shop/common`, and `-w ../../packages/common` when the working directory is `apps/web` (`P14-D01`);
+  3. `cd apps/web && npm ci --include-workspace-root` followed by `npm run build -w @shop/common` (`P14-D01`);
+  4. `npm`'s own `npm-package-arg` and `npm-pick-manifest` parsing on `pnpm@10.6.0`, `pnpm@10.6.0+sha512.abcdef1234`, and `pnpm@^10.6.0` (`P14-D05`);
+  5. Node `26.10.0` native ESM type stripping (`"type": "module"`) on relative TypeScript imports `./greeting.ts` (exit `0`) versus `./greeting.js` and `./greeting` (both exit `1`, `ERR_MODULE_NOT_FOUND`; `P14-D02`).
+- **Checked from official documentation only** (`pnpm`, `biome`, `jest` and `tsc` are not installed on this machine):
+  - `pnpm` 10+: `packageManager` `+sha512` suffixes, `manage-package-manager-versions` (enabled by default), `strict-dep-builds` / `onlyBuiltDependencies` / `allowBuilds` default exit status in CI, and `--filter` versus `--dir`;
+  - Biome 2.x: `biome lint` without `biome.json`, exit status on warnings (`0` unless `--error-on-warnings`), default target when given no positional path (`.`), and Biome 2.0's removal of `files.ignore` in favour of negated patterns in `files.includes`;
+  - Jest: `jest --ci` exit status when no tests match (`1` unless `--passWithNoTests`);
+  - TypeScript: `tsc -b --noEmit` support for project references (TypeScript 5.6+, 6.x and 7.x), `erasableSyntaxOnly`, and `allowImportingTsExtensions`;
+  - GitHub `actions/setup-node` (`cache-dependency-path` and `node-version-file` path resolution) and Dependabot `package-ecosystem: "npm"` support for `pnpm-lock.yaml`, `pnpm-workspace.yaml` and `catalog:`;
+  - OpenTelemetry JavaScript signal status (`opentelemetry.io/docs/languages/js/`): Traces `stable`, Metrics `stable`, Logs `development`.
+
+### Strengths
+
+1. **Right hierarchy for Node CI checks (`Change B.2`–`B.4`).** Asking `package.json` scripts before falling back to declared tools, refusing mutating `--fix` / `--write` scripts, running tools only through `npx --no-install` / `pnpm exec`, and keeping unconfigured type checks and unlinted codebases non-blocking on day one match how real TypeScript repositories work while preserving `inv_197d9002`'s principle.
+2. **Workspaces modeled as one project until a member is listed (`Change C.1`, `C.6`).** Matching Cargo's workspace model avoids generating dozens of jobs for internal helper packages while still giving listed services independent `lint-<job>` and `test-<job>` gates under `ci-ok` (`inv_b55c3d80`).
+3. **Zero new Python dependencies and zero new third-party GitHub Actions (`What stays true` #4, `Change B.6`).** Keeping SWERepo stdlib-only for JSONC / `pnpm-workspace.yaml` and installing `pnpm` without `pnpm/action-setup` or removed Corepack keeps the supply-chain surface tight.
+4. **Backwards compatibility for non-Node repositories (`What stays true` #5, `inv_7bc9c95a`).** Gating `ci/workflow@8`, `github/dependabot@5`, and `security/gitignore@4` on the presence of a Node project ensures Python, Go, Rust, and Helm-enabled repositories keep rendering their released templates byte for byte.
+5. **First non-Python language with direct SeamSpec test imports (`Change G.4`, `Change H.3`).** Choosing `vitest` for the TypeScript starter aligns directly with SeamSpec `0.1.3`'s vitest runner.
+
+### Findings
+
+#### P14-D01 · blocker · A listed workspace member running `npm ci` and sibling `builds` from its subfolder omits workspace-root `devDependencies`, breaks `-w <folder>`, and mispoints `setup-node`'s cache
+
+- **Where:** Change C.4–C.5 (`CODE_REVIEW.md:127-128`), Change B.7 (`CODE_REVIEW.md:117`), End-to-end example step 2 (`CODE_REVIEW.md:213-215`), compared with Cargo's `Project.workdir` in `swerepo/ci.py:1303-1305` and `swerepo/ci.py:1597`.
+- **What goes wrong:**
+  1. **Missing workspace-root `devDependencies`:** Change C.4 runs a listed member's jobs in its subfolder (`working-directory: apps/web`) with `npm ci`. Tested locally with Node `26.10.0` and npm `11.19.1`: `cd apps/web && npm ci` implicitly scopes npm to `-w @shop/web` **without `--include-workspace-root`**, so nothing in the workspace root's `devDependencies` is installed into `node_modules/.bin`. In most npm/pnpm TypeScript monorepos, shared build, lint, and test tools (`typescript`, `tsup`, `biome`, `eslint`, `vitest`) are declared in the workspace root's `devDependencies` rather than duplicated in every member. In our local reproduction, `packages/common`'s `build` script calling a root `devDependencies` binary failed with **exit status 127 (`command not found`)** after `cd apps/web && npm ci`, and **passed (`exit 0`)** once `--include-workspace-root` was added.
+  2. **Broken `-w <folder>` / `pnpm --dir <folder>` from a member subfolder:** Tested locally from `apps/web`: `npm run build -w packages/common --if-present` **exited `1`** (`npm error --workspace=packages/common`) because npm resolves a path passed to `-w` relative to the current working directory (`apps/web/packages/common`), not the workspace root. `pnpm --dir packages/common` likewise resolves relative to the current working directory, and `-w <package-name>` / `pnpm --filter <package-name>` cannot address an unnamed workspace member.
+  3. **`actions/setup-node` `cache-dependency-path`:** `actions/setup-node` ignores `defaults.run.working-directory` and looks for `package-lock.json` at the repository root by default. A standalone project in `services/web` needs `cache-dependency-path: services/web/package-lock.json`, and a listed member of a workspace at `frontend` (or `.`) needs `frontend/package-lock.json` (or `package-lock.json`), just as `ci._go_jobs` (`swerepo/ci.py:1597`) and `ci._uv_locked` (`swerepo/ci.py:216`) resolve lock paths.
+  4. **Workspace `devDependencies` and cycles in `builds`:** A listed service's `lint` and `test` jobs also import workspace packages declared in its **`devDependencies`** (such as `@shop/test-utils` or a local `@shop/eslint-config` with a `build` script), and JS monorepos occasionally have `devDependencies` cycles between internal packages. A naive recursive walk without cycle breaking will loop or crash.
+- **Proposed fix:**
+  - Run a listed workspace member's jobs from its **workspace root** (`Project.workdir = project.workspace or project.folder`, matching Cargo in `swerepo/ci.py:1303-1305` and local `AGENTS.md` `(cd <workdir> && ...)` commands in `swerepo/init.py:751-754`): install with `npm ci -w <member> --include-workspace-root` (or `pnpm install --frozen-lockfile --filter ./<member>... --filter .`), build each sibling in `builds` with `npm run build -w <sib> --if-present` / `pnpm --dir <sib> run --if-present build`, and run `<member>`'s checks with `-w <member>` / `pnpm --dir <member>` (or `working-directory: <member>` per step after install and sibling builds). If you keep job-level `working-directory: <member>` instead, `npm ci` must pass `--include-workspace-root` and sibling `-w` / `--dir` paths must be computed relative to `<member>`.
+  - Point `setup-node`'s `cache-dependency-path` at the project's or its workspace's lock file (`package-lock.json` or `npm-shrinkwrap.json`), and omit `cache: 'npm'` when `locked` is false.
+  - Seed `builds` from the listed member's direct workspace `dependencies`, `devDependencies`, `optionalDependencies`, and `peerDependencies`, then transitively follow each sibling's `dependencies`, `optionalDependencies`, and `peerDependencies` in topological order, breaking any cycle deterministically.
+- **Developer response:** **Fix,** by a simpler route for the install. I reproduced the first two: with `npm ci` in `apps/web` the root's tools are missing and the sibling's build exits 127, and `-w packages/common` fails from there. My check had only covered a project whose tools were its own. Now the jobs install and build at the workspace's root, and the member's own checks run in its folder (C.4).
+  - **The whole workspace is installed,** not `-w <member> --include-workspace-root`. That works too (I tried it), but the plain form is what the developers run, needs no selector for pnpm that neither of us could verify, and costs only time. If the GitHub trial shows it is slow, it can narrow later.
+  - Because the checks run in the member's folder, its test command is plain `npm test`, which also removes most of D03's `--if-present` cases.
+  - **`builds`: one change to your list.** You follow a sibling's `devDependencies` only at the first step. A sibling's own build can need them (a shared build plugin, say), so all four lists count at every step, and cycles are broken by folder order.
+  - `cache-dependency-path` is named, and there is no cache without a lock file (B.7).
+
+#### P14-D02 · blocker · Starting a TypeScript project (`Change G.2`–`G.6`) copies `node_modules/` out of staging, breaks workspace lockfiles, needs Biome 2 / Node ESM starter settings, and requires superseding `inv_9744d166`
+
+- **Where:** Change G.2–G.6 (`CODE_REVIEW.md:161-175`), Locked rules table (`CODE_REVIEW.md:235`), `swerepo/start.py:394-431, 544-621`, `.seamspec/invariants/inv_9744d166.json`, and `.seamspec/tests/test_inv_9744d166.py`.
+- **What goes wrong:**
+  1. **`_staged_files` copies `node_modules/` (without `.bin` symlinks) into the repository:** Change G.2–G.3 stages the starter in a temporary folder, runs `npm install --save-dev typescript vitest @biomejs/biome @types/node`, and moves the staged files in as the other stacks do. In `swerepo/start.py:567-568, 604-608`, `_staged_files` walks `staging.rglob("*")` for regular non-symlink files and copies every one into the repository. Unlike `uv add --no-sync` or `cargo generate-lockfile`, `npm install` creates `node_modules/` with thousands of files and `.bin/` symlinks: `_start` would drop the `.bin/` symlinks, copy thousands of `node_modules/` files into the repository, and return all of them in `Started.files`.
+  2. **Starting inside an npm or pnpm workspace (`Change G.5`–`G.6`):** Running `npm install` in `staging` creates a member-level `package-lock.json` (which conflicts with the workspace's single lock file) and leaves the workspace root's `package-lock.json` or `pnpm-lock.yaml` out of date, so CI's `npm ci` / `pnpm install --frozen-lockfile` fails on the first push. Inside a pnpm workspace (`Change G.5`), `starter_tool` must check `pnpm` rather than `npm`.
+  3. **Starter config on Biome 2.x and Node 26 ESM (`Change G.2`, `Change H.5`):**
+     - **Biome 2.0 removed `files.ignore`:** `@biomejs/biome` `2.6.12` uses `files.includes` with negated patterns (for example `["**", "!!.seamspec", "!!tests/seamspec"]`); writing Biome 1.x's `files.ignore` fails Biome 2.x config validation on day one.
+     - **Node native ESM relative imports:** Tested locally on Node `26.10.0` with `"type": "module"`: `node src/index.ts` succeeds when `src/index.ts` writes `import { greeting } from "./greeting.ts"` (`exit 0`), and fails on `"./greeting.js"` and `"./greeting"` (`exit 1`, `ERR_MODULE_NOT_FOUND`). For `tsc --noEmit` to accept `./greeting.ts`, the starter's `tsconfig.json` must set `"allowImportingTsExtensions": true` alongside `"noEmit": true` and `"erasableSyntaxOnly": true`.
+     - **Excluding `tests/seamspec` from vitest (`Change H.5`):** Since Change G.2 writes six files (no `vitest.config.ts`), `"scripts.test"` in `package.json` needs `vitest run --exclude 'tests/seamspec/**'` (or a `vitest` config file) so normal `npm test` actually skips `tests/seamspec/*.test.ts` as H.5 promises.
+  4. **Locked rule `inv_9744d166` must be superseded:** The table at `CODE_REVIEW.md:235` implies `inv_9744d166` holds unchanged, but `.seamspec/invariants/inv_9744d166.json` exhaustively enumerates the pre-existing files `init` may edit: marked end blocks, one `.seamspec` entry in ruff settings, and `--start` inside *"a Cargo workspace, a uv workspace or a `go.work` that existed before the run"* (plus updating Cargo's or uv's lock). Editing an existing `package.json`'s `"workspaces"` array and updating a root `package-lock.json` or `pnpm-lock.yaml` is outside `inv_9744d166`'s locked assertion and requires `request_supersede` in the build. Also note that JSON forbids trailing commas (unlike TOML in `start.insert_member`, `swerepo/start.py:423`) and npm allows `"workspaces": {"packages": [...]}`.
+- **Proposed fix:**
+  - For a standalone start, run `npm install --package-lock-only --save-dev typescript vitest @biomejs/biome @types/node` in `staging` (writing `package.json` and `package-lock.json` with no `node_modules/`), then run `npm ci` in `start._settle` after moving the files in (mirroring Python's `uv add --no-sync` + `uv sync --locked` in `swerepo/start.py:550, 616`).
+  - When joining an existing npm or pnpm workspace, stage no member lock file (or unlink it before moving, as Python unlinks `uv.lock` in `swerepo/start.py:554`), insert the member into `package.json` `"workspaces"` with a JSON-verified byte-preserving helper (no trailing commas; array or `{"packages": [...]}`), and settle the workspace lock at `join.folder` (`npm install --package-lock-only` or `pnpm install --lockfile-only`).
+  - Write Biome 2's `files.includes` negation syntax, set `"allowImportingTsExtensions": true` and `"erasableSyntaxOnly": true` in `tsconfig.json`, pass `--exclude 'tests/seamspec/**'` in `"scripts.test"`, and plan a supersede of `inv_9744d166` to include npm workspace `package.json` / `package-lock.json` (and `pnpm-lock.yaml` when already covered by `pnpm-workspace.yaml`).
+- **Developer response:** **Fix,** all four. `--package-lock-only` does what you say: the lock file, no `node_modules`, and `npm ci` then works. A workspace whose lock file isn't refreshed fails `npm ci` (both tried). G.2, G.3 and G.6 are rewritten.
+  - `inv_9744d166`: you are right that its text names the three workspaces, so my table was wrong. A supersede is planned for step 6.
+  - `--exclude` goes in the `test` script and not in vitest's settings, where it would also hide the rules from SeamSpec.
+
+#### P14-D03 · blocker · `package.json` projects with no usable test runner, `hygiene/ci-tests@4`'s treatment of `--if-present`, and tooling-only root `package.json` files in polyglot monorepos
+
+- **Where:** Change A.2–A.3 (`CODE_REVIEW.md:78-79`), Change B.2 (`CODE_REVIEW.md:100-105`), Change C.3 & C.6 (`CODE_REVIEW.md:126, 129`), Change H.1 (`CODE_REVIEW.md:179`), Change I.5 (`CODE_REVIEW.md:193`), `swerepo/templates/seamspec/hygiene-ci-tests/3.py:38-47, 175-189, 256-289`, `swerepo/ci.py:1417`, `swerepo/deploy.py:62-67`, and `tests/test_phase13_hygiene.py:68`.
+- **What goes wrong:**
+  1. **Neither column matches for `tests` in Change B.2:** When a `package.json` has no `test` script (or only `npm init -y`'s `"Error: no test specified"` placeholder) and depends on neither `vitest` nor `jest` (for instance Mocha, Ava, `node --test` not wired to `"test"`, or a fresh `{}` `package.json`), Change B.2 does not say what `test` / `test-<job>` runs. Emitting a test job with no runner breaks `hygiene/ci-tests@4` and makes `ci-ok` falsely green; emitting `npm run test --if-present` on a single project would also pass with zero tests run.
+  2. **`--if-present` and workspace roots in `hygiene/ci-tests@4`:** Change C.3 and C.6 legitimately use `--if-present` for workspace fan-out (`npm run test --workspaces --if-present`, `npm run test -w <member> --if-present`, `pnpm -r run --if-present test`, `pnpm --dir <member> run --if-present test`). If `hygiene/ci-tests@4` accepts `--if-present` on an ordinary `npm run test --if-present` / `pnpm run --if-present test` command, an agent can weaken CI on any Node project by adding `--if-present` and deleting `"scripts.test"`. Conversely, if `hygiene/ci-tests@4` rejects `--if-present` everywhere, it fails on SWERepo's own workspace root jobs! In addition, `_root_project` in both `hygiene/ci-tests@4` (`swerepo/templates/seamspec/hygiene-ci-tests/3.py:256-269`) and `hygiene/service-boundaries@2` (`swerepo/templates/seamspec/hygiene-service-boundaries/1.py:438-451`) must return `None` when a root npm or pnpm workspace has all its members listed (`Change C.6`), or both hygiene rules will fail expecting a root project / root `test` job that CI intentionally omitted (`test_inv_db08a94a.py`).
+  3. **Tooling-only root `package.json` in a polyglot monorepo:** Go, Rust, and Python monorepos with services under `services/*` often keep a root `package.json` solely for Prettier, Husky, or Commitlint (`{"devDependencies": {"prettier": "...", "husky": "..."}}`, no `workspaces`, no `test`/`start`/`build` scripts, no `main`/`bin`/`exports`, and no root JS/TS source — cf. `tests/test_phase13_hygiene.py:68`, where `{"package.json": "{}\n"}` beside Cargo services expects `deploy.root_is_project(...) is False`). Under Change A.2 ("a folder with a `package.json`"), that root `package.json` becomes a root Node project (`inputs.root = True`): it adds failing/empty root `lint`, `test`, and `test-macos` jobs, **drops** per-service `test-macos-<project>` jobs (`swerepo/ci.py:1417`), and makes the root deployable in Helm (`swerepo/deploy.py:62`).
+- **Proposed fix:**
+  - When a Node project has no usable `test` script and neither `vitest` nor `jest` in its installed dependencies, still write `npm test` (or `pnpm test`) in its test job — just as a Python project with no tests still runs `uv run pytest` and fails until a real test is added (`SWEREPO-SPEC.md` §6.2) — and emit the plan / `check` note that `npm test` will fail until `"scripts.test"` runs a real test.
+  - At the repository root when subfolders hold projects (or like `[tool.ruff]`-only `pyproject.toml` in `tests/test_phase13_hygiene.py:67`), do **not** treat a root `package.json` as a root Node project when it has no workspace (`workspaces` / `pnpm-workspace.yaml`), no `test`/`start`/`build` script, no `main`/`bin`/`exports`, no `vitest`/`jest` dependency, and no JS/TS files at the root outside `NON_PROJECT_DIRS` and other projects; note in the plan that the root `package.json` holds repository tooling only.
+  - In `hygiene/ci-tests@4`, allow `--if-present` **only** alongside workspace selectors (`--workspaces`, `--ws`, `-w <member>`, `--workspace=<member>`, `pnpm -r`, `pnpm --recursive`, `pnpm --filter`, `pnpm --dir`, `pnpm -C`), reject `--if-present` on single-project `npm test` / `npm run test` / `pnpm test`, reject masking flags (`--version`, `--help`, `-h`, `vitest list`, `vitest --watch`, `jest --listTests`), and share the exact workspace-all-members-listed check across `ci.py`, `deploy.py`, `hygiene/ci-tests@4`, and `hygiene/service-boundaries@2`.
+- **Developer response:** **Fix.** All three gaps are real.
+  - With no runner the job runs `npm test` and fails, as Python's does, and the plan says so first (B.2).
+  - `--if-present` counts only with a whole-workspace selector. I went one step further than your list: it also needs a member with a `test` script, else the root's job passes having tested nothing (C.3, H.1). `-w` and `--dir` aren't on the list, since no job SWERepo writes needs them any more.
+  - A root `package.json` that only holds tools isn't a project (A.2). Two differences from your wording: it applies whether or not there are other projects, since a documentation repository with only prettier shouldn't get a failing test job either; and configuration files don't count as source, or `commitlint.config.js` would make a project of it.
+
+#### P14-D04 · should-fix · Service boundaries (`Change F`): `Repository.owner` drops unlisted root-workspace members, unlisted workspace packages clash with the end-to-end example, and naive comment stripping breaks `tsconfig.json` `paths`
+
+- **Where:** Change F.1–F.3 (`CODE_REVIEW.md:147-157`), End-to-end example (`CODE_REVIEW.md:208-226`), `swerepo/boundaries.py:21, 60-73, 281-283`, and `swerepo/templates/seamspec/hygiene-service-boundaries/1.py:38, 73-86`.
+- **What goes wrong:**
+  1. **`Repository.owner` returns `None` for unlisted members of a root workspace:** `MANIFESTS` in `swerepo/boundaries.py:21` already includes `"package.json"`. When `"."` is a workspace root in `self.projects` and `packages/common` is an unlisted member, `self.owner("packages/common/src/index.ts")` checks `between = ("packages", "packages/common", ...)`, finds `packages/common/package.json` in `MANIFESTS`, and returns `None` instead of `"."` (`swerepo/boundaries.py:70-72`). Outgoing imports from `packages/common` into a listed service (`apps/web` or `services/api`) are then silently ignored.
+  2. **The end-to-end example triggers a false boundary crossing if `packages/common` is owned by `"."`:** In `CODE_REVIEW.md:208-226`, the root pnpm workspace has `apps/web` (listed via `--projects apps/web,services/api,services/forecast`, without `--shared`) and `packages/common` (unlisted, covered by the root's jobs). Because `"."` has jobs of its own for `packages/common`, `projects` is `[".", "apps/web", "services/api", "services/forecast"]` and `shared` is `[]`. If `packages/common` maps to `"."`, `apps/web` depending on `@shop/common` (`workspace:*`) reports **`apps/web uses the root's project (apps/web/package.json)`**, and `hygiene/service-boundaries@2` fails on the design's own end-to-end setup!
+  3. **Comment stripping in `tsconfig.json` (`Change F.2`):** Standard `tsconfig.json` `paths` mappings contain `/*` inside JSON string literals — for example `"@orders/*": ["../orders/src/*"]` — and often contain trailing commas. A non-string-aware `/*...*/` regex matches from the `/*` inside `"@orders/*"` across to the `*/` inside `"../orders/src/*"`, corrupting the JSON. In addition, `compilerOptions.paths` targets resolve relative to `compilerOptions.baseUrl` when set (else the `tsconfig.json` folder), and `extends` (string or array of strings in TS 5+) can also reach into another service's folder.
+- **Proposed fix:**
+  - Teach `Repository` about workspace membership (Cargo, uv, npm, pnpm): an unlisted member `M` of workspace `W` belongs to `W` for **outgoing** checks (so `packages/common` importing `apps/web` or `services/api` is reported), while a listed member of `W` using an **unlisted** member of **its own workspace `W`** is allowed (unless that unlisted member transitively reaches another non-shared project). Using another **listed** member (`apps/admin` importing `apps/web`, as in step 5 of the end-to-end example) still reports a boundary crossing unless the target is in `[projects] shared`.
+  - Strip JSONC comments and trailing commas with a single-pass token regex that matches double-quoted strings first (`r'"(?:\\.|[^"\\])*"|//[^\r\n]*|/\*[\s\S]*?\*/'`), resolve `compilerOptions.paths` through `compilerOptions.baseUrl` when present, check `extends` as well as `paths` and `references`, and tokenize JS/TS source imports so comments and ordinary strings don't false-match (skipping `node_modules/`, `dist/`, `build/` and `coverage/`).
+- **Developer response:** **Fix, except the check through other packages.**
+  - 1 holds in the code (`boundaries.py:70-72`), and for Cargo and uv too, so the new reading covers all three (F).
+  - 2 doesn't happen today, because the member belongs to no project; it would have, with a simple fix to 1. The two directions are now separate: what the member imports is checked, using it is allowed.
+  - 3 is right, and my "removes them first" would have broken on `"@orders/*"`. Strings are read first; `baseUrl` and `extends` are read.
+  - **Push back on "unless that unlisted member transitively reaches another project":** that case is already reported once, at the member's own import, where it can be fixed. Reporting it again at every service that uses the member points at the wrong file.
+
+#### P14-D05 · should-fix · Runtime `pnpm@<version>` bootstrap (`Change B.6`) reads untrusted `package.json` on pull requests and must handle `+sha512`, `devEngines` shapes, and runner global prefixes
+
+- **Where:** `What stays true` #3 (`CODE_REVIEW.md:32`), `Read` table (`CODE_REVIEW.md:57`), `Not verified yet` (`CODE_REVIEW.md:67`), Change A.4 (`CODE_REVIEW.md:80-83`), and Change B.6 (`CODE_REVIEW.md:116`).
+- **What goes wrong:**
+  1. **Untrusted `packageManager` value at job runtime:** Change B.6 reads the pnpm version from `packageManager` *"when the job runs so it can't go stale"* and passes it to `npm install --global pnpm@<version>`. On `pull_request`, `package.json` comes from the PR head: an unvalidated `packageManager` such as `"pnpm@https://..."`, `"pnpm@file:./payload.tgz"`, or shell metacharacters would let a PR execute arbitrary code during the pnpm bootstrap step, violating principle 3.
+  2. **`+sha512` suffixes and `devEngines.packageManager` ranges/arrays:** Corepack and pnpm 10+ commonly write `"packageManager": "pnpm@10.6.0+sha512.7f9a..."`, and `devEngines.packageManager` can be either an object or an array of objects whose `version` field is optional or a SemVer range (`">=10.0.0 <11.0.0"`). (Verified locally with npm `11.19.1`'s `npm-pick-manifest` that npm resolves `10.6.0+sha512...` to `10.6.0`, but stripping `+.*` and matching strict SemVer is still simpler and safer.)
+  3. **Global install permissions and pnpm self-switching:** Running `npm install --global` before `actions/setup-node` writes to the system Node prefix, which can fail with `EACCES` on self-hosted runners; running `actions/setup-node` first (or installing with `--prefix "$RUNNER_TEMP/pnpm"` and appending `$RUNNER_TEMP/pnpm/bin` to `$GITHUB_PATH`) is always writable. With pnpm 10+'s `manage-package-manager-versions` (on by default), once the exact SemVer from `packageManager` is installed, pnpm will not re-download or switch versions; pass `--no-audit --no-fund --ignore-scripts` to the bootstrap `npm install` itself.
+  4. **Correction to `Read` line 57 on pnpm install scripts:** In pnpm 10+, unapproved dependency lifecycle scripts are **skipped with a warning (`exit 0`)** by default unless `strict-dep-builds: true` is configured, rather than failing `pnpm install` outright. Native addons like `better-sqlite3` (`Change B.8`) will only fail later at `pnpm test` if the project hasn't allowlisted them in `onlyBuiltDependencies` / `allowBuilds` — which still respects Change B.8 (*"follow the project's own settings"*), as long as no SWERepo check assumes `pnpm install` itself exits non-zero.
+- **Proposed fix:**
+  - Run `actions/setup-node` first, then read `packageManager` (project's `package.json`, else workspace's `package.json`) with `node -e`, strip any `+.*` integrity suffix, accept the version **only** if it matches `^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$` (falling back to SWERepo's pinned `PNPM_PIN` when absent, an array/range in `devEngines.packageManager`, or invalid), and install with `npm install --global --no-audit --no-fund --ignore-scripts "pnpm@$version"` (or `--prefix "$RUNNER_TEMP/pnpm"`).
+- **Developer response:** **Fix in part.** `setup-node` first, the `+sha512` ending removed, and the value checked (B.6).
+  - **The danger is smaller than described.** A pull request that can change `packageManager` can also change the scripts and dependencies the same job runs, and that job has no secrets and a read-only token. I check the value because principle 3 says so and because a bad value should give a clear error.
+  - **A range is passed on, not replaced by our pin.** npm reads `^10.6.0` itself. Falling back to a pinned 12 would break a project that asks for `>=10 <11`.
+  - **Push back on `--ignore-scripts`:** pnpm 12's npm package has an install script that puts its native program in place. Without it, by its own comments, pnpm keeps placeholders that reach it through Node; whether that works everywhere I couldn't confirm. This is pnpm's own package, at a checked version.
+  - **Push back on 4:** you describe pnpm 10. pnpm 11.0 made `strictDepBuilds` true by default, and its documentation says the install then exits non-zero. The current version is 12. The row now says both.
+
+#### P14-D06 · should-fix · Day-one CI and local-agent hazards in `Change B.2`–`B.4` (`tsc -b` emitting files, unconfigured `biome format` / `biome lint`, empty changed-file diffs, and watch-mode `test` scripts)
+
+- **Where:** Change B.2–B.4 (`CODE_REVIEW.md:99-114`), Change I.1 (`CODE_REVIEW.md:189`), and `swerepo/templates/ci/lint-gradual/7.yml:31-38`.
+- **What goes wrong:**
+  1. **`tsc -b` writes output files without `--noEmit`:** In Change B.2's `types` row, plain `tsc -b` emits `.js`, `.d.ts`, and `.tsbuildinfo` files into the working tree unless every referenced `tsconfig.json` sets `noEmit`, which can fail a later `eslint .` or `prettier --check .` step in the same `lint` job. TypeScript 5.6+, 6.x, and 7.x support `tsc -b --noEmit`.
+  2. **Tool-fallback `biome format` and `biome lint` without a `biome.json`:** Change B.2 notes *"(only with its own configuration file)"* next to `prettier --check .`. That guard must apply to **`biome format` and `biome lint` as well** (requiring `biome.json` or `biome.jsonc`, and skipping `tool:biome-format` when `script:lint` already runs `biome check`). Otherwise a project that has `@biomejs/biome` in `devDependencies` without a `biome.json` runs `biome format` with Biome's default **tab** indentation and turns red on day one. Also exclude Prettier's short `-w` flag and Biome 1.x's `--apply` / `--apply-unsafe` alongside `--fix` and `--write`.
+  3. **Empty changed-file diff in gradual `biome lint` (`Change B.4`):** In Biome 2.x, invoking `biome lint` with **no positional path arguments** lints the **entire current working directory**! On Linux (`ubuntu-latest`), GNU `xargs` without `-r` executes the command once with no arguments when stdin is empty, which would lint the whole unlinted repository on a docs-only PR.
+  4. **Watch-mode `"test": "vitest"` in `AGENTS.md` (`Change I.1`):** Many Vite/Vitest projects set `"scripts": {"test": "vitest"}` (without `run`) or `"react-scripts test"`. GitHub Actions exports `CI=true` so Vitest runs once and exits, whereas a developer or coding agent running `npm test` locally from `AGENTS.md` without `CI=true` enters interactive watch mode and hangs.
+- **Proposed fix:**
+  - Use `tsc -b --noEmit` for project references, run the type-check step **last** in `lint`, and skip plain `tsc` fallback for `astro` projects (which need `astro check`) alongside `vue` and `svelte` (`Change B.3`).
+  - Require `biome.json` / `biome.jsonc` before selecting `tool:biome-lint` or `tool:biome-format`, skip `tool:biome-format` when the chosen `lint` script already runs `biome check`, and reject `-w` (on prettier) and `--apply` / `--apply-unsafe` as mutating flags.
+  - Guard gradual `biome lint` with `if [ ! -s "$RUNNER_TEMP/changed" ]; then exit 0; fi` and `xargs -0 -r ... -- < "$RUNNER_TEMP/changed"`, excluding `.seamspec/` and `tests/seamspec/` from the changed-file list (as `swerepo/templates/ci/lint-gradual/7.yml:31-38` does for Python).
+  - When `"scripts.test"` invokes `vitest` without `run`/`--run` (or `react-scripts test`), write `CI=true npm test` / `CI=true pnpm test` for local `AGENTS.md` / `verify` commands (while CI keeps plain `npm test` / `pnpm test` so `hygiene/ci-tests@4` stays simple).
+- **Developer response:** **Fix 1 to 3, push back on 4.**
+  - 1: `tsc -b --noEmit` works on 5.9.3, and it matters more than you say: with references, plain `tsc --noEmit` passes on a broken project. I found nothing about it in TypeScript's documentation, so TypeScript 7 stays on the list to check.
+  - 2 and 3: done. `-w` counts only after `prettier`, since after `npm run` it names a workspace.
+  - **4:** I tried it. `vitest` with no terminal and `CI` unset runs once and ends, so an agent doesn't hang. A person at a terminal gets the watch mode their team chose. `CI=true npm test` also fails in Windows' own shell. The commands stay as the project has them.
+
+#### P14-D07 · should-fix · SeamSpec vitest support (`Change H.2`–`H.5`) must also cover `seamspec.yml`, preserve `[runners.vitest]` when `[runners.pytest]` is missing, and check Node formatters/linters in `ci.seamspec-excluded`
+
+- **Where:** Change H.2–H.5 (`CODE_REVIEW.md:181-186`), `swerepo/ci.py:1697-1725`, `swerepo/init.py:3538-3565`, `swerepo/seamspec_component.py:293-325, 380-413`, and `swerepo/check.py:1069-1105`.
+- **What goes wrong:**
+  1. **`.github/workflows/seamspec.yml` refuses Node-only repositories and needs Node setup too:** `init._seamspec_workflow` (`swerepo/init.py:3541-3545`, written in SeamSpec `strict` mode or when `--no-ci` is used) currently checks only `("python", "go", "rust")` and `("go.mod", "Cargo.toml")`, so it refuses to write `seamspec.yml` in a pure Node repository. And because `seamspec/workflow@3` renders `@@seamspec_install@@` directly (`swerepo/templates/seamspec/workflow/3.yml:30`), `ci.seamspec_install` (`swerepo/ci.py:1697-1725`) must emit **both** the root `.venv` with `pytest`/`pytest-xdist` (for SWERepo's pytest hygiene rules, `Change H.2`) **and** `actions/setup-node` + root Node install when `[runners.vitest]` is configured (`Change H.3`), for `guard=True` (`swerepo-ci.yml`) and `guard=False` (`seamspec.yml`) alike.
+  2. **`runner_left_out` on a TypeScript root (`swerepo/seamspec_component.py:409`):** When `seamspec init` runs in a root TypeScript + Vitest repository with no `pyproject.toml`, SeamSpec `0.1.3` writes `[runners.vitest]` into `.seamspec/config.toml` and omits `[runners.pytest]`. `runner_left_out` returns `True`, which is right for postponing pytest hygiene proposals until `[runners.pytest]` is added, provided `runner_steps` tells the person to add `[runners.pytest]` **beside** `[runners.vitest]` without overwriting it. Also update `seamspec_component.outgrown` (`swerepo/seamspec_component.py:293-325`) to offer `ci-tests@4`, `service-boundaries@2`, and `privacy@3` (when a tracked `package.json` declares people emails and `privacy@1` or `@2` is locked).
+  3. **`check._seamspec_excluded` (`swerepo/check.py:1069-1105`):** `_covers_python` (`swerepo/check.py:1100-1105`) returns `True` on a pure Node repository (`not any(p.kind in ("go", "rust") ...)`), causing `check` to report `? no linter found to check for .seamspec`. Worse, unlike `gofmt` and `rustfmt`, Prettier formats `.seamspec/invariants/*.json` and `tests/seamspec/*.test.ts`, and Biome and ESLint lint/format `tests/seamspec/*.test.ts` (breaking SeamSpec's locked test hashes if run with `--write` / `--fix`).
+- **Proposed fix:**
+  - Include Node projects in `init._seamspec_workflow`'s `below` / `rootless` checks, and add the conditional Node setup + install steps inside `ci.seamspec_install` when `.seamspec/config.toml` configures `[runners.vitest]`.
+  - Update `seamspec_component.outgrown` for `ci-tests@4`, `service-boundaries@2`, and `privacy@3`, and verify `runner_steps` preserves `[runners.vitest]`.
+  - In `check._seamspec_excluded`, fix `_covers_python` for Node repositories and inspect root Biome (`biome.json`/`biome.jsonc`), ESLint (`eslint.config.*`/`.eslintrc*`), and Prettier (`.prettierignore`) configurations so `check` reports `~` with the exclusion to add whenever a configured Node tool would touch `.seamspec/` or (when vitest rules exist) `tests/seamspec/`.
+- **Developer response:** **Fix,** all three (H.1, H.3, H.6, I.2). `init.py:3541-3545` and `check.py:1159` read as you say.
+  - Your third point led to a larger one that neither of us had: `prettier --check .` also fails on **six files SWERepo itself writes** (`AGENTS.md`, `swerepo-ci.yml` and others; tried with 3.8.1). SWERepo's own setup pull request would have turned such a project red. B.4 now adds a block to `.prettierignore`.
+
+#### P14-D08 · should-fix · Dependabot bogus `pip` fallback on Node roots, `pnpm-workspace.yaml` sibling keys and `!` exclusions, `workflow_version` with Helm charts, and merge-base workspace resolution in `prrules.py`
+
+- **Where:** Change C.2 (`CODE_REVIEW.md:125`), Change D.1 (`CODE_REVIEW.md:134`), Change E.1–E.4 (`CODE_REVIEW.md:140-143`), `swerepo/init.py:3003-3056`, `swerepo/ci.py:1399-1402`, and `swerepo/prrules.py:258-388`.
+- **What goes wrong:**
+  1. **Bogus `pip` entry in `_dependabot_folders` (`swerepo/init.py:3021-3025`):** `other` currently checks only `("go.mod", "Cargo.toml")`. In a root Node repository with no Python files and no `--projects`, `not (other or ctx.listed)` evaluates to `True` and adds `pip` on `/` alongside `npm`! Also, Change D.1 says *"Its folders are those with the lock file"*: if a Node project hasn't committed its lock file yet (`Change B.5`), Dependabot's `npm` ecosystem still works on a `package.json` directory (and `ci.cargo_workspace(root, project) or project` in `swerepo/init.py:3034` adds Cargo folders regardless of `Cargo.lock`).
+  2. **`ci.workflow_version` when a Node repository also uses Helm charts (`swerepo/ci.py:1399-1402`):** Today `if inputs.charts: return 7` comes first. In 0.7, a repository with Node **and** charts needs `ci/workflow@8` (carrying `@7`'s `charts` job plus Node jobs), while a Python/Go/Rust repository with charts and **no** Node must stay on `ci/workflow@7` (`inv_7bc9c95a`).
+  3. **`pnpm-workspace.yaml` and `package.json` workspace reader (`Change C.2`):** Real `pnpm-workspace.yaml` files frequently contain other top-level keys (`catalog:`, `catalogs:`, `onlyBuiltDependencies:`, `allowBuilds:`), single- or double-quoted globs, inline `#` comments, and negated exclusions (`- '!**/test/**'`). npm `package.json` `"workspaces"` also accepts `{"packages": [...]}` and `!` exclusions. Bailing out whenever `pnpm-workspace.yaml` has `catalog:` or `!` patterns would disable workspace detection on standard pnpm monorepos (even though Change E.3 explicitly supports `catalog:`).
+  4. **Merge-base workspace reading and `npm:` aliases in `prrules.py` (`Change E`):** Just as Cargo required `_cargo_workspace_at` and `_cargo_members_at` (`swerepo/prrules.py:258-308`, `P12-F04`/`F10`/`F13`), workspace member lists and member `"name"`s must be read **at each git revision** (`merge_base` versus working tree), `"alias": "npm:real-pkg@^1.0"` values must resolve to `real-pkg` (like Cargo's `package = "..."`), and `prrules._from_shared` (`swerepo/prrules.py:356`) must track `[projects] shared` Node packages so swapping a shared workspace package for an npm registry package of the same name still requires an ADR.
+- **Proposed fix:**
+  - Add root Node project detection to `other` in `_dependabot_folders`, add `npm` for `node_workspace(root, project) or project` (once per workspace or standalone Node project, skipping unsupported Yarn/Bun projects), and emit `github/dependabot@5` only when `folders["npm"]` is non-empty.
+  - Have `ci.workflow_version` return `8` first when `"node" in inputs.stacks`, else `7` when `inputs.charts`, else `6` when `inputs.stacks - {"python"}`, else `5`.
+  - In the `pnpm-workspace.yaml` line reader, ignore other top-level YAML keys, parse quoted/unquoted list items and `#` comments under `packages:`, and apply `!` exclusion globs in both `pnpm-workspace.yaml` and `package.json` `"workspaces"` (supporting array and `{"packages": [...]}` forms).
+  - Read Node workspace members at each revision in `prrules.py`, unwrap `npm:<name>@...` aliases, and extend `prrules._from_shared` to Node manifests.
+- **Developer response:** **Fix,** all four (C.2, D.1, D.4, E.2, E.3). `init.py:2911` and `ci.py:1342` read as you say. On the third, my text already passed over other keys and stopped only on something unusual inside `packages:`; it now says so, and exclusions and both npm forms are read.
+
+#### P14-D09 · suggestion · Node version range reader (`Change A.5`) and workspace-level `.nvmrc` / `.node-version`
+
+- **Where:** Change A.5 (`CODE_REVIEW.md:86-90`, `Read` line 56) and `swerepo/detect.py:345-355`.
+- **What goes wrong:** `actions/setup-node`'s `node-version-file` accepts `package.json` too (`CODE_REVIEW.md:56`), where it picks a single version rather than testing every supported line in `engines.node`; and in workspaces, `.nvmrc` or `.node-version` usually sits at the workspace root rather than inside `apps/web/`. Also, `engines.node` commonly uses space-separated AND intersections (`">=22.18.0 <25"` -> `[22, 24]`) as well as `^`, `~`, `x`, `||` and hyphens.
+- **Proposed fix:** Pass the explicit path of `.nvmrc` or `.node-version` (checking the project's folder, then its workspace root; never `package.json`) to `node-version-file`, and reuse `detect.poetry_python`'s space-and-`||` range-splitting structure (`swerepo/detect.py:345-355`) for `engines.node` against `(22, 24, 26)`.
+- **Developer response:** **Fix** (A.5), as you propose.
+
+#### P14-D10 · suggestion · Privacy scan details (`Change I.4`): `package.json` string/object people fields, `.npmrc` `_auth` / `_password`, and colocated JS/TS test files
+
+- **Where:** Change I.4 (`CODE_REVIEW.md:192`), `swerepo/privacy.py:130-149, 223-233`, and `swerepo/templates/seamspec/hygiene-privacy/2.py:139-156`.
+- **What goes wrong:**
+  1. `package.json` allows `author` to be a string (`"Name <email> (url)"`) or an object (`{"name": "...", "email": "..."}`), and `contributors` / `maintainers` to be lists of strings or objects.
+  2. `.npmrc` files (at the root or in subfolders) can leak credentials via `_auth=...` and `_password=...` as well as `_authToken=...`, while npm supports `${VAR}`, `${VAR:-...}`, and `${VAR:?...}` environment placeholders.
+  3. `privacy.test_path` (`swerepo/privacy.py:223-233`) currently matches `tests`/`test`/`testing` folders and `test_*.py` / `*_test.py` / `*_test.go`, missing colocated JS/TS tests (`src/auth.test.ts`, `src/auth.spec.tsx`, `src/__tests__/auth.ts`) for the terminal `allow_paths` offer.
+- **Proposed fix:** Parse both string and object forms in `author`, `contributors`, and `maintainers` across tracked `package.json` files (in both `swerepo/privacy.py` and `hygiene/privacy@3`); check `_authToken`, `_auth`, and `_password` in `.npmrc` (allowing `${...}` variable references); and add `__tests__` plus `*.(test|spec).(ts|tsx|mts|cts|js|jsx|mjs|cjs)` to `privacy.test_path`.
+- **Developer response:** **Fix** (I.4), with one change: `${VAR:-abc}` isn't always harmless, since the default is a value written in the file. A default that isn't empty is reported. npm's own code reads only `${VAR}` and `${VAR?}`.
+
+#### P14-D11 · suggestion · `detect.py` `ProjectRoot.kind` compatibility (`Change A.1`–`A.3`) and `stack_has_tests` for `node --test` / `--passWithNoTests` (`Change I.2`, `I.7`)
+
+- **Where:** Change A.1–A.3 (`CODE_REVIEW.md:77-79`), Change I.2 & I.7 (`CODE_REVIEW.md:190, 195`), `swerepo/detect.py:55-68, 400-425`, `swerepo/ci.py:1285-1300`, and `tests/test_detect.py:117, 146`.
+- **What goes wrong:**
+  1. Existing detection tests (`tests/test_detect.py:117, 146`) and `swerepo check --json` consumers expect `Detection.projects` to report `ProjectRoot.kind` as `"typescript"` (when `tsconfig.json` is beside `package.json`) or `"javascript"` (when `package.json` stands alone).
+  2. While `vitest run` and `jest --ci` exit `1` when no tests exist, `node --test` and `jest --passWithNoTests` / `vitest --passWithNoTests` exit `0` with zero test files (`CODE_REVIEW.md:40`).
+- **Proposed fix:** Keep `KIND_ORDER = ("python", "go", "rust", "typescript", "javascript", "java", "ruby")` in `detect.py` with `tsconfig.json` counting only beside `package.json` (just as `setup.cfg` counts only beside Python source in `swerepo/detect.py:421`), while mapping both `"typescript"` and `"javascript"` to `stack = "node"` in `ci.stack_of` and `.swerepo.toml`. Add a `stack == "node"` branch in `ci.stack_has_tests` looking for `*.(test|spec).*` or JS/TS files under `test/`, `tests/`, or `__tests__/` (excluding `tests/seamspec/` and `node_modules/`) so `init` and `check` warn on empty test suites even under `node --test`.
+- **Developer response:** **Fix.** Detection keeps both kinds, and Go and Rust move before them (A.2, A.3). A project whose test command passes with no tests, and which has none, is named (I.2).
+
+### Answers to the ten questions
+
+1. **Scripts first (`B.2`):** **Yes.** Node/TypeScript teams keep tool flags, config paths, `--project` files, and ignore lists in `package.json` scripts; bypassing them turns working repositories red. Keep scripts first, with the guards in `P14-D03` and `P14-D06` (skip mutating flags including `prettier -w` and `--apply`, skip npm's placeholder `test` script, and prefix `CI=true` locally when `"scripts.test"` runs bare `vitest`).
+2. **Types inside `lint` vs a `typecheck` job of its own:** **Inside `lint`, as proposed.** Unlike Python's opt-in type checkers, `tsc` is core to TypeScript (both Vitest and Node's native type stripping pass on code that doesn't compile). Running it as the final step of `lint` avoids repeating `setup-node` + `npm ci` + sibling `builds` in an extra job per service, keeps `--typecheck` unambiguously Python's, and still supports day-one advisory warnings (`continue-on-error: true` + `::warning`) via `ci._advisory`.
+3. **A project's own `build`:** **No by default, as proposed** (while building workspace siblings it depends on via `build --if-present`, `C.5`). App builds (`next build`, `vite build`, `astro build`) frequently require build-time environment variables, external endpoints, or secrets that a `contents: read` CI job does not have, which would turn existing apps red on day one. Library and service compilation errors in TypeScript are already caught by `tsc --noEmit`.
+4. **pnpm's cache:** **None in 0.7 (no `pnpm/action-setup`), as proposed.** `actions/setup-node`'s `cache: 'pnpm'` requires `pnpm` on `PATH` *before* `setup-node` runs, whereas `npm install -g pnpm` needs Node from `setup-node` first. Avoiding a new third-party action is worth more than saving a few seconds on cold pnpm installs; if the GitHub trial shows slow installs, a native `actions/cache` step on `$(pnpm store path --silent)` can be added without any third-party action.
+5. **`builds` (`C.5`):** **Computing and recording the dependency order is right**, once the four fixes in `P14-D01` are applied (installing workspace-root `devDependencies`, running `-w` / `--dir` from the workspace root, seeding from the member's `devDependencies` as well as runtime dependencies, and breaking cycles). The one case `build --if-present` does not cover is standalone code generation (`prisma generate`, `graphql-codegen`) when a team didn't wire it into `build`, `prebuild`, or `postinstall` — worth mentioning in a one-line note, not guessing arbitrary script names.
+6. **Leaving out the root's `turbo` or `nx` script when a member is listed (`C.6`):** **Yes, it is the right trade.** Running `turbo run test` at the root when `apps/web` is listed would run `apps/web` twice (and fail the root job when `apps/web` fails, duplicating failures across jobs). Add a one-line plan note when a root `turbo`/`nx` script is bypassed because members were listed, so teams know why and can leave members unlisted if they want the root pipeline to own everything.
+7. **`peerDependencies` (`E.1`):** **Yes, require an ADR, as proposed** (excluding internal workspace packages). Adding a `peerDependency` obligates every consumer or host runtime to provide that package at runtime, which is an architectural dependency decision just like `dependencies` and `optionalDependencies`.
+8. **Unsupported managers (`yarn`, `bun`):** Naming them with `[projects] not_covered` and `[github] extra_required_checks` is enough **provided** `Change A.4` explicitly detects `yarn.lock`, `bun.lock`, `bun.lockb`, and `packageManager: "yarn@..."` / `"bun@..."` *before* the `"none: npm"` fallback (`CODE_REVIEW.md:83`). Otherwise a Yarn or Bun repository without a `packageManager` field falls through to `npm`, gets broken `npm install` CI jobs and a Dependabot `npm` entry, or allows `--start typescript` to drop a `package-lock.json` inside a Yarn/Bun repo.
+9. **What `"Not verified yet"` missed, and what is confirmed here:**
+   - **Confirmed locally (Node `26.10.0`, npm `11.19.1`):** `cd apps/web && npm ci` omits root `devDependencies` unless `--include-workspace-root` is passed (`P14-D01`); `-w packages/common` fails from `apps/web` (`P14-D01`); `npm` resolves `pnpm@10.6.0+sha512...` (`P14-D05`); Node 26 native ESM type stripping requires `.ts` extensions on relative imports (`P14-D02`).
+   - **Confirmed from documentation:** pnpm 10+ `manage-package-manager-versions` is on by default and won't re-switch when the exact `packageManager` version was installed, and pnpm 10+ skips unapproved dependency install scripts with a warning (`exit 0`) unless `strict-dep-builds: true` (`P14-D05`); `biome lint` runs without `biome.json`, exits `0` on warnings, defaults to `.` when given no paths (`P14-D06`), and Biome 2.0 replaced `files.ignore` with negated `files.includes` (`P14-D02`); `jest --ci` exits `1` with no tests; `tsc -b --noEmit` works in TS 5.6+/6/7 (`P14-D06`); Dependabot's `npm` ecosystem supports `pnpm-lock.yaml`, `pnpm-workspace.yaml`, and `catalog:`; OpenTelemetry JS is `stable` / `stable` / `development` for Traces / Metrics / Logs.
+   - **Still to verify during the build (missed in the list):**
+     1. `pnpm install --frozen-lockfile` from the workspace root with `--filter ./<member>... --filter .` versus unfiltered workspace install;
+     2. `actions/setup-node` `cache-dependency-path` and `node-version-file` resolution when jobs use subfolder `working-directory`;
+     3. SeamSpec `0.1.3` `seamspec verify --all --ci` running `[runners.pytest]` (SWERepo's 6 hygiene rules) and `[runners.vitest]` (a TypeScript rule in `tests/seamspec/`) together in one repository;
+     4. TypeScript 7 (`typescript` 7.x CLI) flag parity on `tsc --noEmit`, `tsc -b --noEmit`, `erasableSyntaxOnly`, and `allowImportingTsExtensions`.
+10. **Anything in `SWEREPO-SPEC.md` §20's Phase 14 this design misses?** **No scope item is missing.** Every tool and workflow named in §20 (`npm`, `pnpm`, `vitest`, `jest`, `biome`, `eslint`, `prettier`, polyglot monorepos, and SeamSpec's preset alignment) is covered across Changes A–I. During the build, remember to update `SWEREPO-SPEC.md`'s earlier statements that *"a root Cargo.toml or package.json isn't a root project"* (§6.6 / §11, `swerepo/init.py:725`) alongside §6.1–§6.9, §7, §9, §10, §13 and §15.
+
+### Views on the owner's choices
+
+1. **Starter tools (`vitest` + `biome` with `npm`, vs `vitest` + `ESLint` + `Prettier`):** Prefer **`vitest` and `biome` with `npm` (proposed)**, using Biome 2's `files.includes` configuration (`P14-D02`). It keeps the starter to four devDependencies (`typescript`, `vitest`, `@biomejs/biome`, `@types/node`), works with TypeScript 7 today (whereas `typescript-eslint` `8.77.0` caps at `<6.1.0`), and leaves existing ESLint + Prettier repositories on their own tools.
+2. **Type errors in an existing project without a type-check script:** Prefer **a warning (advisory) at first (proposed)**, matching Rust's clippy and Python's `--typecheck` (`inv_197d9002`'s principle). Many existing JS/TS repositories have a `tsconfig.json` used only by editors or Vite that currently fails `tsc --noEmit` on test globals or unused files; requiring `tsc` immediately when the project already defines a `typecheck` script (and on projects SWERepo starts) while making fallback `tsc` advisory until `lint = "strict"` avoids day-one breakage.
+3. **`yarn` and `bun`:** Prefer **named as not supported in 0.7 (proposed)**, matching §20's decided scope, with explicit detection of `yarn.lock`, `bun.lock`, `bun.lockb`, and `packageManager: "yarn@..." | "bun@..."` so they are cleanly reported rather than misdetected as `npm` (Question 8).
+
+### Verdict (design round 1)
+
+**Needs another round** before building, to resolve the three blockers (`P14-D01` workspace member install/build working directory and `--include-workspace-root`, `P14-D02` starter staging without `node_modules/` + workspace lock updates + Biome 2/Node ESM config + superseding `inv_9744d166`, and `P14-D03` `package.json` without a test runner + `hygiene/ci-tests@4` `--if-present` rules + tooling-only root `package.json` in polyglot monorepos) and the root-workspace service-boundary semantics (`P14-D04`), along with the owner's three choices.
+
+---
+
+## Developer response (design round 1)
+
+Every finding is answered under it, and the design above now reads as it would be built. Eight are fixed as proposed or by a simpler route (D01, D02, D03, D07 to D11). Three are fixed in part (D04, D05, D06), with the reason for each part I left out.
+
+**Changed without a finding, for you to check:**
+1. **`.prettierignore`** (B.4): a project that runs `prettier --check .` would have gone red on SWERepo's own files. Is a marked block right, and is anything like it needed for other tools?
+2. **Boundaries in Cargo and uv workspaces** (F): the new reading of members nobody listed applies to them too, so `swerepo check` may show an existing repository a warning it didn't have. It is a warning, and the locked rule `@1` doesn't change.
+3. **The root's tool comes after the members' scripts** (C.3): a root with vitest in its `devDependencies` is usually sharing it, not testing with it.
+
+**Your answers to the questions** are taken as given: scripts first, types inside `lint`, no `build` of the project's own, no pnpm cache, the root's `turbo` or `nx` script left out with a note, an ADR for `peerDependencies`. The spec's "a root package.json isn't a root project" is on the list for step 7.
+
+**The owner's three choices:** we agree on all three. They stay open until the owner answers.
+
+---
+
+## Reviewer findings (design round 2)
+
+### What was run, read, and not checked
+
+- **Read in the repository:** the updated `CODE_REVIEW.md` (Changes A to I, the Locked-rules table, each `Developer response` on `P14-D01` to `P14-D11`, and `Developer response (design round 1)`), `docs/adr/ADR-20261226-1e88-typescript-and-javascript-projects-npm-and-pnpm-their-own.md`, `swerepo/fingerprint.py`, `swerepo/blocks.py`, `swerepo/boundaries.py`, `swerepo/deploy.py`, `swerepo/check.py`, `swerepo/seamspec_component.py`, `.github/swerepo/ruleset.json`, and `.seamspec/tests/test_inv_9744d166.py` (lines 1–140, 350–482).
+- **Run locally** (Node `26.10.0`, npm `11.19.1`, offline, no repository files touched):
+  - Tested `npm-package-arg` and `npm-pick-manifest` on single-argument range and tag specs (`"pnpm@>=10.0.0 <11.0.0"`, `"pnpm@10.6.0 || 12.31.0"`, `"pnpm@latest"`, `"pnpm@-g"`, `"pnpm@10.6.0 evilpkg"`) to verify Change B.6's character allowlist and shell-quoting requirements (`P14-D05`).
+- **Checked from official documentation only:**
+  - `pnpm` 11 and 12 release documentation: `strictDepBuilds: true` by default (`ERR_PNPM_IGNORED_BUILDS`), `allowBuilds` replacing `onlyBuiltDependencies`, `pnpm` 12's Rust binary setup script, and `pnpm add --save-dev --lockfile-only`;
+  - Prettier 3 documentation: `.prettierignore` working-directory resolution in subdirectories and monorepos;
+  - Biome 2 documentation: default JSON formatting/linting in tracked dot-folders (`.github/`, `.seamspec/`) and `useBiomeIgnoreFolder` on folder patterns in `files.includes`.
+- **Not checked locally** (`pnpm`, `biome`, `jest`, and TypeScript 7 are not installed on this machine): live `pnpm` 12 CLI execution, Biome 2.6.12's exact formatting diff on `.github/swerepo/ruleset.json`, `jest --ci`, TypeScript 7's `tsc -b --noEmit`, and `seamspec verify` running `pytest` and `vitest` together.
+
+### Verdicts on round-1 findings (`P14-D01` to `P14-D11`)
+
+- **`P14-D01`:** **Accept.** Installing the whole workspace at its root and running sibling `builds` there before running the listed member's own checks in its folder (`Change C.4`–`C.5`, `ADR-20261226-1e88` point 4) fixes both the missing workspace-root `devDependencies` (`exit 127`) and the `-w` path-resolution failure cleanly, without relying on unverified pnpm install filters. Following `devDependencies` at every hop of `builds` and breaking cycles by folder order is also better than first-hop-only `devDependencies`, since a sibling's build can depend on an internal build plugin; and `cache-dependency-path` is now explicit in `Change B.7`.
+- **`P14-D02`:** **Accept.** `Change G.2`–`G.3` and `G.6` use `--package-lock-only` in staging (no `node_modules/` copied), settle in place afterwards, omit any member lock file when joining a workspace while refreshing the workspace root's lock file, adopt Biome 2's `files.includes`, set `allowImportingTsExtensions` and `erasableSyntaxOnly` in `tsconfig.json`, pass `--exclude 'tests/seamspec/**'` in `"scripts.test"` (`Change H.5`), and schedule superseding `inv_9744d166` in build step 6. (See `P14-D14` for excluding `.github/swerepo` in the starter's `biome.json`, and `P14-D15` for staging inside a pnpm workspace.)
+- **`P14-D03`:** **Accept** (with one new interaction raised as `P14-D12`). `Change B.2` runs `npm test` and fails when a Node project has no test script and no known runner; `Change H.1` restricts `--if-present` to whole-workspace selectors when at least one member has a `test` script and rejects `--passWithNoTests` and listing flags; and `Change A.2` excludes tooling-only root `package.json` files whether or not other projects exist and ignores `*.config.*` / dotfiles as source. (Make sure that same A.2 helper also governs `_dependabot_folders` and `gitignore_version`, so a Python or Go repository with a root Prettier/Husky `package.json` stays on `dependabot@2`–`@4` and `gitignore@2`–`@3`.)
+- **`P14-D04` (pushback checked):** **Accept.** `Change F` separates outgoing imports of an unlisted workspace member (checked) from a listed service using that member (allowed), and reads strings whole before stripping JSONC comments and trailing commas in `tsconfig.json`. Your pushback on transitive reporting is right: reporting the crossing once at the unlisted member's own import points directly at the offending file rather than repeating it on every caller — see `P14-D13` for the one case (virtual `uv` workspaces and unlisted subfolder workspaces) where `Repository` must scan workspaces directly so that single report isn't skipped.
+- **`P14-D05` (pushbacks checked):** **Accept.** Verified all three points:
+  1. `pnpm` 11 made `strictDepBuilds` `true` by default (`ERR_PNPM_IGNORED_BUILDS` non-zero exit), while `pnpm` 10 only warns — the updated `Read` table (`CODE_REVIEW.md:62`) accurately states both.
+  2. `pnpm` 12's npm package uses an install script to put its native Rust binary in place, so omitting `--ignore-scripts` on the global `pnpm` install is justified.
+  3. Passing SemVer ranges like `>=10 <11` through to `npm` works (`npm-package-arg` parses `"pnpm@>=10.0.0 <11.0.0"` as a range on `pnpm`), **provided** the workflow step double-quotes `"pnpm@$version"` as a single shell word and requires at least one digit `[0-9]` (because `Change B.6` allows spaces, letters and `-` in `$version`: unquoted `pnpm@$version` would split `"10.6.0 another-pkg"` into a second package argument to `npm install`, whereas quoted `"pnpm@$version"` stays bound to `pnpm` alone, and requiring a digit rejects tags such as `latest`).
+- **`P14-D06` (pushback checked):** **Accept.** Fixes 1–3 are all in `Change B.2`–`B.4` (`tsc -b --noEmit` run last, `Astro` alongside `Vue`/`Svelte`, own configuration required for `biome lint`/`biome format` and format skipped after `biome check`/`biome ci`, `-w` counted as mutating only after `prettier`, and empty-diff + SeamSpec path exclusions on gradual `biome lint`). Your pushback on item 4 holds: Vitest checks TTY as well as `CI`, so non-TTY agent runs exit after one pass, developers at a terminal keep watch mode, and `AGENTS.md` stays free of `CI=true` syntax that fails in Windows shells.
+- **`P14-D07`:** **Accept.** `Change H.1`, `H.3`, `H.6`, and `I.2` share one setup function across `swerepo-ci.yml` and `seamspec.yml` (including Node-only repositories), add `[runners.pytest]` beside `[runners.vitest]`, offer all three updated hygiene rules via `outgrown`, and check Biome, ESLint, and Prettier exclusions in `swerepo check`.
+- **`P14-D08`:** **Accept.** `Change C.2`, `D.1`, `D.4`, `E.2`, and `E.3` fix the `_dependabot_folders` `pip` fallback, include lockless Node projects while leaving Yarn/Bun out, put `@8` ahead of `@7` when Node and Helm charts coexist, read `pnpm-workspace.yaml` exclusions and sibling keys plus both npm `workspaces` shapes, and read workspace members at both revisions in `prrules.py` with `npm:` alias unwrapping and shared-package swap detection.
+- **`P14-D09`:** **Accept.** `Change A.5` passes the explicit `.nvmrc` / `.node-version` path (project folder, then workspace root; never `package.json`) and parses two-condition `engines.node` ranges (`>=22.18 <25`).
+- **`P14-D10`:** **Accept.** `Change I.4` handles string and object people fields, checks `_authToken`, `_auth`, and `_password` in any `.npmrc`, and improves on my suggestion by flagging non-empty fallback defaults (`${NPM_TOKEN:-abc}`) while allowing `${NPM_TOKEN}`. (In `privacy.test_path`, include the `.tsx`/`.js`/`.jsx`/`.mts`/`.cts`/`.mjs`/`.cjs` test/spec suffixes alongside `.ts`.)
+- **`P14-D11`:** **Accept.** `Change A.2`–`A.3` keeps `typescript` and `javascript` in `Detection` with Go and Rust ahead of them, and `Change I.2` warns when a pass-on-empty test command (`node --test`, `--passWithNoTests`) has no test files.
+
+### Check of the three items changed without a finding
+
+1. **`.prettierignore` marked block (`Change B.4`):** Using a `# swerepo:begin` … `# swerepo:end` block in `.prettierignore` is the right mechanism (`swerepo/fingerprint.py:52` already gives `.prettierignore` `HASH` style, and `inv_9744d166` allows appending one marked block at the end). Two details need care — subfolder Prettier runs (`Change C.4`) and **Biome's JSON formatter** on `.github/swerepo/*.json` and `.seamspec/*.json` — detailed in `P14-D14` below. (ESLint 9/10 flat config only checks JS/TS extensions by default, not `.md`, `.yml`, or `.json`, so SWERepo's own setup files do not break `eslint .`.)
+2. **Boundaries in Cargo and uv workspaces (`Change F`):** Applying the same unlisted-member rule to Cargo and uv workspaces is right. `swerepo check`'s `docs.boundaries` is a non-blocking warning (`swerepo/check.py:1066`), and `hygiene/service-boundaries@1` stays unchanged (`inv_7bc9c95a`), so no existing repository turns red while all four workspace managers obey one rule. One code seam in virtual `uv` workspaces and subfolder workspaces needs attention (`P14-D13`).
+3. **Order of the root's checks (`Change C.3`):** Putting members' `--if-present` scripts before the root's own tool is right when no members are listed, since monorepos commonly hoist `vitest` or `eslint` in root `devDependencies` for members' own scripts to invoke. Watch the wording of C.3's last two sentences and its interaction with C.6 when some members *are* listed (`P14-D12`).
+
+### New findings (round 2)
+
+#### P14-D12 · should-fix · Workspace root `test` job when some members are listed and the remaining unlisted members are config/types-only (`Change C.3`, `C.6`, `H.1`)
+
+- **Where:** Change C.3 (`CODE_REVIEW.md:141`), Change C.6 (`CODE_REVIEW.md:148`), Change H.1 (`CODE_REVIEW.md:207-209`), and End-to-end step 2 (`CODE_REVIEW.md:235`).
+- **Concrete failing case:**
+  1. **Partial listing with config-only unlisted packages:** A standard Turborepo or pnpm monorepo has `apps/web` (`"test": "vitest run"`), `apps/api` (`"test": "vitest run"`), and `packages/tsconfig` (`package.json` + `base.json`, no `"test"` script), with `"scripts": {"test": "turbo run test"}` and `"devDependencies": {"vitest": "^5.1.2"}` at the root. The team runs `swerepo init --projects apps/web,apps/api`. Under C.6, `packages/tsconfig` is not listed, so *"every member listed"* is false and the root still gets `lint`, `test`, and `test-macos` jobs. C.6 leaves out the root's `turbo run test` script and looks for unlisted members with a `test` script — finding **none**. Falling back to C.3's *"Else the root's tool"* runs `npx --no-install vitest run` at `.` (re-running `apps/web` and `apps/api` from the wrong working directory); falling back to C.3's *"runs `npm test` and fails"* either runs root `npm test` (`turbo run test`, the very double-run C.6 left out!) or fails `Missing script: "test"` on a fully tested monorepo just because `packages/tsconfig` has no tests.
+  2. **C.3's last two sentences when no members are listed:** In C.3 (`CODE_REVIEW.md:141`), *"Else the root's tool. If no member has a `test` script, the job runs `npm test` and fails"* reads as if `"no member has a test script"` overrides `"Else the root's tool"`, which would break a workspace that uses a single root `vitest.config.ts` (`vitest` in root `devDependencies`) with no per-member `"test"` scripts.
+  3. **How C.6's per-member `test` step matches `hygiene/ci-tests@4` and `AGENTS.md`:** When unlisted `packages/common` *does* have a `test` script (End-to-end step 2, `CODE_REVIEW.md:235`), if the root `test` job runs `npm run test -w packages/common` / `pnpm --dir packages/common test` (matching a flat root line in `AGENTS.md`, `Change I.1`), then `hygiene/ci-tests@4` must accept `-w <member>` / `--workspace=<member>` and `pnpm --dir <member>` / `pnpm -C <member>` (without `--if-present`). If instead CI uses step-level `working-directory: packages/common` with `run: npm test`, `AGENTS.md` needs `(cd packages/common && npm test)` and `hygiene/ci-tests@4` must require *every* unlisted member with tests to have an unmasked test step (not pass as soon as `any(...)` sees one of two unlisted members tested).
+- **Proposed fix:**
+  - In C.3 (no listed members), make the fallback order explicit: (1) root `test` script -> (2) `--workspaces` / `pnpm -r` `--if-present` when at least one member has a `test` script -> (3) root `vitest run` / `jest --ci` tool -> (4) `npm test` / `pnpm test` (fails).
+  - In C.6 (some members listed), treat tools/config-only workspace members (same criteria as A.2, plus `.d.ts`-only type packages) as having no CI jobs of their own: when every other member is listed, the workspace root gets **no root jobs** (using one `node_has_own_work` helper across `ci.py`, `deploy.py`, `hygiene/ci-tests@4`, and `hygiene/service-boundaries@2`). If an unlisted member with runtime JS/TS source has no `test` script, run `npm test` / `pnpm test` in *that member's folder* (so it fails naming that untested member, never triggering root `turbo` or root `vitest` across listed apps).
+  - Pick one explicit representation for C.6's per-member test steps (`working-directory: <member>` + `(cd <member> && ...)` in `AGENTS.md`, or `-w <member>` / `pnpm --dir <member>` accepted without `--if-present` in `hygiene/ci-tests@4`) so CI, `AGENTS.md`, and `hygiene/ci-tests@4` stay in lockstep.
+- **Developer response:** **Fix** (C.3, C.6). The order is now a numbered list, and the root's tool is left out when members are listed. Each unlisted member with code runs its checks in its own folder, so there is one form for CI, `AGENTS.md` and the hygiene rule, which asks for a test step for every unlisted member that has tests. **One difference:** you would fail each untested member. I fail only when none of them has a test, and name the rest. Listing two services shouldn't turn a repository red because a third package never had tests, when its own `turbo run test` passed before.
+
+#### P14-D13 · should-fix · Virtual `uv` workspaces and unlisted subfolder workspaces have no entry in `projects`, so `boundaries.py` would skip their unlisted members (`Change F`)
+
+- **Where:** Change F (`CODE_REVIEW.md:173-179`), `swerepo/deploy.py:62-67`, `swerepo/check.py:1045-1066`, `swerepo/seamspec_component.py:146-148, 280-283, 293-325`, `swerepo/boundaries.py:55-73, 102-108`, and `tests/test_phase13_hygiene.py:66`.
+- **Concrete failing case:** A repository has a virtual `uv` workspace at the root (`pyproject.toml` with `[tool.uv.workspace] members = ["packages/*", "services/*"]` and no `[project]` table), lists `--projects services/api,services/web`, and leaves `packages/common` unlisted. `deploy.root_is_project` returns `False` (`tests/test_phase13_hygiene.py:66`), so `check._boundaries` (`swerepo/check.py:1045-1048`) and `seamspec_component.boundaries_hold` (`swerepo/seamspec_component.py:281`) pass `projects = ["services/api", "services/web"]` — **`"."` is not in `projects`**. Because `Repository.python()` only loops `for project in self.projects` and `Repository.owner` returns `None` when `"." not in self.projects`, `packages/common/pyproject.toml` depending on `services/web` is never scanned at all (and with D04's transitive check omitted, `services/api -> packages/common -> services/web` passes silently). The same happens for any workspace in an unlisted subfolder `backend/` when `backend/api` and `backend/worker` are listed and `backend/common` is not. Also, `Change F` line 179 says `outgrown` offers `service-boundaries@2` *"where `@1` is locked and a listed project is Node"*, which misses a **root** Node project beside a listed Go or Python service (and `scope_paths` in `seamspec_component.py:130, 146` still lists only Python/Go/Rust files).
+- **Proposed fix:**
+  - In `boundaries.Repository`, discover workspaces (`Cargo.toml` `[workspace]`, `pyproject.toml` `[tool.uv.workspace]`, `package.json` `workspaces`, `pnpm-workspace.yaml`) from `self.files` directly rather than requiring the workspace root `W` to be in `self.projects`: scan every unlisted member `M` of `W` for outgoing crossings into non-shared projects (`other != W`), reporting `project = W` when `W in self.projects` and `project = M` otherwise (`check._boundaries` and `hygiene/service-boundaries` already format arbitrary folder names cleanly).
+  - Have `outgrown` offer `service-boundaries@2` when the root **or** any listed project is Node (or when an unlisted workspace member exists that `@1` didn't scan), and add `**/package.json`, `**/pnpm-workspace.yaml`, `**/tsconfig*.json`, and the JS/TS source extensions to `HYGIENE["service-boundaries"].scope_paths` (and `**/package.json`, `**/pnpm-workspace.yaml` to `HYGIENE["ci-tests"].scope_paths`).
+- **Developer response:** **Fix** (F). Reproduced with a uv workspace whose root has no project: `packages/common` depends on `services/web`, and the crossing isn't found. Workspaces are now found from the files, and the offer and the rule's scope are widened as you say.
+
+#### P14-D14 · should-fix · `.prettierignore` placement in subfolder projects / Helm charts, and Biome failing on `.github/swerepo/*.json` (`Change B.4`, `Change G.2`)
+
+- **Where:** `Not verified yet` (`CODE_REVIEW.md:72`), Change B.4 (`CODE_REVIEW.md:124`), Change C.4 (`CODE_REVIEW.md:142`), Change G.2 (`CODE_REVIEW.md:187`), and `.github/swerepo/ruleset.json`.
+- **Concrete failing case:**
+  1. **Biome fails on `.github/swerepo/ruleset.json` in both the starter and existing Biome projects:** Answered `"Not verified yet"` bullet 2: Biome 2 formats and lints `.json` files in tracked dot-folders (`.github/`, `.seamspec/`) by default. Even with `"indentStyle": "space"` in the starter's `biome.json` (`Change G.2`), SWERepo writes `.github/swerepo/ruleset.json` via Python's `json.dumps(..., indent=2)`, which expands single-element arrays across three lines (`"include": [\n  "~DEFAULT_BRANCH"\n]`), whereas Biome's JSON formatter collapses short arrays onto one line (`"include": ["~DEFAULT_BRANCH"]`). Running `swerepo init --yes --start typescript` (with `github` enabled) therefore fails its own `biome format` step on `.github/swerepo/ruleset.json` on the first commit! And on an existing Biome repository (whose default `indentStyle` is `"tab"`), SWERepo's setup PR adds `.github/swerepo/*.json` and `.seamspec/*.json`, turning `biome check .` / `biome ci .` / `biome format` red on the setup PR unless `biome.json` excludes them before committing.
+  2. **Subfolder Prettier and Helm Go templates:** Prettier 3 resolves `.prettierignore` from the **current working directory** where `prettier` runs, without walking up to a root `.prettierignore`. Under `Change C.4`, a listed workspace member (`apps/web`) or standalone subfolder project (`services/web`) runs its format check in its own folder — where `--service-docs` writes `<project>/docs/adr/*`, `<project>/docs/PROGRESS.md`, and `<project>/SPEC.md`, and `--deploy` writes **`<project>/chart/templates/*.yaml`** (Helm `{{ .Values... }}` syntax, which crashes Prettier's YAML parser with a `SyntaxError`). Also, if `.prettierignore` were owned by `security` rather than `ci`, `swerepo init --only ci` would write a failing Prettier job without `.prettierignore`.
+- **Proposed fix:**
+  - In the starter's `biome.json` (`Change G.2`), exclude `"!!.github/swerepo"` alongside `"!!.seamspec"` and `"!!tests/seamspec"` in `files.includes` (using folder paths without trailing `/**`, so Biome 2's `useBiomeIgnoreFolder` rule doesn't warn on `biome.json`).
+  - On an existing Biome repository whose CI runs Biome, add the `biome.json` exclusion (`"!!.github/swerepo"`, `"!!.seamspec"`, `"!!tests/seamspec"`) to `plan.before_merge` ("What's left" before committing the setup PR) as well as `swerepo check`, so the setup PR isn't opened red.
+  - Manage `.prettierignore` in the **`ci` component**, write it in each project folder where CI runs Prettier (root, and `<project>/.prettierignore` when `<project>` holds SWERepo service docs or a Helm chart), and list SWERepo's own paths, recorded/starter Helm chart `templates/`, `.seamspec/`, and `tests/seamspec/` (never broad user folders such as `docs/`).
+- **Developer response:** **Fix** (B.4, G.2). Checked here: Prettier in a subfolder doesn't read the root's file, and it stops with a syntax error on a chart's templates. The block belongs to `ci`, one per folder where Prettier runs. Biome's part rests on its documentation until it is installed in the build; the starter's own first commit is one of the things the trial must show green.
+
+#### P14-D15 · suggestion · Staging `--start` inside a `pnpm` workspace (`Change G.3`, `G.5`, `G.6`)
+
+- **Where:** Change G.3, G.5, and G.6 (`CODE_REVIEW.md:191, 196-200`).
+- **Concrete failing case:** Change G.3 runs `npm install --package-lock-only --save-dev typescript vitest @biomejs/biome @types/node` in staging, while Change G.5 says *"npm, unless the folder is inside a pnpm workspace"*. On a machine where a pnpm monorepo developer has `pnpm` (and `starter_tool` checks `pnpm`), running `npm` in staging either fails if `npm` isn't used/configured for their registry or resolves versions through npm before `pnpm install --lockfile-only` resolves them again at the workspace root.
+- **Proposed fix:** When `step.join` is a `pnpm` workspace, stage with `pnpm add --save-dev --lockfile-only typescript vitest @biomejs/biome @types/node` (which updates `package.json` and writes `pnpm-lock.yaml` without creating `node_modules/`), unlink the staged `pnpm-lock.yaml` before moving the member in, and run `pnpm install --lockfile-only` (or `pnpm install`) at `join.folder` in `_settle`.
+- **Developer response:** **Fix** (G.5). It also means a pnpm user needs no npm. The command is on the list to verify.
+
+### Verdict (design round 2)
+
+**Ready to build** (once the owner answers the three owner choices), folding `P14-D12` to `P14-D15` and the `"pnpm@$version"` shell-quoting guard from `P14-D05` into the build steps and verifying them in code review `P14-F`. All three round-1 blockers (`P14-D01` to `P14-D03`) and all eleven round-1 findings are resolved in the design.
+
+---
+
+## Developer response (design round 2)
+
+All four new findings are fixed in the design above, D12 with one difference. So are the three notes inside the verdicts: the quoted, digit-bearing pnpm version (B.6), one function for a tools-only `package.json` (A.2), and every test file ending (I.4). No finding is open.
+
+The owner accepted the three proposals on 2026-12-26, so the design is frozen. The build starts with step 1. `P14-D12` to `P14-D15` are checked again in the code review.
+
+---
