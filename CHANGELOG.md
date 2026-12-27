@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format is based on 
 
 ## [Unreleased]
 
+### Added
+
+- **`swerepo init` mentions what it doesn't ask about:** in a terminal, the plan ends with the opt-in parts nobody has decided on, observability (`--observability`) and Helm chart checks (`--deploy`). It asks nothing, and scripts see no change (ADR-20261226-c3bb).
+
 ### Changed
 
 - **Agents follow the telemetry contract:** where `--observability` is on, `AGENTS.md` has a rule telling agents to wire in what `docs/OBSERVABILITY.md` describes when they build a service or add an endpoint, a queue consumer, a scheduled job or a call to another service. `swerepo update` brings it to a repository already set up (ADR-20261226-c09a).
