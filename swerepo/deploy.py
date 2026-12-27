@@ -65,11 +65,9 @@ def named(project: str) -> str:
 
 
 def root_is_project(root: Path, listed: list[str], files: Iterable[str]) -> bool:
-    """Whether the root has a project CI gives jobs: Python it can install, a Go module, or a crate or workspace with
-    work of its own."""
-    if ci.install_command(root)[0] is not None or (root / "go.mod").is_file():
-        return True
-    return (root / "Cargo.toml").is_file() and ci.cargo_has_own_work(root, ".", listed, tuple(files))
+    """Whether the root has a project CI gives jobs: Python it can install, a Go module, a crate or workspace with
+    work of its own, or a Node project that is more than the repository's tools."""
+    return ci.root_stack(root, listed, files) is not None
 
 
 def projects(root: Path, listed: list[str], shared: list[str], files: Iterable[str]) -> list[str]:

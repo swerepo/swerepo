@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from swerepo import __version__, branches, ci, deploy, github, merge, privacy, rebuild, standard
+from swerepo import __version__, branches, ci, deploy, github, merge, node, privacy, rebuild, standard
 from swerepo import seamspec_component as ssc
 from swerepo import spec as specs
 from swerepo.adr import AdrError, list_adrs, with_index
@@ -328,11 +328,11 @@ def compute_values(
     """The values the agents' and contributors' files name. With listed projects (spec §11): the root's tests leave
     their folders out, each gets a line of its own commands, run from the root, and a repository with no project at
     its root lists only theirs (the services trial, 2026-12-06): the listed ones, else each Python project found, so
-    every file names the same commands (review P10-T02). `stack_projects`: the Go and Rust projects, the root's (".")
+    every file names the same commands (review P10-T02). `stack_projects`: the other stacks' projects, the root's (".")
     and the listed ones, as their jobs run them (ADR-20261208-4d3b, change E)."""
     stack_projects = stack_projects or {}
     found = commands(root, detection, adopted_linters, lint_mode)
-    if "." in stack_projects:  # a Go or Rust root: its own commands, a Makefile's targets still first
+    if "." in stack_projects:  # a Go, Rust or Node root: its own commands, a Makefile's targets still first
         runs = ci.stack_runs(stack_projects["."])
         targets = make_targets(root)
         own_runs = {kind: [f"make {kind}"] if kind in targets else runs[kind] for kind in _KINDS}
@@ -442,7 +442,7 @@ def _project_commands(
     for folder in projects:
         if not ci.valid_folder(folder):
             continue
-        if folder in (stack_projects or {}):  # Go and Rust: where their jobs run, a Cargo member from its workspace
+        if folder in (stack_projects or {}):  # the other stacks: where their jobs run
             project = (stack_projects or {})[folder]
             where = project.workdir
             runs = ci.stack_runs(project)
@@ -1472,10 +1472,10 @@ def _project_inputs(ctx: _Context, folders: list[str], typecheck: str = "") -> t
     for folder in folders:
         project = ci.Project.from_inputs(folder, recorded[folder]) if folder in recorded else None
         stack = ci.stack_of(ctx.root, folder)
-        if stack in ("go", "rust"):  # ADR-20261208-4d3b, change A
+        if stack in _STACKS:  # ADR-20261208-4d3b, change A; ADR-20261226-1e88
             stack_actions, project = _stack_project(ctx, folder, str(stack), project, folders)
             actions += stack_actions
-            projects.append(project)
+            projects += [project] if project is not None else []
             continue
         if project is not None and project.stack != "python":  # it became a Python project: read it afresh
             project = None
@@ -1523,52 +1523,62 @@ def _project_inputs(ctx: _Context, folders: list[str], typecheck: str = "") -> t
 
 
 def _stack_lint(ctx: _Context, folder: str, stack: str) -> str:
-    """A Go or Rust project's lint when nothing is recorded: gradual on an existing codebase that configures no
-    linter, so it isn't red on day one (`inv_197d9002`'s principle); strict otherwise (ADR-20261208-4d3b)."""
+    """A Go, Rust or Node project's lint when nothing is recorded: gradual on an existing codebase that configures no
+    linter (Node: or whose types have no script), so it isn't red on day one (`inv_197d9002`'s principle); strict
+    otherwise (ADR-20261208-4d3b)."""
     configured = ci.stack_lint_configured(ctx.root, folder, stack)
     return "gradual" if not configured and _existing_codebase(ctx) else "strict"
 
 
-_STACK_NAMES = {"go": "Go", "rust": "Rust"}
+_STACKS = ("go", "rust", "node")  # the stacks besides Python
 
 
-def _gradual_note(folder: str, stack: str) -> str:
-    """How a Go or Rust project on the gradual lint moves to the strict one, said once when its jobs are written."""
+def _gradual_note(ctx: _Context, project: ci.Project) -> str:
+    """How a project of another stack on the gradual lint moves to the strict one, said once when its jobs are
+    written."""
+    folder, stack = project.folder, project.stack
     where = "[values]" if folder == "." else f'[projects.inputs."{folder}"]'
     what = "golangci-lint and gofmt check only what each change touches" if stack == "go" else (
         "cargo fmt and clippy only warn")  # fmt: skip
     subject = "this codebase" if folder == "." else f"{folder}/"
-    return (f"lint: {subject} has no {_STACK_NAMES[stack]} lint settings, so {what}; once it is clean, set lint = "
+    if stack == "node":
+        parts = []
+        if node.PINNED_BIOME in project.checks:
+            parts.append("has no linter, so biome checks only the files each change touches")
+        if set(node.TYPE_TOOLS) & set(project.checks):
+            parts.append("has no typecheck script, so tsc only warns")
+        return (f'lint: {subject} {" and ".join(parts)}; once it is clean, set lint = "strict" under {where} in '
+                ".swerepo.toml and run swerepo update --only ci,agents")  # fmt: skip
+    name = ci.stack_name(ctx.root, folder, stack)
+    return (f"lint: {subject} has no {name} lint settings, so {what}; once it is clean, set lint = "
             f'"strict" under {where} in .swerepo.toml and run swerepo update --only ci,agents')  # fmt: skip
 
 
 def _stack_project(
     ctx: _Context, folder: str, stack: str, recorded: ci.Project | None, listed: list[str]
-) -> tuple[list[Action], ci.Project]:
-    """A Go or Rust project's jobs (ADR-20261208-4d3b, change A): read from disk, with the lint it recorded. What
-    the files say (the MSRV, a toolchain file, a committed lock, the members a workspace leaves out) is read again on
-    `update` or when the listed projects change, and kept as recorded otherwise, as a Python project's are."""
+) -> tuple[list[Action], ci.Project | None]:
+    """A Go, Rust or Node project's jobs (ADR-20261208-4d3b, change A; ADR-20261226-1e88): read from disk, with the
+    lint it recorded. What the files say (the MSRV, a toolchain file, a committed lock, the members a workspace leaves
+    out, Node's versions and checks) is read again on `update` or when the listed projects change, and kept as recorded
+    otherwise, as a Python project's are. None, with the reason, for a Node project CI can't run."""
     keep = recorded is not None and recorded.stack == stack
+    found = node.read(ctx.root, folder, ctx.detection.files) if stack == "node" else None
+    if found is not None and found.manager is None and not (keep and not (ctx.update or ctx.projects_changed)):
+        return [Action("ci", NOTE, None, found.problem)], None
     lint = recorded.lint if keep and recorded is not None else _stack_lint(ctx, folder, stack)
     fresh = ci.stack_project(ctx.root, folder, stack, lint, listed=listed, files=ctx.detection.files)
     if keep and recorded is not None and not (ctx.update or ctx.projects_changed):
         return [], recorded
-    actions = []
-    if not keep and lint == "gradual":
-        actions.append(Action("ci", NOTE, None, _gradual_note(folder, stack)))
-    return actions, fresh
-
-
-# When `--projects` lists another language's projects (spec §20)
-_LANGUAGE_WHEN = {
-    "typescript": "TypeScript isn't supported yet",
-    "javascript": "TypeScript isn't supported yet",
-}
+    notes = [_gradual_note(ctx, fresh)] if not keep and lint == "gradual" else []
+    if found is not None and not keep:
+        notes += node.new_notes(ctx.root, folder, found, ctx.detection.files, listed)
+    return [Action("ci", NOTE, None, note) for note in notes], fresh
 
 
 def _listed_projects(ctx: _Context, projects: list[str] | None) -> list[str]:
     """`--projects`, else `[projects] listed`: each a repository folder with a Python project (uv, Poetry or pip;
-    spec §11, change B), a Go module or a Rust crate or workspace (ADR-20261208-4d3b, change A)."""
+    spec §11, change B), a Go module, a Rust crate or workspace (ADR-20261208-4d3b, change A), or a TypeScript or
+    JavaScript project with npm or pnpm (ADR-20261226-1e88)."""
     folders = projects if projects is not None else (ctx.state.projects_listed if ctx.state else [])
     checked: list[str] = []
     for given in folders:
@@ -1579,13 +1589,16 @@ def _listed_projects(ctx: _Context, projects: list[str] | None) -> list[str]:
         if stack is None:
             kind = next((p.kind for p in ctx.detection.projects if p.path == folder), None)
             if kind is not None:  # the services trial: say why, and what to do instead
-                when = _LANGUAGE_WHEN.get(kind, "others come later")  # by its kind (review P10-T07)
-                raise UsageError(f"--projects: {folder} is a {kind} project, and --projects lists Python, Go and "
-                                 f"Rust projects ({when}); record it under [projects] not_covered in "
+                raise UsageError(f"--projects: {folder} is a {kind} project, and --projects lists Python, Go, Rust, "
+                                 f"TypeScript and JavaScript projects; record it under [projects] not_covered in "
                                  f".swerepo.toml, or name its own workflow's checks under [github] "
                                  f"extra_required_checks")  # fmt: skip
-            raise UsageError(f"--projects: {folder} has no pyproject.toml, requirements.txt, setup.py, go.mod or "
-                             "Cargo.toml")  # fmt: skip
+            raise UsageError(f"--projects: {folder} has no pyproject.toml, requirements.txt, setup.py, go.mod, "
+                             "Cargo.toml or package.json")  # fmt: skip
+        if stack == "node" and projects is not None:  # one recorded before is said in the plan instead
+            problem = node.read(ctx.root, folder, ctx.detection.files).problem
+            if problem:
+                raise UsageError(f"--projects: {problem}")
         if stack == "rust" and ci.cargo_workspace(ctx.root, folder) and not ci.crate_name(ctx.root, folder):
             raise UsageError(f"--projects: {folder}/Cargo.toml names no package, so its jobs can't pick it with -p")
         if folder not in checked:
@@ -1620,7 +1633,10 @@ def _coverage_notes(ctx: _Context, listed: list[str]) -> list[Action]:
             continue
         if project.kind == "rust" and ci.cargo_workspace(ctx.root, project.path):  # its workspace's jobs (P12-D10)
             continue
-        if project.kind in ci.STACKS:
+        if ci.KIND_STACKS.get(project.kind) == "node" and not ci.coverable(ctx.root, project, ctx.detection.files):
+            notes.append(Action("ci", NOTE, None, node.manager(ctx.root, project.path, ctx.detection.files)[1]))
+            continue
+        if project.kind in ci.KIND_STACKS:
             how = f"--projects {project.path} gives it jobs"
         else:
             how = f"a {project.kind} project: name its own workflow's checks under [github] extra_required_checks"
@@ -1691,7 +1707,7 @@ def _check_job_names(inputs: ci.Inputs) -> None:
 
 
 def _stack_projects(ctx: _Context) -> dict[str, ci.Project]:
-    """The Go and Rust projects, the root's (".") and each listed one, as `_ci` gives them jobs: the commands
+    """The Go, Rust and Node projects, the root's (".") and each listed one, as `_ci` gives them jobs: the commands
     AGENTS.md lists are the ones CI runs (ADR-20261208-4d3b, change E)."""
     found: dict[str, ci.Project] = {}
     root, _ = _root_other(ctx, ci.install_command(ctx.root)[0], ctx.listed)
@@ -1701,48 +1717,59 @@ def _stack_projects(ctx: _Context) -> dict[str, ci.Project]:
     folders = (ctx.listed or _found_stack_folders(ctx)) if root is None else ctx.listed
     for folder in folders:
         stack = ci.stack_of(ctx.root, folder)
-        if stack in ("go", "rust"):
+        if stack in _STACKS:
             old = ci.Project.from_inputs(folder, recorded[folder]) if folder in recorded else None
-            found[folder] = _stack_project(ctx, folder, str(stack), old, ctx.listed)[1]
+            project = _stack_project(ctx, folder, str(stack), old, ctx.listed)[1]
+            if project is not None:
+                found[folder] = project
     return found
 
 
 def _found_stack_folders(ctx: _Context) -> list[str]:
-    """With no root project and none listed, the Go and Rust projects detection finds, for the commands AGENTS.md
+    """With no root project and none listed, the Go, Rust and Node projects detection finds, for the commands AGENTS.md
     lists, as a Python one's are (review P12-F05): a Cargo workspace's member is left to its workspace."""
-    found = []
-    for project in ctx.detection.projects:
-        folder = project.path
-        if folder == "." or project.kind not in ("go", "rust") or not ci.valid_folder(folder):
-            continue
-        if project.kind == "rust" and ci.cargo_workspace(ctx.root, folder) is not None:
-            continue
-        found.append(folder)
-    return found
+    return [p.path for p in ctx.detection.projects if p.path != "." and p.kind != "python"
+            and ci.valid_folder(p.path) and ci.coverable(ctx.root, p, ctx.detection.files)]  # fmt: skip
+
+
+_ROOT_MANIFESTS = {"go.mod": "go", "Cargo.toml": "rust", node.MANIFEST: "node"}  # in the order they take the root
 
 
 def _root_other(ctx: _Context, install: str | None, listed: list[str]) -> tuple[ci.Project | None, list[Action]]:
-    """The root's Go or Rust project, when it has no Python one CI can install (ADR-20261208-4d3b, change A.3), and
-    what the plan says about it: a Python root keeps the root, and a root with both Go and Rust takes Go, the other
-    named; a Cargo workspace whose members are all listed has no jobs of its own (review P12-D24)."""
-    others = [name for name, stack in (("go.mod", "go"), ("Cargo.toml", "rust")) if (ctx.root / name).is_file()]
+    """The root's Go, Rust or Node project, when it has no Python one CI can install (ADR-20261208-4d3b, change A.3;
+    ADR-20261226-1e88), and what the plan says about it: a Python root keeps the root, then Go, Rust and Node in that
+    order, the others named; a Cargo workspace whose members are all listed has no jobs of its own (review P12-D24),
+    nor a package.json that only holds the repository's tools (review P14-D03)."""
+    files, notes = ctx.detection.files, []
+    others = [name for name in _ROOT_MANIFESTS if (ctx.root / name).is_file()]
+    if node.MANIFEST in others and node.only_tools(ctx.root, files):
+        others.remove(node.MANIFEST)
+        notes.append(Action("ci", NOTE, None, "the root's package.json only holds the repository's tools: not a "
+                                              "project, so it gets no jobs"))  # fmt: skip
     if not others:
-        return None, []
+        return None, notes
     if install is not None:
-        return None, [Action("ci", NOTE, None, f"the root's {' and '.join(others)} get no jobs: its Python project "
-                                               "keeps the root's lint and test jobs")]  # fmt: skip
-    notes = []
-    if len(others) > 1:
-        notes.append(Action("ci", NOTE, None, "the root's Cargo.toml gets no jobs: its Go module keeps the root's "
-                                              "lint and test jobs"))  # fmt: skip
-    stack = "go" if others[0] == "go.mod" else "rust"
+        names = ", ".join(others[:-1]) + f" and {others[-1]}" if len(others) > 1 else others[0]
+        return None, [*notes, Action("ci", NOTE, None, f"the root's {names} get no jobs: its Python project "
+                                                       "keeps the root's lint and test jobs")]  # fmt: skip
+    stack = _ROOT_MANIFESTS[others[0]]
+    for name in others[1:]:
+        kept = {"go": "its Go module keeps", "rust": "its Rust project keeps"}[stack]
+        notes.append(Action("ci", NOTE, None, f"the root's {name} gets no jobs: {kept} the root's lint and test jobs"))
     if stack == "rust" and not ci.cargo_has_own_work(ctx.root, ".", listed, ctx.detection.files):
         notes.append(Action("ci", NOTE, None, "the root's Cargo workspace gets no jobs of its own: each of its "
                                               "members is listed, with jobs of its own"))  # fmt: skip
         return None, notes
     recorded = _recorded(ctx, standard.CI_WORKFLOW, "lint")
     lint = str(recorded) if recorded in ci.STACK_LINT else _stack_lint(ctx, ".", stack)
-    project = ci.stack_project(ctx.root, ".", stack, lint, listed=listed, files=ctx.detection.files)
+    if stack == "node":
+        found = node.read(ctx.root, ".", files)
+        if found.manager is None:
+            return None, [*notes, Action("ci", NOTE, None, found.problem)]
+        if standard.CI_WORKFLOW not in (ctx.state.files() if ctx.state else {}):
+            said = node.new_notes(ctx.root, ".", found, files, listed)
+            notes += [Action("ci", NOTE, None, note) for note in said]
+    project = ci.stack_project(ctx.root, ".", stack, lint, listed=listed, files=files)
     return project, notes
 
 
@@ -1769,13 +1796,15 @@ def _ci(
     python = [str(v) for v in recorded_python] if keep else shared.python  # type: ignore[union-attr]
     python_note = "" if python is not shared.python else shared.python_note
     # no Python project CI can install at the root (no pyproject.toml, or one without a project, a virtual uv workspace
-    # included) and no Go or Rust one: the listed projects' jobs only (ADR-20261207-7a95, change A)
+    # included) and no Go, Rust or Node one: the listed projects' jobs only (ADR-20261207-7a95, change A)
     rootless = install is None and root_other is None
     python_root = install is not None
+    root_node = any(p.path == "." and ci.KIND_STACKS.get(p.kind) == "node" for p in ctx.detection.projects)
     if rootless and not listed:
-        sub = [p.path for p in ctx.detection.projects if p.path != "." and p.kind in ci.STACKS
-               and not (p.kind == "rust" and ci.cargo_workspace(ctx.root, p.path))]  # fmt: skip
-        reason = install_note
+        sub = [p.path for p in ctx.detection.projects
+               if p.path != "." and ci.coverable(ctx.root, p, ctx.detection.files)]  # fmt: skip
+        # the root's own Node project has said why above
+        reason = "the root's project gets no jobs" if root_node else install_note
         if sub:  # the services trial: say what to run (review P11-D02 point 1)
             reason += (f"; without a root project, CI covers the projects --projects lists: --projects {','.join(sub)} "
                        "gives them jobs and Dependabot, and --service-docs their own ADRs and spec")  # fmt: skip
@@ -1788,7 +1817,7 @@ def _ci(
     recorded_install = _recorded(ctx, standard.CI_WORKFLOW, "ci_install")
     if rootless:
         install, python, lint, linters, python_note = "", [], "ruff", [], ""
-    elif root_other is not None:  # a Go or Rust root (ADR-20261208-4d3b): its lint is its own
+    elif root_other is not None:  # a Go, Rust or Node root (ADR-20261208-4d3b): its lint is its own
         install, python, lint, linters, python_note = "", [], root_other.lint, [], ""
     elif ci.valid_install(recorded_install) and ci.manager_of(str(recorded_install)) == ci.manager_of(str(install)):
         install = str(recorded_install)  # only the commands standard 1 writes (P4-F03), for the same manager
@@ -1816,7 +1845,8 @@ def _ci(
     seamspec_project = (ctx.state.seamspec_project if ctx.state else None) or ""
     if seamspec_project and (python_root or seamspec_project not in python_listed):
         if not python_root and seamspec_project in listed:  # only a Python project installs (review P12-D01)
-            stack = _STACK_NAMES.get(ci.stack_of(ctx.root, seamspec_project) or "", "not a Python")
+            kind = ci.stack_of(ctx.root, seamspec_project)
+            stack = ci.stack_name(ctx.root, seamspec_project, kind) if kind else "not a Python"
             note = (f"[seamspec] project is {seamspec_project}, a {stack} project: the seamspec job installs only a "
                     "Python project, so it installs none")  # fmt: skip
             actions.append(Action(c, NOTE, None, note))
@@ -1862,7 +1892,7 @@ def _ci(
     if workflow.verb == CREATE and rootless:
         workflow.note = f"no root project: jobs for {', '.join(p.folder for p in project_inputs)}"
     elif workflow.verb == CREATE and root_other is not None:
-        workflow.note = f"{_STACK_NAMES[root_other.stack]} at the root; lint: {root_other.lint}"
+        workflow.note = f"{ci.stack_name(ctx.root, '.', root_other.stack)} at the root; lint: {root_other.lint}"
     elif workflow.verb == CREATE:
         versions = f"{python[0]}–{python[-1]}" if len(python) > 1 else python[0]
         how = {"ruff": "ruff", "kept": ", ".join(linters) + " (kept)", "gradual": "ruff on changed files"}[lint]
@@ -1891,7 +1921,7 @@ def _ci(
         actions.append(Action(c, NOTE, None, missing))
         adds.append(ci.tools_fix(ctx.root, ".", ci.missing_tools(ctx.root, ".", ci.tools_needed(lint, linters))))
     for project in project_inputs if workflow.verb == CREATE else []:  # each project's own jobs too (services trial)
-        if project.stack != "python":  # Go's and Rust's tools come with their toolchains, not uv
+        if project.stack != "python":  # the other stacks' tools come with their toolchains or package.json, not uv
             continue
         needed = ci.missing_tools(ctx.root, project.folder, ci.tools_needed(project.lint, project.linters))
         if needed:
@@ -1899,7 +1929,7 @@ def _ci(
     if adds:
         before.append("add the tools CI runs: " + "\n".join(adds))
     if workflow.verb == CREATE and root_other is not None and root_other.lint == "gradual":
-        actions.append(Action(c, NOTE, None, _gradual_note(".", root_other.stack)))
+        actions.append(Action(c, NOTE, None, _gradual_note(ctx, root_other)))
     elif workflow.verb == CREATE and python_root and lint == "gradual" and not ctx.detection.linters:
         note = ("lint: this codebase has never been linted, so ruff checks only the files each change touches; to "
                 "check every file, fix the codebase in one pull request, then set lint = \"ruff\" under [values] in "
@@ -1913,6 +1943,16 @@ def _ci(
         note = ("no tests yet: the test job fails until there is one (pytest exits 5 when it collects none); write a "
                 "real first test, never mask the job (docs/agents/prepare-pr.md)")  # fmt: skip
         actions.append(Action(c, NOTE, None, note))
+        before.append("write a first test: the test job fails until there is one")
+    left = node.biome_left(ctx.root, root_other.checks) if root_other is not None else []
+    if left and workflow.verb == CREATE:  # its settings are JSON: no block of SWERepo's (review P14-D14)
+        names = ", ".join(f'"{name}"' for name in left)
+        note = f"leave SWERepo's and SeamSpec's JSON files out of biome: add {names} to files.includes in biome.json"
+        actions.append(Action(c, NOTE, None, f"{note}, or CI's format check fails on them"))
+        before.append(f'{note} (with "**" first, if it has no files.includes)')
+    if (workflow.verb == CREATE and root_other is not None and root_other.stack == "node"
+          and not node.passes_without_tests(node.manifest(ctx.root))
+          and not node.has_tests(ctx.detection.files, ignore=ctx.listed)):  # fmt: skip
         before.append("write a first test: the test job fails until there is one")
     others = [w.path for w in ctx.detection.workflows if w.path != standard.CI_WORKFLOW]
     if workflow.verb == CREATE:  # the gap PR #9 found (ADR-20261123-4e40 point 8)
@@ -2481,7 +2521,7 @@ def _ci_workflow_here(ctx: _Context) -> bool:
     workflow before its ruleset is applied (P8-S05)."""
     if ctx.exists(standard.CI_WORKFLOW):
         return True  # a record alone isn't: the workflow may be gone with the root project (review P10-T04)
-    if ci.install_command(ctx.root, ".")[0] is None:  # a Go or Rust root has jobs too (review P12-F01)
+    if ci.install_command(ctx.root, ".")[0] is None:  # a Go, Rust or Node root has jobs too (review P12-F01)
         root_other = _root_other(ctx, None, ctx.listed)[0] is not None
         return root_other or any(_gets_jobs(ctx, folder) for folder in ctx.listed)
     recorded = _recorded(ctx, standard.CI_WORKFLOW, "python")
@@ -2496,8 +2536,11 @@ def _gets_jobs(ctx: _Context, folder: str) -> bool:
     recorded = ctx.state.project_inputs if ctx.state and standard.CI_WORKFLOW in ctx.state.files() else {}
     if folder in recorded and ci.Project.from_inputs(folder, recorded[folder]) is not None:
         return True
-    if ci.stack_of(ctx.root, folder) in ("go", "rust"):  # `_project_inputs` gives each its jobs (review P12-F01)
+    stack = ci.stack_of(ctx.root, folder)
+    if stack in ("go", "rust"):  # `_project_inputs` gives each its jobs (review P12-F01)
         return True
+    if stack == "node":
+        return node.read(ctx.root, folder, ctx.detection.files).manager is not None
     python = ci.python_versions(detect(ctx.root / folder))[0]
     return ci.install_command(ctx.root, folder)[0] is not None and bool(python)
 
@@ -3545,8 +3588,10 @@ def _seamspec_workflow(ctx: _Context, plan: Plan, shared: _Workflows | None) -> 
     c = "seamspec"
     install, note = ci.install_command(ctx.root, poetry=_poetry_pin(ctx))
     # without a Python project CI installs at the root, a root .venv with pytest: under Go and Rust too (P12-D01)
-    below = any(p.path != "." and p.kind in ("python", "go", "rust") for p in ctx.detection.projects)
-    rootless = install is None and (below or any((ctx.root / name).is_file() for name in ("go.mod", "Cargo.toml")))
+    below = any(p.path != "." and p.kind in ci.KIND_STACKS for p in ctx.detection.projects)
+    at_root = any((ctx.root / name).is_file() for name in ("go.mod", "Cargo.toml"))
+    at_root = at_root or node.root_project(ctx.root, ctx.detection.files)
+    rootless = install is None and (below or at_root)
     if install is None and not rootless:
         return [Action(c, NOTE, None, f"{ssc.WORKFLOW} not written: {note}")]
     python, python_note = ci.python_versions(ctx.detection) if shared is None else (shared.python, shared.python_note)
@@ -3997,6 +4042,9 @@ def make_plan(
             plan.actions.append(Action("agents", NOTE, None, ci.AGENTS_TOOLS + missing))
     if plan.dependency_graph_read:  # github said whether it's on: ci's general note would repeat it (ADR-20261125-5f22)
         plan.actions = [a for a in plan.actions if not (a.verb == NOTE and a.note == DEPENDENCY_GRAPH_NOTE)]
+    ci_here = ci_result is not None and ci_result.inputs is not None
+    if "ci" not in skip and (ci_here or (state is not None and standard.CI_WORKFLOW in state.files())):
+        plan.actions += _prettier_ignores(ctx, plan)
     if ctx.update and state is not None:
         plan.actions += _dropped(ctx, components, plan.actions)
     # A component counts as applied when init could write it: ci without a workflow isn't recorded as chosen.
@@ -4018,6 +4066,51 @@ def make_plan(
 
 
 DROPPED = "no longer in the standard: kept (delete it yourself if you don't need it)"
+
+
+PRETTIER_READS = (".md", ".mdc", ".json", ".yml", ".yaml")  # of what SWERepo writes
+
+
+def _prettier_ignores(ctx: _Context, plan: Plan) -> list[Action]:
+    """The marked block in `.prettierignore` where CI runs Prettier (ADR-20261226-1e88, change B.4): its check fails on
+    files SWERepo writes, so the setup pull request would turn a passing project red. Prettier reads the file
+    only from the folder it runs in, so each such project has its own. It names SWERepo's files, the folders SWERepo
+    adds ADRs and progress entries to, SeamSpec's rules and the charts' templates, which aren't YAML yet; never a whole
+    folder of the person's. Planned last, whichever component runs, so a file added later is named too."""
+    recorded = {**ctx.state.files(), **ctx.state.blocks()} if ctx.state else {}
+    written = {path: record.template for path, record in recorded.items()}
+    written |= {a.path: a.record.template for a in plan.actions if a.path and a.record is not None}
+    folders = {path.rpartition("/")[0] for path, template in written.items() if template.startswith("docs/adr-readme@")}
+    if written and "docs" in {*plan.components, *(ctx.state.components if ctx.state else [])}:
+        own = not (ctx.state and ctx.state.adopted.get("progress_dir"))
+        folders |= {ctx.values["progress_dir"]} if own else set()
+        if _service_docs_on(ctx, plan):
+            folders |= {f"{p}/{standard.PROGRESS_DIR}" for p in ctx.listed if p not in ctx.shared}
+    folders |= {".seamspec", "tests/seamspec", posixpath.dirname(github.RULESET_FILE)}
+    folders |= {f"{chart.path}/templates" for chart in (ctx.charts or {}).values()}
+    files = {p for p in written if p.endswith(PRETTIER_READS) and not any(p.startswith(f"{f}/") for f in folders)}
+    names = sorted(files | {f"{folder}/" for folder in folders})
+    actions = []
+    for project in _stack_projects(ctx).values():
+        if project.stack != "node" or not node.uses(ctx.root, project.folder, project.checks, "prettier"):
+            continue
+        prefix = "" if project.folder == "." else f"{project.folder}/"
+        inside_it = [name.removeprefix(prefix) for name in names if name.startswith(prefix)]
+        if not inside_it:
+            continue
+        template = ctx.store.latest("ci", "prettierignore")
+        inputs = {"paths": "\n".join(f"/{name}" for name in inside_it)}  # from its own folder, at no other depth
+        render = (template.id, template.render(inputs))
+        path = prefix + PRETTIER_IGNORE
+        block = _managed_block(ctx, "ci", path, "ci/prettierignore", render=render, inputs=inputs)
+        block = _rewrite_block_if_asked(ctx, block, render, True)
+        if block.verb == REWRITE:
+            block.note = "SWERepo block unchanged since it was written: names the files SWERepo writes now"
+        actions.append(block)
+    return actions
+
+
+PRETTIER_IGNORE = ".prettierignore"
 
 
 def _dropped(ctx: _Context, components: list[str], actions: list[Action]) -> list[Action]:

@@ -1,0 +1,29 @@
+      # No linter of the project's own (spec §6.3): biome's lint rules, on the files this change touched only, so existing
+      # code isn't flagged all at once. Never its formatter, which would rewrite whole files.
+      - name: biome lint on the changed files
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -eu
+          if [ "$EVENT" = "pull_request" ]; then
+            base=$(git merge-base "origin/$BASE_REF" HEAD)
+          elif [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] \
+              && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            base=$BEFORE
+          elif git rev-parse -q --verify "HEAD~1^{commit}" >/dev/null; then
+            base=HEAD~1  # a new branch's first push
+          else
+            echo "No earlier commit to compare with: nothing to check."
+            exit 0
+          fi
+          # --relative: the files under this job's folder, named from it; SeamSpec's locked rules are never linted
+          git diff -z --name-only --relative --diff-filter=ACMR "$base" HEAD -- \
+            '*.ts' '*.tsx' '*.mts' '*.cts' '*.js' '*.jsx' '*.mjs' '*.cjs' \
+            ':(top,exclude).seamspec' ':(top,exclude)tests/seamspec' > "$RUNNER_TEMP/changed"
+          if [ ! -s "$RUNNER_TEMP/changed" ]; then
+            echo "No JavaScript or TypeScript files changed."  # with no file named, biome would lint them all
+            exit 0
+          fi
+          xargs -0 npx --yes @biomejs/biome@2.6.12 lint --no-errors-on-unmatched -- < "$RUNNER_TEMP/changed"

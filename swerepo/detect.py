@@ -53,12 +53,15 @@ SKIP_DIRS = frozenset(
 PYTHON_MANIFESTS = frozenset({"pyproject.toml", "setup.py", "Pipfile"})
 # setup.cfg and requirements*.txt make a sub-folder a Python project only beside Python source: on their
 # own they are often just configuration (`ci/requirements.txt`). At the repository root they always count.
+# A package.json with a tsconfig.json beside it is TypeScript; a tsconfig.json alone (`tests/tsconfig.json`) is no
+# project (ADR-20261226-1e88, change A.2).
 OTHER_MANIFESTS = {
-    "tsconfig.json": "typescript", "package.json": "javascript", "go.mod": "go", "Cargo.toml": "rust",
+    "package.json": "javascript", "go.mod": "go", "Cargo.toml": "rust",
     "pom.xml": "java", "build.gradle": "java", "build.gradle.kts": "java", "Gemfile": "ruby",
 }  # fmt: skip
-# When a folder has manifests of several kinds, the first in this order names it.
-KIND_ORDER = ("python", "typescript", "javascript", "go", "rust", "java", "ruby")
+# When a folder has manifests of several kinds, the first in this order names it. Node comes after Go and Rust: their
+# projects often keep a package.json for prettier or commit hooks (ADR-20261226-1e88, change A.3).
+KIND_ORDER = ("python", "go", "rust", "typescript", "javascript", "java", "ruby")
 LANGUAGE_MARKERS = {
     "pyproject.toml": "python", "setup.py": "python", "setup.cfg": "python", "uv.lock": "python",
     "poetry.lock": "python", "Pipfile": "python", "requirements.txt": "python",
@@ -105,7 +108,7 @@ class PythonInfo:
 @dataclass(frozen=True)
 class ProjectRoot:
     path: str  # "." for the repository root
-    kind: str  # one of KIND_ORDER: "python", "typescript", "javascript", "go", "rust", "java", "ruby"
+    kind: str  # one of KIND_ORDER
 
 
 @dataclass(frozen=True)
@@ -121,6 +124,7 @@ class Workflow:
     runs_ruff: bool
     runs_go_test: bool = False  # Phase 12 (review P12-D07): a workflow of the person's own testing Go or Rust
     runs_cargo_test: bool = False
+    runs_node_test: bool = False  # Phase 14: npm test, pnpm test, vitest or jest
 
 
 @dataclass(frozen=True)
@@ -180,6 +184,12 @@ def detect(root: Path, *, ignore: tuple[str, ...] | list[str] = ()) -> Detection
     tox_ini = _read_ini(root, "tox.ini", errors) if "tox.ini" in present else None
 
     projects, skipped = _projects(files, ignore)
+    if any(p.path == "." and p.kind in ("typescript", "javascript") for p in projects):
+        from swerepo import node  # it reads this module's folder names
+
+        if node.only_tools(root, files):  # prettier or commit hooks, not a project (ADR-20261226-1e88)
+            projects = tuple(p for p in projects if p.path != ".")
+            skipped = (SkippedProject(".", "its package.json only holds the repository's tools"), *skipped)
     return Detection(
         git=git,
         languages=_languages(files, projects),
@@ -538,6 +548,10 @@ def _projects(
         else:
             kinds.setdefault(key, set()).add(kind)
     ordered = sorted(kinds.items(), key=lambda item: (item[0] != ".", item[0]))
+    present = set(files)
+    for key, found in ordered:
+        if "javascript" in found and ("tsconfig.json" if key == "." else f"{key}/tsconfig.json") in present:
+            found.add("typescript")
     projects = tuple(ProjectRoot(path=path, kind=next(k for k in KIND_ORDER if k in found)) for path, found in ordered)
     return projects, tuple(SkippedProject(path=p, reason=r) for p, r in sorted(skipped.items()))
 
@@ -582,6 +596,7 @@ def _workflows(root: Path, files: list[str]) -> tuple[Workflow, ...]:
                     bool(re.search(r"\bruff\b", text)),
                     bool(re.search(r"\bgo test\b", text)),
                     bool(re.search(r"\bcargo test\b", text)),
+                    bool(re.search(r"\b(?:npm|pnpm|yarn|bun)(?: run)? test\b|\b(?:vitest|jest)\b", text)),
                 )
             )
     return tuple(found)

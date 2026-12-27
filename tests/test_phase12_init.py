@@ -216,9 +216,9 @@ def test_a_listed_rust_project_is_read_again_on_update(tmp_path):
 
 
 def test_another_languages_project_is_still_refused_with_its_reason(tmp_path):
-    make(git_init(tmp_path), {"web/package.json": "{}\n", "web/tsconfig.json": "{}\n"})
-    with pytest.raises(UsageError, match="TypeScript isn't supported yet"):
-        make_plan(tmp_path, only=["ci"], hosts=[], projects=["web"])
+    make(git_init(tmp_path), {"legacy/pom.xml": "<project/>\n"})
+    with pytest.raises(UsageError, match="legacy is a java project, and --projects lists Python, Go, Rust"):
+        make_plan(tmp_path, only=["ci"], hosts=[], projects=["legacy"])
 
 
 # --- the commands AGENTS.md lists (change E) ---------------------------------------------------------------------

@@ -1,0 +1,5 @@
+@@comment@@  @@name@@:
+@@head@@    runs-on: @@runner@@
+    timeout-minutes: @@timeout@@
+@@job_settings@@    steps:
+@@steps@@

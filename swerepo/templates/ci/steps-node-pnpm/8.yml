@@ -1,0 +1,18 @@
+      # The pnpm package.json names, else the pinned one, with no third-party action. Only a version or a range gets
+      # through: never an address, a path or a tag. pnpm installs the project, so it can't come from its lock file.
+      - name: pnpm
+        env:
+          PIN: "12.31.0"
+        run: |  # zizmor: ignore[adhoc-packages]
+          version=$(node --input-type=commonjs -e '
+            const fields = JSON.parse(require("fs").readFileSync("package.json", "utf8"));
+            const listed = [fields.devEngines?.packageManager].flat().find((entry) => entry?.name === "pnpm");
+            const named = /^pnpm@(.+)$/.exec(fields.packageManager ?? "")?.[1] ?? listed?.version ?? process.env.PIN;
+            const version = String(named).split("+")[0].trim();
+            if (!/^[0-9A-Za-z.^~<>=|* -]*$/.test(version) || !/[0-9]/.test(version)) {
+              console.error("package.json names a pnpm that is not a version or a range");
+              process.exit(1);
+            }
+            console.log(version);
+          ')
+          npm install --global "pnpm@$version"

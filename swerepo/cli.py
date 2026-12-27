@@ -17,7 +17,7 @@ from typing import Annotated, Any
 
 import typer
 
-from swerepo import __version__, branches, ci, deploy, github, pullrequest, standard
+from swerepo import __version__, branches, ci, deploy, github, node, pullrequest, standard
 from swerepo import reminder as reminders
 from swerepo import seamspec_component as ssc
 from swerepo import start as starting
@@ -1108,13 +1108,15 @@ def _listed_then(root: Path, listed_after: list[str] | None) -> list[str]:
 
 def _root_has_jobs(root: Path, steps: list, listed: list[str], files) -> bool:
     """Whether the root will have jobs of its own once the starters run, as `init` gives them: a start there, a
-    Python project CI installs, a go.mod, or a Cargo.toml with work of its own (its macOS job is then `test-macos`,
-    and a listed project's has none; review P12-F09)."""
+    Python project CI installs, a go.mod, a Cargo.toml with work of its own, or a Node project (its macOS job is then
+    `test-macos`, and a listed project's has none; review P12-F09)."""
     if any(step.start.folder == "." for step in steps) or (root / "go.mod").is_file():
         return True
     if ci.install_command(root)[0] is not None and ci.python_versions(detect(root))[0]:
         return True
-    return (root / "Cargo.toml").is_file() and ci.cargo_has_own_work(root, ".", listed, files)
+    if (root / "Cargo.toml").is_file() and ci.cargo_has_own_work(root, ".", listed, files):
+        return True
+    return node.root_project(root, files)
 
 
 def _start_listed(path: Path, listed: list[str] | None, steps: list) -> tuple[list[str] | None, list[str] | None]:

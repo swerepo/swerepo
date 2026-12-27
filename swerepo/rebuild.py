@@ -52,7 +52,7 @@ def workflow_inputs(inputs: ci.Inputs) -> dict[str, str]:
         **({"typecheck_add": "true"} if inputs.typecheck_add else {}),
         **({"typecheck_args": inputs.typecheck_args} if inputs.typecheck_args else {}),
         **({"seamspec_project": inputs.seamspec_project} if inputs.seamspec_project else {}),
-        # workflow@6's (ADR-20261208-4d3b): a Go or Rust root project, recorded only when there is one
+        # workflow@6's (ADR-20261208-4d3b): a Go, Rust or Node root project, recorded only when there is one
         **(
             {"root_project": json.dumps(inputs.root_other.inputs, sort_keys=True, separators=(",", ":"))}
             if inputs.root_other is not None
@@ -89,11 +89,11 @@ def workflow_from(inputs: Mapping[str, str]) -> ci.Inputs:
     if root not in ("true", "false"):
         raise ValueError("root is true or false")
     other = None
-    if "root_project" in inputs:  # a Go or Rust root (ADR-20261208-4d3b)
+    if "root_project" in inputs:  # a Go, Rust or Node root (ADR-20261208-4d3b, ADR-20261226-1e88)
         entry = json.loads(inputs["root_project"])
         other = ci.Project.from_inputs(".", entry) if isinstance(entry, dict) else None
         if other is None or other.stack == "python" or root != "true" or python or inputs["install"]:
-            raise ValueError("a Go or Rust root's inputs aren't ones standard 1 writes")
+            raise ValueError("a Go, Rust or Node root's inputs aren't ones standard 1 writes")
     elif root == "true" and not python:  # no Python version: there is no matrix to rebuild (PR #18 review)
         raise ValueError("a workflow's inputs name no Python version")
     if root == "true" and other is None and not ci.valid_install(inputs["install"]):
