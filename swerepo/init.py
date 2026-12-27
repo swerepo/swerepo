@@ -1155,17 +1155,22 @@ def _several_projects(root: Path, detection: Detection, listed: list[str]) -> bo
     return len(listed) + deploy.root_is_project(root, listed, detection.files) > 1
 
 
-def _design_wording(several: bool, spec: str) -> dict[str, str]:
-    """What the agents' block (@8) and Copilot's instructions (@3) say about services using one another (review P13-D,
-    change A): nothing with one project."""
-    if not several:
-        return {"services_rule": "", "services_review": ""}
-    return {
-        "services_rule": (f"\n14. A service uses another only through its contract in `{spec}`: never its code, its "
-                          "tables or its internal endpoints. What several services need goes in a shared package."),
-        "services_review": ("\n- one service reaching into another's code, tables or internal endpoints instead of "
-                            "using its contract;"),
-    }  # fmt: skip
+def _design_wording(several: bool, spec: str, observability: bool) -> dict[str, str]:
+    """What the agents' block (@8) and Copilot's instructions (@3) say only where it applies: services using one
+    another with several projects (review P13-D, change A), and for the agents, the telemetry contract where the
+    repository keeps one (ADR-20261226-c09a). The block's rules number on from 13."""
+    rules, review = [], ""
+    if several:
+        rules.append(f"A service uses another only through its contract in `{spec}`: never its code, its tables or its "
+                     "internal endpoints. What several services need goes in a shared package.")  # fmt: skip
+        review = ("\n- one service reaching into another's code, tables or internal endpoints instead of using its "
+                  "contract;")  # fmt: skip
+    if observability:
+        rules.append("When you build a service, or add an endpoint, a queue consumer, a scheduled job or a call to "
+                     f"another service, wire in the telemetry `{standard.OBSERVABILITY}` describes in the same pull "
+                     "request, and log nothing it forbids.")  # fmt: skip
+    numbered = "".join(f"\n{number}. {rule}" for number, rule in enumerate(rules, 14))
+    return {"services_rule": numbered, "services_review": review}
 
 
 def _latest(ctx: _Context, template: str) -> tuple[str, str]:
@@ -3753,7 +3758,8 @@ def make_plan(
                               _stack_projects(ctx))  # fmt: skip
     computed.update(branches.wording(ctx.default_branch, ctx.protected))  # every render has them (P9-D05 point 1)
     computed.update(_service_wording(docs_on, found_spec.name))  # review P10-D, change A.5
-    computed.update(_design_wording(_several_projects(root, detection, ctx.listed), found_spec.name))  # P13-D, change A
+    several = _several_projects(root, detection, ctx.listed)
+    computed.update(_design_wording(several, found_spec.name, ctx.observability))  # P13-D, change A
     computed["runbooks"] = ", ".join(f"`{Path(runbook).name}`" for runbook in standard.runbooks(ctx.observability))
     chosen_deploy = (
         _deploy_choice(ctx, charts, chart_paths or {}, not_deployed or [], deploy_alone) if ctx.deploying else None
