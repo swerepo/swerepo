@@ -24,7 +24,7 @@ from pathlib import Path
 
 from packaging.version import InvalidVersion, Version
 
-from swerepo import boundaries, chartrule, ci, deploy, privacy
+from swerepo import boundaries, chartrule, ci, deploy, node, privacy
 from swerepo.blocks import ADR_INDEX, inside
 from swerepo.detect import detect
 from swerepo.fingerprint import HTML, BlockError, find_block
@@ -117,16 +117,22 @@ HYGIENE = {
              "poetry.lock", "go.mod", "Cargo.toml"),
         ),
         # both ADR-20261223-8c26: proposed only where they pass (`applies`), so neither starts out failing
+        # service-boundaries@2: TypeScript and JavaScript, and workspaces' unlisted members (ADR-20261226-1e88)
         Hygiene(
-            "service-boundaries", "docs", 1,
+            "service-boundaries", "docs", 2,
             "No project uses another's code, unless that other is a shared package",
-            "Of the projects in .swerepo.toml's [projects] listed, and the root's when it holds a manifest, none uses "
+            "Of the projects in .swerepo.toml's [projects] listed, and the root's when it holds a project, none uses "
             "the code of another that isn't in [projects] shared, as far as tracked files say: a Python requirement in "
             "pyproject.toml or requirements*.txt that leads to it by path, file: URL or uv workspace, or a pytest "
             "pythonpath entry in it; a Go import of its module outside vendor/ and testdata/; a Rust path dependency, "
-            "inherited ones included. A shared table or a call to an internal endpoint can't be seen.",
+            "inherited ones included; in TypeScript and JavaScript a package.json dependency on its package in the "
+            "same npm or pnpm workspace or by path, a tsconfig's paths, references or extends into it, or an import "
+            "by path into it. A Cargo, uv, npm or pnpm workspace's member that isn't listed counts as its "
+            "workspace's, and that workspace's other members may use it. A shared table, a call to an internal "
+            "endpoint, or an import by an alias can't be seen.",
             (".swerepo.toml", "**/pyproject.toml", "**/requirements*.txt", "**/pytest.ini", "**/tox.ini",
-             "**/setup.cfg", "**/*.go", "**/go.mod", "**/Cargo.toml"),
+             "**/setup.cfg", "**/*.go", "**/go.mod", "**/Cargo.toml", "**/package.json", "**/pnpm-workspace.yaml",
+             "**/tsconfig*.json", *(f"**/*{end}" for end in node.SOURCES)),
         ),
         Hygiene(
             "charts", "deploy", 1,
@@ -306,13 +312,17 @@ def charts_hold(charts: dict[str, Chart], workflow: str | None, linter: str | No
     return not chartrule.problems(workflow, linter, expected)
 
 
-def outgrown(root: Path, name: str, listed: list[str], services: list[str], locked: int = 1, shared: Sequence[str] = (),
-             ) -> str | None:  # fmt: skip
+def outgrown(
+    root: Path, name: str, listed: list[str], services: list[str], locked: int = 1, shared: Sequence[str] = (),
+    files: Sequence[str] = (),
+) -> str | None:  # fmt: skip
     """Why the earlier version of a hygiene rule locked here (`locked`, its version) no longer covers this repository,
     or None while it still does (review P12-D14): adr-index@1 checks the root's ADR index only (PR #40 review), and
     @2 asks a shared package (`shared`, with service docs on) for one too (ADR-20261223-8c26); ci-tests@1 and @2
     accept only pytest (review P12-D01), and @1 asks for a root test job running `uv run pytest` (review P11-D05);
-    privacy@1 doesn't allow a crate's published authors (review P12-D09). Said after "the locked rule"."""
+    privacy@1 doesn't allow a crate's published authors (review P12-D09); service-boundaries@1 reads no TypeScript or
+    JavaScript, nor a workspace's member nobody listed (ADR-20261226-1e88; `files`: the repository's). Said after
+    "the locked rule"."""
     if name == "adr-index":
         if services and locked < 2:
             return "checks only the root's ADR index, not the listed projects'"
@@ -323,6 +333,16 @@ def outgrown(root: Path, name: str, listed: list[str], services: list[str], lock
     if name == "privacy":
         if locked < 2 and privacy.cargo_declared(root):
             return "doesn't allow the authors a Cargo.toml declares"
+        return None
+    if name == "service-boundaries":
+        if locked >= 2:
+            return None
+        at_root = (root / node.MANIFEST).is_file() and not node.only_tools(root, files)
+        found = [*(["."] if at_root else []), *(f for f in listed if ci.stack_of(root, f) == "node")]
+        if found:
+            return f"doesn't read TypeScript or JavaScript: {_where(found)}"
+        if unread := boundaries.unread_before(root, listed, files):
+            return f"doesn't read {_where(unread)}, in a workspace here and not listed"
         return None
     if name != "ci-tests":
         return None

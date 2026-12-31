@@ -1905,7 +1905,8 @@ def _seamspec_rules(ctx: Context) -> list[Finding]:
         listed = ctx.state.projects_listed if ctx.state else []
         older = ledger.older(rule) if status == "locked" else None
         shared = ctx.state.projects_shared if ctx.state and ctx.state.service_docs else []
-        why = ssc.outgrown(ctx.root, rule.name, listed, services, older[2], shared) if older else None
+        files = ctx.detection.files
+        why = ssc.outgrown(ctx.root, rule.name, listed, services, older[2], shared, files) if older else None
         if older and why and (older[1] is None or older[1].status == "PROPOSED"):  # PR #40; P11-D05; P12-D14
             then = (f"@{rule.version} ({older[1].id}) waiting for seamspec review to replace it" if older[1] else
                     f"swerepo init --only seamspec proposes @{rule.version} to replace it")  # fmt: skip

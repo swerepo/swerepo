@@ -523,3 +523,14 @@ def test_the_jobs_commands_run_in_a_real_npm_workspace(tmp_path):
         run(node.build("npm"), folder)
     run(node.command("members:test", "npm"))
     assert log.read_text() == "build common\ntest web\n"
+
+
+def test_a_pnpm_workspace_with_no_lock_file_yet_uses_pnpm(tmp_path):
+    """npm can't install a `workspace:` package, so the workspace's own file decides."""
+    root = make(git_init(tmp_path), {
+        "package.json": "{}", "pnpm-workspace.yaml": "packages:\n  - apps/*\n", "apps/web/package.json": "{}",
+        "alone/package.json": "{}",
+    })  # fmt: skip
+    files = list(detect(root).files)
+    assert [node.manager(root, folder, files) for folder in (".", "apps/web")] == [("pnpm", "")] * 2
+    assert node.manager(root, "alone", files) == ("npm", "")

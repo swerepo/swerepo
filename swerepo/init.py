@@ -3605,7 +3605,8 @@ def _outgrown(ctx: _Context, plan: Plan, name: str, locked: int) -> str | None:
     """Why an earlier version of a locked hygiene rule (`locked`, its version) no longer covers this repository, or
     None while it still does (PR #40 review; review P11-D05, P12-D14)."""
     shared = ctx.shared if _service_docs_on(ctx, plan) else []
-    why = ssc.outgrown(ctx.root, name, list(ctx.listed), _indexed_services(ctx, plan), locked, shared)
+    services, files = _indexed_services(ctx, plan), ctx.detection.files
+    why = ssc.outgrown(ctx.root, name, list(ctx.listed), services, locked, shared, files)
     return f"the locked one {why}" if why else None
 
 

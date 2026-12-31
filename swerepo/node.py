@@ -188,7 +188,7 @@ def only_tools(root: Path, files: Iterable[str]) -> bool:
     data = manifest(root)
     if patterns(root, ".") != []:  # a workspace, or one that can't be read
         return False
-    if test_script(data) or {"start", "build"} & scripts(data).keys():
+    if own_test_script(data) or {"start", "build"} & scripts(data).keys():
         return False
     if any(data.get(key) for key in ("main", "bin", "exports")) or packages(data) & {"vitest", "jest"}:
         return False
@@ -466,7 +466,8 @@ def manager(root: Path, folder: str, files: Iterable[str]) -> tuple[str | None, 
                       "doesn't write, or name the manager in package.json's packageManager")  # fmt: skip
     if found and found[0] not in MANAGERS:
         return None, _unsupported(folder, found[0])
-    return (found[0] if found else "npm"), ""
+    # with no lock file yet, a pnpm-workspace.yaml says pnpm: npm can't install a `workspace:` package
+    return (found[0] if found else "pnpm" if _uses_pnpm(root, folder) else "npm"), ""
 
 
 # --- Node versions (change A.5) --------------------------------------------------------------------------------
@@ -576,7 +577,7 @@ def _versions(
 _RUNS = re.compile(r"\b(?:npm|pnpm)\s+(?:run|run-script)\s+([\w:.-]+)")
 
 
-def test_script(data: dict[str, Any]) -> str:
+def own_test_script(data: dict[str, Any]) -> str:
     """The project's own `test` script, or "" for none or the one `npm init` writes, which only fails."""
     text = scripts(data).get("test", "")
     return "" if "no test specified" in text else text
@@ -624,7 +625,7 @@ def _members_script(root: Path, members: Iterable[str], kind: str) -> tuple[str,
     for name in SCRIPTS[kind]:
         having = [member for member in members if name in scripts(manifest(root, member))]
         if name == "test":
-            dead = [member for member in having if not test_script(manifest(root, member))]
+            dead = [member for member in having if not own_test_script(manifest(root, member))]
             if dead and len(dead) < len(having):
                 notes.append(f"{', '.join(dead)}: npm's placeholder test script fails the test job: remove it")
             having = [] if len(dead) == len(having) else having
@@ -664,7 +665,7 @@ def choose_checks(root: Path, folder: str, members: Iterable[str] = ()) -> tuple
         notes.extend([*said, *more])
         return own or theirs
 
-    if test_script(data):
+    if own_test_script(data):
         found["test"] = "script:test"
     else:
         theirs, said = _members_script(root, members, "test")
@@ -707,7 +708,7 @@ def choose_checks(root: Path, folder: str, members: Iterable[str] = ()) -> tuple
 def tested(root: Path, member: str, files: Iterable[str]) -> bool:
     """Whether an unlisted workspace member's tests can run: a test script, or test files and a runner it finds."""
     data = manifest(root, member)
-    if test_script(data):
+    if own_test_script(data):
         return True
     has = packages(data) | packages(manifest(root, workspace_of(root, member) or member))
     return bool(has & {"vitest", "jest"}) and has_tests(files, member)
@@ -821,7 +822,7 @@ def new_notes(root: Path, folder: str, found: Found, files: Iterable[str], ignor
             notes.append(f"{where}the code beside the workspace's packages gets no jobs: move it into a package")
         return notes
     data = manifest(root, folder)
-    if "script:test" in found.checks and not test_script(data):
+    if "script:test" in found.checks and not own_test_script(data):
         notes.append(f"{where}no test command: its test job fails until package.json has a test script, or vitest or "
                      "jest is a dependency")  # fmt: skip
     elif not has_tests(files, folder, ignore):

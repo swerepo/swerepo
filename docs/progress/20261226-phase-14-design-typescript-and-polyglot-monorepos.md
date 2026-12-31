@@ -19,8 +19,10 @@
 - Fixed after its second read: `swerepo init` crashed when the only packages left in a workspace had folder names that can't go into a workflow, such as one with a space. `init` and `check` now name such a package as not covered.
 - Four SeamSpec rules on workspaces, approved by the owner on 2026-12-31 after two rounds with SeamSpec's reviewer: three replace step 1's rules whose wording had no workspaces, one is new (the packages a listed one uses are built first).
 - Build step 3 (changes D and E): Dependabot gets an `npm` entry, which covers pnpm too: a workspace once at its root, each other project its own folder, with the same week-long wait. A new name in a `package.json`'s `dependencies`, `optionalDependencies` or `peerDependencies` needs an ADR; `devDependencies` and the repository's own packages don't.
+- Build step 4 (change F): `swerepo check` warns when a TypeScript or JavaScript project uses another's code, by a `package.json`, a `tsconfig*.json` or an import by path. A workspace's package nobody listed may be used by its workspace, and what it uses itself is now checked, for Cargo and uv too. `hygiene/service-boundaries@2` carries the same reading, word for word, and is offered where the locked `@1` reads too little. Settings at the root that every project extends aren't a use, nor is a workspace's own tsconfig listing its packages.
+- Fixed on the way, a bug of step 2: a pnpm workspace with no lock file yet was taken for npm's, which can't install `workspace:` packages.
 - Not run yet, since nothing was downloaded: pnpm, biome and jest themselves.
 
 ## Next
 
-- Build step 4: service boundaries for Node projects.
+- Build step 5: SeamSpec for Node projects (`hygiene/ci-tests@4`, the job's setup). Look there at `hygiene/charts@1` too: it doesn't count a Node project at the root.

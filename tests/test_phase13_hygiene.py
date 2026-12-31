@@ -1,6 +1,7 @@
 """Phase 13's hygiene rules (ADR-20261223-8c26, changes B.4 and D.9): `service-boundaries` and `charts` pass on what
 SWERepo writes, fail on what they guard, and are proposed only where they pass."""
 
+import ast
 import importlib.util
 import json
 import re
@@ -52,10 +53,17 @@ def rule(root: Path, name: str):
 
 
 def test_the_rule_reads_as_swerepo_does():
-    """The bundled test carries swerepo/boundaries.py's code, so `check` and the locked rule always agree."""
-    code = TemplateStore().get("seamspec/hygiene-service-boundaries@1").render({})
+    """The bundled test carries the package's own code word for word, so `check` and the locked rule always agree:
+    swerepo/boundaries.py's, and what that takes from globs.py, detect.py and node.py (ADR-20261226-1e88)."""
+    code = TemplateStore().get(ssc.HYGIENE["service-boundaries"].template).render({})
     own = Path(boundaries.__file__).read_text()
     assert own[own.index("MANIFESTS = (") :].rstrip("\n") in code
+    reading = code[code.index("# --- the reading") : code.index("# --- the rule ---")]
+    sources = [Path(boundaries.__file__).with_name(f"{name}.py").read_text()
+               for name in ("globs", "detect", "node", "boundaries")]  # fmt: skip
+    for piece in ast.parse(reading).body:
+        text = ast.get_source_segment(reading, piece)
+        assert any(text in source for source in sources), text.splitlines()[0]
 
 
 WORKSPACE = '[tool.uv.workspace]\nmembers = ["services/*"]\n'
