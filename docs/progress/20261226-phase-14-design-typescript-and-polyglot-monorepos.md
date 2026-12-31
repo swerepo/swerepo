@@ -37,8 +37,9 @@
   - A JavaScript row in `docs/OBSERVABILITY.md` (OpenTelemetry's own status, read on 2026-12-31), which test runners pass with no tests in `prepare-pr@8`, and the owner's line on needless complexity in `copilot-instructions@4`.
   - The spec, the README and the changelog cover the whole phase.
   - 51 deliberate breakages of this step's code were each caught by its tests.
+- Found while preparing the code review: `tools/released_snapshot.py` had no Node input, so the snapshot of 0.7.0 would have held no TypeScript workflow, and a later change to one would have gone unnoticed. It now covers `ci/workflow@8` and `github/dependabot@5`, with a test.
 
 ## Next
 
-- The trial on a real GitHub repository, with the owner's yes: SeamSpec running rules in vitest and pytest together, jest, and GitHub reading the new Dependabot file.
-- Gemini's code review of the whole phase (P14-F), then the pull request.
+- Gemini's code review of the whole phase (P14-F), which the owner chose to have first.
+- The trial on a real GitHub repository, with the owner's yes: SeamSpec running rules in vitest and pytest together, jest, and GitHub reading the new Dependabot file. Then the pull request.

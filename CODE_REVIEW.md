@@ -2,7 +2,7 @@
 
 SWERepo 0.7.0 is Phase 14 (spec §20): TypeScript and JavaScript projects get what Python, Go and Rust projects have (CI, Dependabot, the commands agents read, services' own docs), alone or beside the other languages. This round designs the changes before any code.
 
-**Status:** design frozen 2026-12-26 after two rounds (P14-D01 to D15) and the owner's three choices; being built · **Developer:** Claude · **Reviewer:** Gemini · **Owner decides:** the options, ties, merges, SeamSpec approvals
+**Status:** design frozen 2026-12-26 after two rounds (P14-D01 to D15) and the owner's three choices; built, code review P14-F round 1 open · **Developer:** Claude · **Reviewer:** Gemini · **Owner decides:** the options, ties, merges, SeamSpec approvals
 **Process:** ADR-20261119-9f87. Finding IDs `P14-D<nn>` (design) and later `P14-F<nn>` (implementation); severities `blocker | should-fix | suggestion | question`; responses Fix / Push back / Defer, then Accept / Maintain. Branch `phase-14/design`. Design ADR: ADR-20261226-1e88 (PROPOSED).
 
 Points the owner has already decided are marked **(decided)**. For those, this round designs how, not whether.
@@ -637,3 +637,91 @@ All four new findings are fixed in the design above, D12 with one difference. So
 The owner accepted the three proposals on 2026-12-26, so the design is frozen. The build starts with step 1. `P14-D12` to `P14-D15` are checked again in the code review.
 
 ---
+
+## Developer summary (implementation)
+
+**Developer:** Claude · **Branch:** `phase-14/design`, in the worktree `.claude/worktrees/v0.2-design`. The design commit is `4d6a7b4`; the build is the commits after it. Read it as `git diff 4d6a7b4 -- . ':!CODE_REVIEW.md'`, or commit by commit with `git log --reverse 4d6a7b4..`.
+
+Built as designed, with the owner's three choices. What the build added or does differently is under **As built** in ADR-20261226-1e88. **First, please say Accept or Maintain on P14-D12 to D15,** which you haven't seen in code:
+
+| Finding | Where it landed |
+|---|---|
+| D12, a workspace with listed members | `node.has_own_work()` (`swerepo/node.py:392`) decides whether the root has jobs, for CI, Helm and the hygiene rules. Each other member's checks run in its own folder: `ci.node_steps()` (`swerepo/ci.py:1867`) |
+| D13, unlisted members of a workspace whose root is no project | `boundaries.unread_before()` (`swerepo/boundaries.py:74`), and workspaces found from the files |
+| D14, Prettier and Biome on SWERepo's own files | `init._prettier_ignores()` (`swerepo/init.py:4215`), one block in each folder where Prettier runs; `init._biome_notes()` (line 4190) and `node.biome_left()` (`swerepo/node.py:1055`) |
+| D15, starting inside a pnpm workspace | `start._node_add()` and `_node_lock()` (`swerepo/start.py:376`) |
+
+### Step 1: projects and CI (056f233, 78194f6; changes A, B)
+
+- `swerepo/node.py` (new) reads the manager, lock file, Node versions and checks: `read()` (line 814), `manager()` (line 481), `only_tools()` (line 190). Checks are tokens from the fixed list `CHECKS`; a script's text never reaches a workflow.
+- `ci/workflow@8`, with the jobs in `ci._node_jobs()` (`swerepo/ci.py:1957`). `workflow_version()` (line 1544) gives `@8` only where there is a Node project.
+
+### Step 2: workspaces (a46d962, 2caa705, 18ecfe5, c036f91; change C)
+
+- `node.workspace_members()` (line 356) and `pnpm_packages()` (line 230), which reads `pnpm-workspace.yaml` without a YAML parser. A pattern it can't read is a note, never a guess.
+- SeamSpec's reviewer found two bugs here, both fixed: listing a package later held its neighbours to strict, and `init` crashed on a folder name with a space.
+
+### Step 3: Dependabot and new dependencies (741b60c; changes D, E)
+
+- `github/dependabot@5`, and `package.json` in `prrules`. The workspace is read at both ends of the comparison, so a package of the repository's own needs no ADR until it is swapped for another source of the same name.
+
+### Step 4: service boundaries (dcef037; change F)
+
+- `Repository.node()` (`swerepo/boundaries.py:343`): dependencies, `tsconfig` paths, references and extends, and imports by path (`node_imports()`, line 432). `hygiene/service-boundaries@2` holds the same code word for word.
+
+### Step 5: SeamSpec (0f45d6b; change H)
+
+- `hygiene/ci-tests@4` and `hygiene/charts@2`. `ci.seamspec_node_steps()` (`swerepo/ci.py:2040`) writes Node's setup into `swerepo-ci.yml` and `seamspec.yml` alike.
+
+### Step 6: starting a project (5f1d5ae; change G)
+
+- `--start typescript`, the menu, `add service --lang typescript`; `security/gitignore@4`. `start.insert_member()` (`swerepo/start.py:484`) adds one item to an npm workspace's `workspaces` and keeps every other byte.
+
+### Step 7: smaller items and documents (7ecdc6e; change I)
+
+- `privacy.npm_login()` and `package_people()` (`swerepo/privacy.py:177`, `:151`), `hygiene/privacy@3`; `check._node_projects()` (`swerepo/check.py:1031`), which says when a project moved on since its CI was written.
+- `agents/prepare-pr@8`, `github/copilot-instructions@4`, the JavaScript row of `docs/OBSERVABILITY.md`. Spec 0.36, README, changelog.
+
+### After step 7
+
+- `tools/released_snapshot.py` had no Node input, so the snapshot of 0.7.0 would have missed every TypeScript workflow and Dependabot's `npm` entry. Fixed, with a test, in the commit that brings this summary.
+
+### SeamSpec
+
+45 rules are locked. The owner approved these on 2026-12-31, each after at least two rounds with SeamSpec's reviewer:
+
+| Rule | What it holds |
+|---|---|
+| `inv_8eff8dbe` | the test job runs the Node versions the project declares |
+| `inv_11f4c024` | its own scripts and tools; only pnpm and one pinned linter are downloaded besides |
+| `inv_8ac24419` | existing code isn't checked whole for what the project never set up |
+| `inv_3e2d3610` | a listed workspace package has the packages it uses built first |
+| `inv_e57f67c7` | the files SWERepo writes are left out of a project's Prettier |
+| `inv_8436cbe6` (critical), in place of `inv_9744d166` | `init` edits no file it didn't write, but for the exceptions it names |
+
+### What was run
+
+- **Seven started projects with the real tools** (npm 11, pnpm 12.30.1, Biome 2.6.12, TypeScript 7.1.2, vitest 5.1.2), each in a fresh clone: a root, a service beside Python, npm and pnpm workspaces, `add service`, a root added later, and one with a chart and SeamSpec. CI's own commands passed in each: install, tests, lint, format and types.
+- **Only those runs found** that Biome 2.6 checks YAML and Markdown, that one `biome.json` inside another stops the outer one, that the root's vitest ran the services' tests, and that packages just installed were listed as projects.
+- **zizmor 1.32.0** finds nothing in the workflows, but for the pnpm step's marked exception.
+- **Deliberate breakages** of step 7's code: 51, each caught by a test.
+- 179 new tests in `tests/test_phase14_*.py` and one in `tests/test_released_snapshot.py`. The full suite, `ruff check`, `ruff format --check` and the 45 locked rules pass.
+
+### Not verified here
+
+1. **Nothing of `@8` has run on GitHub.** A trial there comes after this review: the jobs, `setup-node` in a subfolder, pnpm's step on a runner, and Dependabot reading the `npm` entry for a pnpm workspace.
+2. **jest was never run.** `jest --ci` follows its documentation.
+3. **SeamSpec's own command running vitest and pytest rules together.** A TypeScript rule passed with SeamSpec's vitest settings, run by hand.
+4. **npm 12's settings for install scripts,** and Windows.
+
+### For the reviewer
+
+1. **What would you regret?** `ci/workflow@8`, `dependabot@5`, `gitignore@4`, `ci-tests@4`, `service-boundaries@2`, `charts@2`, `privacy@3`, `steps-seamspec-node@1`, `prepare-pr@8` and `copilot-instructions@4` can't be edited once 0.7.0 is out.
+2. **Day one:** is there an ordinary npm or pnpm repository that `init` still turns red, or where a job passes though it checks nothing?
+3. **The hygiene rules as text:** `ci-tests@4` reads npm's and pnpm's commands without a shell. Look for a lost test it misses, and as hard for a harmless edit it refuses.
+4. **`pnpm-workspace.yaml` and `tsconfig.json`** are read by small readers of our own. Is there a common shape they read wrongly, rather than report as unread?
+5. **Needless complexity:** `node.py` is 1,149 lines and three hygiene rules hold about 3,600 lines, most of them copied from it, `globs.py`, `detect.py` and `boundaries.py`. Is there something here you would remove, or fold into what was there before?
+
+## Reviewer findings (code round 1)
+
+*Gemini writes here.*

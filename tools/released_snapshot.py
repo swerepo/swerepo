@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 import swerepo
-from swerepo import ci, github, rebuild
+from swerepo import ci, github, node, rebuild
 from swerepo.render import TemplateStore
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -40,6 +40,27 @@ RUST_ROOT = ci.Project(".", "", [], "strict", stack="rust", msrv="1.80", locked=
 RUST_MEMBER = ci.Project("services/billing", "", [], "strict", stack="rust", locked=True, crate="billing",
                          cargo_root=".")  # fmt: skip
 RUST_CLI = ci.Project("cli", "", [], "gradual", stack="rust", msrv="1.75", toolchain_file=True)
+
+
+def _node(folder: str, lint: str = "strict", **values) -> ci.Project:
+    return ci.Project(folder, "", [], lint, stack="node", **values)
+
+
+# Phase 14 (ADR-20261226-1e88): npm with its own scripts, pnpm with its own tools, no lock file with a pinned biome on
+# the changed files and types as advice, a workspace's listed members, and a workspace whose other members are checked
+NODE_ROOT = _node(".", manager="npm", node=["22", "24"], lock="package-lock.json",
+                  checks=["script:test", "script:lint", "script:format:check", "script:typecheck"])  # fmt: skip
+PNPM_ROOT = _node(".", manager="pnpm", node_file=".nvmrc", lock="pnpm-lock.yaml",
+                  checks=["tool:vitest", "tool:eslint", "tool:prettier", "tool:tsc-build"])  # fmt: skip
+NODE_GRADUAL = _node("web", "gradual", manager="npm", node=["24"], checks=["tool:jest", node.PINNED_BIOME, "tool:tsc"])
+NODE_MEMBER = _node("apps/web", manager="pnpm", node=["24"], lock="pnpm-lock.yaml", workspace=".",
+                    builds=["packages/common"],
+                    checks=["script:test", "tool:biome-lint", "tool:biome-format"])  # fmt: skip
+NODE_REST = _node(".", "gradual", manager="pnpm", node=["24"], lock="pnpm-lock.yaml", builds=["packages/common"],
+                  members=["packages/common script:test script:lint tool:tsc",
+                           f"packages/ui {node.PINNED_BIOME}"])  # fmt: skip
+NODE_EVERY = _node("shop", manager="npm", node=["24"], lock="package-lock.json",
+                   checks=["members:test", "members:lint"])  # fmt: skip
 
 
 def _chart_tools(helm: str) -> dict[str, str]:
@@ -99,6 +120,17 @@ def _workflows() -> list[ci.Inputs]:
         ci.Inputs("main", "", [], "ruff", projects=[PROJECT, GO_SERVICE], root=False, copilot_review=True,
                   charts=[ci.ChartCheck("services/api/chart", "service", True, ("deploy/env/prod.yaml",)),
                           ci.ChartCheck("charts/go-api", "cron", False)], chart_tools=_chart_tools("3")),
+        # Phase 14: a Node root with npm and with pnpm, SeamSpec's vitest runner beside each, a workspace with a listed
+        # member, Node services beside the other languages, and one beside a Python root with a chart
+        ci.Inputs("main", "", [], "strict", root_other=NODE_ROOT,
+                  seamspec_node=ci.NodeInstall("npm", "24", "package-lock.json")),
+        ci.Inputs("main", "", [], "strict", root_other=PNPM_ROOT,
+                  seamspec_node=ci.NodeInstall("pnpm", ".nvmrc", "pnpm-lock.yaml")),
+        ci.Inputs("main", "", [], "gradual", projects=[NODE_MEMBER], root_other=NODE_REST),
+        ci.Inputs("main", "", [], "ruff", swerepo="uvx swerepo==0.7.0", projects=[NODE_GRADUAL, NODE_EVERY, GO_SERVICE,
+                  PROJECT], root=False, copilot_review=True, protected=["develop"]),
+        ci.Inputs("main", "uv sync --locked", base.python, "ruff", projects=[NODE_GRADUAL],
+                  charts=[ci.ChartCheck("web/chart", "service", True)], chart_tools=_chart_tools("4")),
     ]  # fmt: skip
 
 
@@ -147,6 +179,8 @@ def _inputs(template_id: str) -> list[dict[str, str]]:
         return [rebuild.dependabot_inputs(folders) for folders in _dependabot()]
     if template_id == github.DEPENDABOT_V4:  # Go and Rust, alone and beside Python (ADR-20261208-4d3b)
         return [rebuild.dependabot_inputs(folders, every=True) for folders in _dependabot_v4()]
+    if template_id == github.DEPENDABOT_V5:  # npm and pnpm, alone and beside the others (ADR-20261226-1e88)
+        return [rebuild.dependabot_inputs(folders, npm=True) for folders in _dependabot_v5()]
     return [rebuild.github_inputs(settings) for settings in _settings()]
 
 
@@ -170,10 +204,18 @@ def _dependabot_v4() -> list[dict[str, list[str]]]:
     ]
 
 
+def _dependabot_v5() -> list[dict[str, list[str]]]:
+    return [
+        {"npm": ["/"]},
+        {"npm": ["/", "/web"]},
+        {"uv": ["/services/forecast"], "gomod": ["/services/api"], "cargo": ["/cli"], "npm": ["/apps/web"]},
+    ]
+
+
 def assembled_ids(store: TemplateStore) -> list[str]:
     """Template ids whose render is put together in code: the `github` builders, every `ci/workflow` and
     `ci/pyproject` version."""
-    ids = set(github.BUILDERS) | {github.DEPENDABOT_V3, github.DEPENDABOT_V4}
+    ids = set(github.BUILDERS) | {github.DEPENDABOT_V3, github.DEPENDABOT_V4, github.DEPENDABOT_V5}
     for family in (ci.WORKFLOW, ci.PYPROJECT):
         component, name = family.split("/")
         ids |= {f"{family}@{v}" for v in store.versions(component, name)}

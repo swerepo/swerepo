@@ -50,14 +50,38 @@ Accepted after Gemini's design review (P14-D, two rounds: P14-D01 to D15) and th
 
 ## Enforced Invariants
 
-None yet. The build proposes rules for Node CI; the owner approves them.
+Approved by the owner in `seamspec review` on 2026-12-31:
+
+- `inv_8eff8dbe`: a Node project's test job runs the Node versions it declares.
+- `inv_11f4c024`: its jobs run its own scripts and tools; only pnpm and one pinned linter are downloaded besides.
+- `inv_8ac24419`: existing code isn't checked whole for what the project never set up.
+- `inv_3e2d3610`: a listed workspace package is checked with the packages it uses built first.
+- `inv_e57f67c7`: where CI runs Prettier, the files SWERepo writes are left out of it.
+- `inv_8436cbe6`, in place of `inv_9744d166`: `init` edits no file it didn't write, but for the exceptions it names.
 
 ## Consequences
 
 - New template versions: `ci/workflow@8`, `github/dependabot@5`, `security/gitignore@4`, `seamspec/hygiene-ci-tests@4`,
   `seamspec/hygiene-service-boundaries@2`, `seamspec/hygiene-charts@2` and `seamspec/hygiene-privacy@3`. Repositories
   without a Node project keep theirs.
-- `inv_9744d166` needs a supersede: `--start` may add a member to an npm workspace too.
+- `inv_9744d166` needed a supersede: `--start` may add a member to an npm workspace too.
 - An unlisted member of a workspace has its imports checked by the boundary rule, in Cargo and uv workspaces as well.
 - CI is only as thorough as the project's own scripts.
 - With SeamSpec's vitest runner, a locked rule can test TypeScript code directly, in a project at the root.
+
+## As built
+
+What the build added to the design, or does differently:
+
+- Only a workspace with no tested member fails its test job; an untested one beside tested ones is named (P14-D12).
+- A pnpm workspace that doesn't name a started project's folder refuses it, with the line to add: SWERepo has no YAML
+  parser to edit `pnpm-workspace.yaml` with.
+- The starter's `biome.json` keeps to code and JSON. Biome 2.6 also checks YAML and Markdown, SWERepo's own files among
+  them. An existing project is told the entry to add.
+- pnpm's pin is a version at least 7 days old, as Dependabot's wait asks of everyone else.
+- Listing a workspace package later makes the strict or gradual choice again, unless a person or a new repository had
+  chosen strict: the other packages' old code was never held to it.
+- Settings kept in a folder around a project (a `tsconfig.json` every package extends) aren't a use of another's code.
+- `agents/prepare-pr@8` and `github/copilot-instructions@4` came with step 7, the second with the owner's line on
+  needless complexity.
+- `tools/released_snapshot.py` covers `ci/workflow@8` and `github/dependabot@5`, for the snapshot of 0.7.0.
