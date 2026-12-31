@@ -1,0 +1,36 @@
+{
+  "schema_version": "1",
+  "id": "inv_11f4c024",
+  "title": "A Node project's jobs run its own scripts and tools; only pnpm and one pinned linter are downloaded besides",
+  "assertion": "The jobs `swerepo init` writes for a TypeScript or JavaScript project install its dependencies, from the lock file when there is one, then run its own scripts (`test`, `lint`, `format:check`, `typecheck`). A lint, format or type script that changes files is passed over. Without a script they run the test runner and type checker it installs, and the linter and formatter it installs and has settings for, through `npx --no-install` or `pnpm exec`, which never download. A tool it doesn't install isn't run. Besides Node and the project's dependencies, two things are downloaded: pnpm itself, for a project that uses pnpm, and SWERepo's biome at an exact version, for a project with no lint script and no linter with settings. An npm or pnpm workspace with no package listed is one project: for each check its root's own script runs, else its packages' own scripts, all at once, else the root's tool. With a package listed, the root's own scripts and tools aren't run, since they would run the listed one's checks again: the jobs run each other package's checks instead, in its folder, chosen the same way. A package, listed or not, also has the tools and settings of its workspace. No job checks packages with no code or recorded as not covered, nor, which the plan says, code beside the packages, nor, which the plan and `swerepo check` say, a package whose folder name can't go into a workflow, such as one with a space; with no other package left the root has no jobs. A package with nothing to test has no test step, but when none has any the test job fails.",
+  "scope": {
+    "paths": [
+      "swerepo/node.py",
+      "swerepo/ci.py",
+      "swerepo/init.py",
+      "swerepo/detect.py",
+      "swerepo/templates/ci/"
+    ],
+    "tags": []
+  },
+  "status": "LOCKED",
+  "origin": {
+    "type": "manual",
+    "text": "ADR-20261226-1e88, review P14-D (change C, workspaces, frozen 2026-12-27). Built in step 2 of Phase 14. Replaces inv_2ee65130, which had no workspaces. Its tests are kept as they were, with more for workspaces. Tightened twice on 2026-12-30 after SeamSpec's reviewer read it.",
+    "ref": null
+  },
+  "verification": {
+    "runner": "pytest",
+    "harness_path": ".seamspec/tests/test_inv_11f4c024.py",
+    "harness_sha256": "bc398b21e52f2ef095fd1eaf8af75aa45c51cef03936256fd2ac53b9b72dbbeb",
+    "assertion_sha256": "da25eafca732cb00b99011bc0a1ae17cf9736fcf24617eab6394b8fc08dc4741"
+  },
+  "adr_id": null,
+  "created_at": "2026-12-31T03:52:37.730372Z",
+  "approved_at": "2026-12-31T04:50:42.849306Z",
+  "approved_by": "Vamshidhar Pandrapagada <25401978+vamshidhar-pandrapagada@users.noreply.github.com>",
+  "superseded_by": null,
+  "status_reason": null,
+  "decided_via": "terminal",
+  "critical": false
+}

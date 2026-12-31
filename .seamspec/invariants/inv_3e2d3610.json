@@ -1,0 +1,36 @@
+{
+  "schema_version": "1",
+  "id": "inv_3e2d3610",
+  "title": "A listed workspace package is checked with the packages it uses built first",
+  "assertion": "When `--projects` lists a package of an npm or pnpm workspace, each CI job `swerepo init` writes for it installs the whole workspace at the workspace's root, wherever that is in the repository, then builds the workspace's packages it uses, directly or through another and in any of its dependency lists, each after the ones it uses itself, and only then runs its checks, in its own folder. A package it doesn't use isn't built, and one with no `build` script is passed over. Packages that use each other, one whose folder name can't go into a workflow (the plan names it) and code a tool generates outside a `build` script are not part of this rule.",
+  "scope": {
+    "paths": [
+      "swerepo/node.py",
+      "swerepo/ci.py",
+      "swerepo/init.py",
+      "swerepo/detect.py",
+      "swerepo/templates/ci/"
+    ],
+    "tags": []
+  },
+  "status": "LOCKED",
+  "origin": {
+    "type": "manual",
+    "text": "ADR-20261226-1e88, review P14-D (change C, workspaces, frozen 2026-12-27). Built in step 2 of Phase 14. The third rule the frozen design says the build would propose: without the builds a listed package's tests fail in CI (tried with npm). Tightened twice on 2026-12-30 after SeamSpec's reviewer read it.",
+    "ref": null
+  },
+  "verification": {
+    "runner": "pytest",
+    "harness_path": ".seamspec/tests/test_inv_3e2d3610.py",
+    "harness_sha256": "6f21aa64059cbe34cfd294270b77743feba1cd7dbcc8cf7a902acfc13a399fc4",
+    "assertion_sha256": "1f0fb506c11393b23622f348fb4a7dfffb48e987ce444eb8839fd52a0ee8a1d8"
+  },
+  "adr_id": null,
+  "created_at": "2026-12-31T03:52:38.058496Z",
+  "approved_at": "2026-12-31T04:52:35.190604Z",
+  "approved_by": "Vamshidhar Pandrapagada <25401978+vamshidhar-pandrapagada@users.noreply.github.com>",
+  "superseded_by": null,
+  "status_reason": null,
+  "decided_via": "terminal",
+  "critical": false
+}

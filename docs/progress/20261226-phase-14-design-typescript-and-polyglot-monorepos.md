@@ -17,9 +17,9 @@
 - Fixed on the way, a bug of step 1: `swerepo check` told an unlisted TypeScript folder to be recorded as not covered, when `--projects` can give it jobs.
 - Fixed after SeamSpec's reviewer read step 2's rules: listing a package after the first setup held its neighbours' old code to a linter and types they never had set up, since the root's recorded "strict" was carried over. The choice is made again then, unless the person, or a new repository, had chosen it.
 - Fixed after its second read: `swerepo init` crashed when the only packages left in a workspace had folder names that can't go into a workflow, such as one with a space. `init` and `check` now name such a package as not covered.
+- Four SeamSpec rules on workspaces, approved by the owner on 2026-12-31 after two rounds with SeamSpec's reviewer: three replace step 1's rules whose wording had no workspaces, one is new (the packages a listed one uses are built first).
 - Not run yet, since nothing was downloaded: pnpm, biome and jest themselves.
 
 ## Next
 
 - Build step 3: Dependabot for npm, and the dependency rule.
-- For the owner: four SeamSpec rules on workspaces, three of them replacing approved ones whose wording had no workspaces in it.
