@@ -1537,6 +1537,37 @@ def _stack_lint(ctx: _Context, folder: str, stack: str) -> str:
     return "gradual" if not configured and _existing_codebase(ctx) else "strict"
 
 
+def _node_lint_checks(project: ci.Project) -> dict[str, list[str]]:
+    """Each folder a Node project's lint job checks, with its checks."""
+    found: dict[str, list[str]] = {}
+    for folder, check in ci.node_steps(project)["lint"]:
+        found.setdefault(folder, []).append(check)
+    return found
+
+
+def _kept_lint(ctx: _Context, recorded: ci.Project | None, fresh: ci.Project) -> str:
+    """The lint a recorded project keeps: its own, but for a Node workspace whose jobs start checking packages of its
+    own because `--projects` changed. A "strict" recorded while everything it checked was already set up says nothing
+    about those, so it is chosen again; one that checked more was the person's choice, or a new repository's."""
+    if not (ctx.projects_changed and fresh.members and fresh.lint == "strict"):
+        return fresh.lint
+    if recorded is None or recorded.stack != "node":
+        return fresh.lint
+    before, now = _node_lint_checks(recorded), _node_lint_checks(fresh)
+    if set(now) <= set(before) or not all(node.strict_already(checks) for checks in before.values()):
+        return fresh.lint
+    return _stack_lint(ctx, fresh.folder, fresh.stack)
+
+
+def _recorded_root(ctx: _Context) -> ci.Project | None:
+    """The root's Go, Rust or Node project as the recorded workflow holds it."""
+    record = ctx.state.files().get(standard.CI_WORKFLOW) if ctx.state else None
+    try:
+        return rebuild.workflow_from(record.inputs).root_other if record is not None and record.inputs else None
+    except (KeyError, ValueError, TypeError):
+        return None
+
+
 _STACKS = ("go", "rust", "node")  # the stacks besides Python
 
 
@@ -1578,7 +1609,8 @@ def _stack_project(
     fresh = ci.stack_project(ctx.root, folder, stack, lint, listed=listed, files=files, skipped=ctx.not_covered)
     if keep and recorded is not None and not (ctx.update or ctx.projects_changed):
         return [], recorded
-    notes = [_gradual_note(ctx, fresh)] if not keep and lint == "gradual" else []
+    fresh.lint = _kept_lint(ctx, recorded if keep else None, fresh)
+    notes = [_gradual_note(ctx, fresh)] if fresh.lint == "gradual" and (not keep or lint == "strict") else []
     if found is not None and (not keep or (recorded is not None and fresh.members and not recorded.members)):
         notes += node.new_notes(ctx.root, folder, found, ctx.detection.files, listed)
     return [Action("ci", NOTE, None, note) for note in notes], fresh
@@ -1781,6 +1813,9 @@ def _root_other(ctx: _Context, install: str | None, listed: list[str]) -> tuple[
             said = node.new_notes(ctx.root, ".", found, files, listed)
             notes += [Action("ci", NOTE, None, note) for note in said]
     project = ci.stack_project(ctx.root, ".", stack, lint, listed=listed, files=files, skipped=ctx.not_covered)
+    project.lint = _kept_lint(ctx, _recorded_root(ctx), project)
+    if project.lint != lint:
+        notes.append(Action("ci", NOTE, None, _gradual_note(ctx, project)))
     return project, notes
 
 

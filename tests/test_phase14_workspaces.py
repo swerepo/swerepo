@@ -355,6 +355,45 @@ def test_a_member_uses_the_workspaces_tools_manager_and_node_version(tmp_path):
     assert pnpm.startswith("        working-directory: .\n") and "node-version-file: .nvmrc" in job
 
 
+# a root that had set up its own lint and types; none of its packages had
+OWN_LINT = {"lint": "eslint .", "typecheck": "tsc -b", "test": "vitest run"}
+
+
+@pytest.mark.parametrize("base", ["", "web/"])
+def test_listing_a_package_later_doesnt_hold_the_others_to_the_roots_own_lint(tmp_path, base):
+    """Found by SeamSpec's reviewer: the root was strict since its own scripts checked everything, and its packages,
+    which never had a linter, took that over."""
+    files = {**SHOP, "package.json": _package(workspaces=["apps/*", "packages/*"], scripts=OWN_LINT)}
+    root = _repo(tmp_path, {f"{base}{name}": text for name, text in files.items()})
+    before = [base.rstrip("/")] if base else []
+    _init(root, **({"projects": before} if base else {}))
+    commit(root)
+    name = "lint-web" if base else "lint"
+    assert "npm run typecheck" in _job((root / WORKFLOW).read_text(encoding="utf-8"), name)
+    notes = _notes(_init(root, projects=[*before, f"{base}apps/web"]))
+    lint = _job((root / WORKFLOW).read_text(encoding="utf-8"), name)
+    assert lint.count("biome lint on the changed files") == 2 and "npm run" not in lint.replace("npm run build", "")
+    assert "has no linter, so biome checks only the files each change touches" in notes
+    assert not make_plan(root, only=["ci"], hosts=[]).changes  # recorded: the next runs keep it
+    apply(make_plan(root, only=["ci"], hosts=[], update=True), root)
+    assert "biome lint on the changed files" in _job((root / WORKFLOW).read_text(encoding="utf-8"), name)
+
+
+def test_a_strict_the_person_chose_or_a_new_repository_stays_when_a_package_is_listed(tmp_path):
+    chosen = _repo(tmp_path / "chosen", SHOP)  # nothing was set up: gradual, until the person says it is clean
+    _init(chosen)
+    state = chosen / ".swerepo.toml"
+    state.write_text(state.read_text(encoding="utf-8").replace('lint = "gradual"', 'lint = "strict"'), encoding="utf-8")
+    apply(make_plan(chosen, only=["ci"], hosts=[], update=True), chosen)
+    own = {"package.json": _package(workspaces=["apps/*", "packages/*"], scripts=OWN_LINT)}
+    new = make(git_init(tmp_path / "new"), {**SHOP, **own})
+    _init(new)
+    commit(new)
+    for root in (chosen, new):
+        _init(root, projects=["apps/web"])
+        assert "changed files" not in _job((root / WORKFLOW).read_text(encoding="utf-8"), "lint"), root
+
+
 def test_check_says_when_the_workspace_moved_on_and_update_follows(tmp_path):
     root = _repo(tmp_path, SHOP)
     _init(root, projects=["apps/web"])
