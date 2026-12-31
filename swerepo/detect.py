@@ -247,12 +247,14 @@ def _git_info(root: Path) -> GitInfo:
 
 
 def _git_files(root: Path) -> list[str] | None:
-    """Tracked files plus untracked files that aren't ignored, that exist on disk, relative to root;
-    None if git couldn't list them."""
+    """Tracked files plus untracked files that aren't ignored, that exist on disk, relative to root, outside any
+    node_modules/; None if git couldn't list them."""
     result = _git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
     if result is None or result.returncode != 0:
         return None
-    names = [n for n in result.stdout.split("\0") if n]
+    # npm's installed packages are never the repository's own, even before a .gitignore says so: the start of a
+    # TypeScript project installs them before SWERepo's plan is made (ADR-20261226-1e88, change G.3)
+    names = [n for n in result.stdout.split("\0") if n and "node_modules" not in n.split("/")]
     return sorted({name for name in names if (root / name).is_file()})
 
 

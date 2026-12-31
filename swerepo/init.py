@@ -2186,9 +2186,10 @@ def _security(
     actions.append(_rewrite_block_if_asked(ctx, ignored, ignore_render, ctx.projects_changed))  # review P12-D18.3
     recorded = ctx.state.privacy_allow_paths if ctx.state else []
     allowed = [path for path in ctx.allow_privacy if path not in recorded]  # what this run adds (change 2)
-    # the .gitignore written here ignores Cargo's target/ from @3, so its untracked files won't be committed (P12-D09)
-    building = frozenset({"target"}) if "target/" in ignore_render[1].splitlines() else frozenset()
-    hits = privacy.scan(ctx.root, [*recorded, *allowed], skip_untracked=building)
+    # the .gitignore written here ignores Cargo's target/ from @3, and npm's node_modules/ from @4, so their untracked
+    # files won't be committed (P12-D09)
+    building = {"target", "node_modules"} & {line.rstrip("/") for line in ignore_render[1].splitlines()}
+    hits = privacy.scan(ctx.root, [*recorded, *allowed], skip_untracked=frozenset(building))
     plan.privacy_allowed = allowed
     if hits:
         hint = privacy.how_to_clear(hits)
@@ -3989,8 +3990,8 @@ def make_plan(
     if not detection.git.is_work_tree:
         plan.actions.append(Action("repository", GIT_INIT, None, "not a git repository yet: git init"))
     if "ci" in components and state is None and not detection.projects and not ctx.listed:  # change F, question 6
-        note = ("no project here yet: --start python, go or rust starts one at the root, and --start <folder>=<stack> "
-                "one in a folder (for example swerepo init --start python --yes)")  # fmt: skip
+        note = ("no project here yet: --start python, go, rust or typescript starts one at the root, and --start "
+                "<folder>=<stack> one in a folder (for example swerepo init --start python --yes)")  # fmt: skip
         plan.actions.append(Action("repository", NOTE, None, note))
     plan.default_branch = ctx.default_branch
     plan.verify = [run for run in computed["verify"].splitlines() if run]

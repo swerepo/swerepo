@@ -135,7 +135,7 @@ def _stub(folder: Path, name: str, body: str) -> None:
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
 @pytest.mark.parametrize(("manifest", "installed"), [
-    ('{"type": "module"}', "12.31.0"),
+    ('{"type": "module"}', "12.30.1"),
     ('{"packageManager": "pnpm@10.6.0+sha512.7f9a"}', "10.6.0"),
     ('{"devEngines": {"packageManager": {"name": "pnpm", "version": ">=10 <11"}}}', ">=10 <11"),
     ('{"devEngines": {"packageManager": [{"name": "npm"}, {"name": "pnpm", "version": "^10.6"}]}}', "^10.6"),
@@ -149,7 +149,7 @@ def test_only_a_version_or_a_range_of_pnpm_is_installed(tmp_path, manifest, inst
     script = _script(_job(_render(_node(manager="pnpm", lock="")), "test-web"), "pnpm")
     _stub(tmp_path / "bin", "npm", f'printf "%s\\n" "$@" > {tmp_path}/called')
     (tmp_path / "package.json").write_text(manifest)
-    env = {**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "PIN": "12.31.0"}
+    env = {**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "PIN": "12.30.1"}
     ran = subprocess.run(
         ["bash", "-e", "-c", script], cwd=tmp_path, env=env, capture_output=True, text=True, check=False
     )

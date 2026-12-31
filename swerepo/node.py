@@ -335,6 +335,24 @@ def workspace_of(root: Path, folder: str) -> str | None:
     return None
 
 
+def workspace_above(root: Path, folder: str) -> tuple[str, bool | None] | None:
+    """The npm or pnpm workspace a package started in `folder` would belong to, and whether its patterns take it already
+    (None when they can't be read); None without a workspace above, or when it leaves the folder out by name."""
+    for parent in PurePosixPath(folder).parents:
+        where = parent.as_posix()
+        found = patterns(root, where)
+        if found == []:
+            continue
+        member = folder if where == "." else folder[len(where) + 1 :]
+        if found is None:
+            return where, None
+        if _takes(root, where, member):
+            return where, True
+        out = any(one.startswith("!") and Glob(one[1:]).matches(member) for one in found)
+        return None if out else (where, False)
+    return None
+
+
 def workspace_members(root: Path, workspace: str, files: Iterable[str]) -> list[str]:
     """The folders of the workspace's members, in order, from the repository's listing."""
     if not patterns(root, workspace):
@@ -355,6 +373,11 @@ def _left(root: Path, workspace: str, listed: Iterable[str], files: list[str], s
     out = {*listed, *skipped}
     members = workspace_members(root, workspace, files)
     return [m for m in members if m not in out and valid_member(m) and has_code(files, m)]
+
+
+def none_left(root: Path, workspace: str, listed: Iterable[str], files: Iterable[str], skipped: Iterable[str]) -> bool:
+    """Whether a workspace has no member left for its own jobs once those `listed` have theirs."""
+    return not _left(root, workspace, listed, list(files), skipped)
 
 
 def unwritable(root: Path, listed: Iterable[str], files: Iterable[str], skipped: Iterable[str] = ()) -> list[str]:

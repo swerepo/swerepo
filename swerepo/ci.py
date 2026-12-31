@@ -1311,8 +1311,10 @@ PYTHON_GITIGNORE = 2  # the newest .gitignore block a repository without Go or R
 
 def gitignore_version(detection: Detection) -> int:
     """`security/gitignore`'s version for this repository: @3, with Rust's and Go's build output, only when it has a
-    Go or Rust project, so a Python repository's block never churns (review P12-D11)."""
-    return 3 if {p.kind for p in detection.projects} & {"go", "rust"} else PYTHON_GITIGNORE
+    Go or Rust project, so a Python repository's block never churns (review P12-D11), and @4, with Node's, only when it
+    has a TypeScript or JavaScript one (ADR-20261226-1e88)."""
+    stacks = {KIND_STACKS.get(p.kind) for p in detection.projects}
+    return 4 if "node" in stacks else 3 if stacks & {"go", "rust"} else PYTHON_GITIGNORE
 
 
 def stack_of(root: Path, folder: str) -> str | None:
