@@ -13,8 +13,11 @@
 
 - Build step 1 (changes A and B): TypeScript and JavaScript projects with npm or pnpm are found at the root or listed with `--projects`, recorded, and given lint, test and macOS jobs by `ci/workflow@8`. Every other repository keeps the workflow version it has. A root `package.json` that only holds tools is no longer a project. Where CI runs Prettier, `.prettierignore` gets a marked block naming the files SWERepo writes. The generated workflow's own audit (zizmor) flagged the pnpm step, which would have turned every pnpm project red: marked as deliberate.
 - Four SeamSpec rules on step 1, approved by the owner on 2026-12-31 after two rounds with SeamSpec's reviewer: the declared Node versions, the project's own scripts and tools, existing code not checked whole, and Prettier passing over SWERepo's files.
+- Build step 2 (change C): npm and pnpm workspaces. A workspace is one project at its root until a member is listed. A listed member gets its own jobs: the whole workspace is installed at its root, the packages it uses are built first, in order, and its checks run in its folder. The root's jobs then check the other members, each in its folder. `swerepo check` says when the workspace changed since the workflow was written. Tried for real with npm: without the builds the example app's tests fail, with them they pass.
+- Fixed on the way, a bug of step 1: `swerepo check` told an unlisted TypeScript folder to be recorded as not covered, when `--projects` can give it jobs.
 - Not run yet, since nothing was downloaded: pnpm, biome and jest themselves.
 
 ## Next
 
-- Build step 2: npm and pnpm workspaces.
+- Build step 3: Dependabot for npm, and the dependency rule.
+- For the owner: the wording of two locked rules (the declared Node versions, and existing code not checked whole) has no workspaces in it yet.

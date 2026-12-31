@@ -950,6 +950,37 @@ _RUST_VERSION = re.compile(r"^[0-9]+\.[0-9]+(?:\.[0-9]+)?$")
 _CRATE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]*$")  # a Cargo package name, as Cargo allows it
 
 
+@dataclass(frozen=True)
+class NodeMember:
+    """An npm or pnpm workspace's member that isn't listed, with the checks the workspace's jobs run in its folder
+    (ADR-20261226-1e88, change C.6). Recorded as one line of plain words, as a chart is."""
+
+    folder: str
+    checks: tuple[str, ...]
+
+    @property
+    def line(self) -> str:
+        return " ".join([self.folder, *self.checks])
+
+    @property
+    def job(self) -> str:
+        return job_name(self.folder)
+
+    @classmethod
+    def from_line(cls, line: str) -> NodeMember:
+        """The member from its line. Raises ValueError for one standard 1 doesn't write."""
+        folder, *checks = line.split(" ")
+        if not node.valid_member(folder) or not node.valid_checks(checks, tests=False):
+            raise ValueError("a workspace member's line isn't one standard 1 writes")
+        if any(check.startswith("members:") for check in checks):
+            raise ValueError("a workspace member has no members of its own")
+        return cls(folder, tuple(checks))
+
+
+def job_name(folder: str) -> str:
+    return re.sub(r"[^a-z0-9-]+", "-", folder.lower()).strip("-")
+
+
 @dataclass
 class Project:
     folder: str
@@ -974,6 +1005,9 @@ class Project:
     node_file: str = ""  # its .nvmrc or .node-version, repository-relative
     lock: str = ""  # its committed lock file's name, "" for none
     checks: list[str] = field(default_factory=list)  # what its jobs run, from node.CHECKS
+    workspace: str = ""  # a listed workspace member's workspace folder, "." for the repository's root (change C.4)
+    builds: list[str] = field(default_factory=list)  # the workspace packages built first, in order (change C.5)
+    members: list[str] = field(default_factory=list)  # a workspace with listed members: the others, `NodeMember.line`
 
     @property
     def lint_runs(self) -> list[str]:
@@ -989,7 +1023,11 @@ class Project:
                 "stack": "node", "lint": self.lint, "manager": self.manager,
                 "node": self.node_file or list(self.node), "checks": list(self.checks),
             }  # fmt: skip
-            return {**node_inputs, "lock": self.lock} if self.lock else node_inputs
+            for key, given in (("lock", self.lock), ("workspace", self.workspace),
+                               ("builds", list(self.builds)), ("members", list(self.members))):  # fmt: skip
+                if given:
+                    node_inputs[key] = given
+            return node_inputs
         if self.stack != "python":
             found: dict[str, str | list[str]] = {"stack": self.stack, "lint": self.lint}
             for key, value in (("msrv", self.msrv), ("crate", self.crate), ("cargo_root", self.cargo_root)):
@@ -1076,17 +1114,38 @@ class Project:
             return None
         if not file and not (lines and all(isinstance(v, str) and re.fullmatch(r"[0-9]{1,3}", v) for v in lines)):
             return None
-        if not isinstance(checks, list) or not all(isinstance(c, str) and c in node.CHECKS for c in checks):
+        workspace = values.get("workspace", "")
+        builds, members = values.get("builds", []), values.get("members", [])
+        if not isinstance(workspace, str) or not all(
+            isinstance(names, list) and all(isinstance(name, str) for name in names) for names in (builds, members)
+        ):
             return None
-        kinds = [node.CHECKS[c] for c in checks]
-        if kinds != [kind for kind in node.KINDS if kind in kinds] or not {"test", "lint"} <= set(kinds):
-            return None  # one of each kind at most, in order, tests and lint always
+        if workspace and (
+            folder == "." or not (workspace == "." or (valid_folder(workspace) and folder.startswith(f"{workspace}/")))
+        ):
+            return None  # fmt: skip
+        try:
+            others = [NodeMember.from_line(line) for line in members]
+        except ValueError:
+            return None
+        base = workspace or folder
+        inside = [*builds, *(member.folder for member in others)]
+        if not all(node.valid_member(name) and (base == "." or name.startswith(f"{base}/")) for name in inside):
+            return None
+        if len(set(builds)) != len(builds) or len({m.folder for m in others}) != len(others):
+            return None
+        if members:  # the workspace's own checks are left out, and it is no member itself (change C.6)
+            if workspace or checks != []:
+                return None
+        elif not node.valid_checks(checks) or (workspace and any(c.startswith("members:") for c in checks)):
+            return None
         return cls(folder, "", [], str(values["lint"]), stack="node", manager=str(manager), node=list(lines),
-                   node_file=file, lock=str(lock), checks=list(checks))  # fmt: skip
+                   node_file=file, lock=str(lock), checks=list(checks), workspace=workspace, builds=list(builds),
+                   members=list(members))  # fmt: skip
 
     @property
     def job(self) -> str:
-        return re.sub(r"[^a-z0-9-]+", "-", self.folder.lower()).strip("-")
+        return job_name(self.folder)
 
     @property
     def workdir(self) -> str:
@@ -1238,11 +1297,31 @@ def stack_of(root: Path, folder: str) -> str | None:
     return None
 
 
-def root_stack(root: Path, listed: list[str], files: Iterable[str]) -> str | None:
+def workspace_member(root: Path, project: ProjectRoot) -> bool:
+    """Whether a project detection found is a member of a Cargo, npm or pnpm workspace: the workspace's jobs cover it
+    unless it is listed (review P12-D10; ADR-20261226-1e88, change C.1)."""
+    if project.kind == "rust":
+        return cargo_workspace(root, project.path) is not None
+    return KIND_STACKS.get(project.kind) == "node" and node.workspace_of(root, project.path) is not None
+
+
+def workspace_kind(root: Path, folder: str, listed: list[str], files: Iterable[str]) -> str | None:
+    """ "Cargo", "npm" or "pnpm" when `folder` holds a workspace with no work left beside its listed members, so they
+    cover it (review P12-D24, P14-D12); None otherwise."""
+    files, stack = tuple(files), stack_of(root, folder)
+    if stack == "rust" and cargo_members(root, folder, files) and not cargo_has_own_work(root, folder, listed, files):
+        return "Cargo"
+    if stack == "node" and not node.has_own_work(root, folder, listed, files):
+        return node.manager(root, folder, files)[0] or "npm"
+    return None
+
+
+def root_stack(root: Path, listed: list[str], files: Iterable[str], skipped: Iterable[str] = ()) -> str | None:
     """The stack of the root's own jobs (ADR-20261208-4d3b, change A; ADR-20261226-1e88, change A.3): Python when CI can
     install a project there, else Go with a `go.mod`, else Rust with a `Cargo.toml` that has work of its own (not a
     virtual workspace whose members are all listed, review P12-D24), else Node with a `package.json` that holds more
-    than the repository's tools; None without one. One function for init, check, the menu, Helm and the rules."""
+    than the repository's tools and, as a workspace, has work beside its listed members (`skipped`: those recorded as
+    not covered); None without one. One function for init, check, the menu, Helm and the rules."""
     files = tuple(files)
     if install_command(root)[0] is not None:
         return "python"
@@ -1250,14 +1329,14 @@ def root_stack(root: Path, listed: list[str], files: Iterable[str]) -> str | Non
         return "go"
     if (root / "Cargo.toml").is_file() and cargo_has_own_work(root, ".", listed, files):
         return "rust"
-    return "node" if node.root_project(root, files) else None
+    return "node" if node.root_project(root, files, listed, skipped) else None
 
 
 def coverable(root: Path, project: ProjectRoot, files: Iterable[str]) -> bool:
     """Whether `--projects` can give a project detection found jobs of its own: one of a stack SWERepo covers, not a
-    Cargo workspace's member (its workspace's jobs cover it, review P12-D10), nor a Node project CI can't run."""
-    if project.kind == "rust":
-        return cargo_workspace(root, project.path) is None
+    workspace's member (its workspace's jobs cover it, review P12-D10), nor a Node project CI can't run."""
+    if workspace_member(root, project):
+        return False
     if KIND_STACKS.get(project.kind) == "node":
         return node.manager(root, project.path, files)[0] is not None
     return project.kind in KIND_STACKS
@@ -1323,13 +1402,17 @@ def cargo_has_own_work(root: Path, workspace: str, listed: list[str], files: lis
     return any(member not in listed for member in cargo_members(root, workspace, files))
 
 
-def stack_lint_configured(root: Path, folder: str, stack: str) -> bool:
+def stack_lint_configured(
+    root: Path, folder: str, stack: str, *, listed: Iterable[str] = (), files: Iterable[str] = (),
+    skipped: Iterable[str] = (),
+) -> bool:  # fmt: skip
     """Whether the project in `folder` configures its linters: golangci-lint's file in its folder or one above it
     (golangci-lint looks there too); rustfmt's or clippy's file, or `[lints]`, in the crate or its workspace; a Node
     project's own linter and typecheck script. Without them, an existing codebase starts on the gradual lint
     (ADR-20261208-4d3b, decision 3; ADR-20261226-1e88, change B.4)."""
     if stack == "node":
-        return node.strict_already(node.choose_checks(root, folder)[0])
+        found = node.read(root, folder, files, listed, skipped)
+        return node.strict_already([*found.checks, *(check for _, checks in found.members for check in checks)])
     base = (root / folder).resolve()
     if stack == "go":
         folders = [base, *(p for p in base.parents if p == root.resolve() or root.resolve() in p.parents)]
@@ -1359,16 +1442,19 @@ def _rust_version(manifest: dict[str, Any], workspace: dict[str, Any]) -> str:
 
 
 def stack_project(
-    root: Path, folder: str, stack: str, lint: str, *, listed: list[str], files: list[str] | tuple[str, ...]
-) -> Project:
+    root: Path, folder: str, stack: str, lint: str, *, listed: list[str], files: list[str] | tuple[str, ...],
+    skipped: Iterable[str] = (),
+) -> Project:  # fmt: skip
     """The Go, Rust or Node project in `folder` (`.` for the root), as its jobs need it, from disk: `listed` are the
     projects `--projects` lists, `files` the repository's listing (a lock that git ignores isn't one CI has). A listed
     Cargo member runs from its workspace with `-p`; a workspace leaves its listed members out (P12-D23)."""
     present = set(files)
     if stack == "node":
-        found = node.read(root, folder, files)
+        found = node.read(root, folder, files, listed, skipped)
+        members = [NodeMember(member, checks).line for member, checks in found.members]
         return Project(folder, "", [], lint, stack="node", manager=found.manager or "npm", node=list(found.node),
-                       node_file=found.node_file, lock=found.lock, checks=list(found.checks))  # fmt: skip
+                       node_file=found.node_file, lock=found.lock, checks=list(found.checks),
+                       workspace=found.workspace, builds=list(found.builds), members=members)  # fmt: skip
     if stack == "go":
         return Project(folder, "", [], lint, stack="go", locked=_join(folder, "go.sum") in present)
     workspace = cargo_workspace(root, folder)
@@ -1656,7 +1742,7 @@ def _job(store: TemplateStore, version: int, name: str, steps: str, *, comment: 
     return _fragment(store, "job", version, values)
 
 
-def _advisory(step_id: str, title: str, run: str) -> list[str]:
+def _advisory(step_id: str, title: str, run: str, where: str = "") -> list[str]:
     """A check whose failure only warns, on its step: the job still passes (Rust's gradual lint, P12-D04)."""
     # no ": " and no " #" in the warning: it is a plain YAML value
     warning = (f"{title} found problems; advisory until this project records lint = strict in .swerepo.toml, then "
@@ -1665,6 +1751,7 @@ def _advisory(step_id: str, title: str, run: str) -> list[str]:
         f"      - name: {title} (advisory)",
         f"        id: {step_id}",
         "        continue-on-error: true",
+        *([f"        working-directory: {where}"] if where else []),
         f"        run: {run}",
         f"      - if: steps.{step_id}.outcome == 'failure'",
         f'        run: echo "::warning title={title}::{warning}"',
@@ -1742,22 +1829,50 @@ def cargo_runs(project: Project) -> dict[str, list[str]]:
             "test": [f"cargo test{pick}{locked}"]}  # fmt: skip
 
 
+def node_steps(project: Project) -> dict[str, list[tuple[str, str]]]:
+    """A Node project's (folder, what runs there) for its install, sibling builds, tests and lint, in the order its
+    jobs run them: a check for the last two, a command for the others. A workspace is installed and built from its own
+    folder, and each check runs in its project's or member's (ADR-20261226-1e88, change C)."""
+    base = project.workspace or project.folder
+    checked = [(project.folder, check) for check in project.checks]
+    checked += [(member.folder, check) for member in map(NodeMember.from_line, project.members)
+                for check in member.checks]  # fmt: skip
+    return {
+        "install": [(base, node.install(project.manager, bool(project.lock)))],
+        "builds": [(folder, node.build(project.manager)) for folder in project.builds],
+        "test": [one for one in checked if node.CHECKS[one[1]] == "test"],
+        "lint": [one for one in checked if node.CHECKS[one[1]] != "test"],
+    }
+
+
+def from_root(folder: str, command: str) -> str:
+    """A command as it is run from the repository's root: in a subshell that enters its folder."""
+    return command if folder == "." else f"(cd {folder} && {command})"
+
+
 def stack_runs(project: Project) -> dict[str, list[str]]:
     """A Go, Rust or Node project's install, test and lint commands for AGENTS.md and CONTRIBUTING.md, as its jobs run
-    them, from where they run (`project.workdir`; ADR-20261208-4d3b, change E). Go's gradual lint names the base branch
-    as a placeholder, and the pinned biome its files, so "What's left" never runs either as written."""
+    them, from the repository's root (ADR-20261208-4d3b, change E). Go's gradual lint names the base branch as a
+    placeholder, and the pinned biome its files, so "What's left" never runs either as written."""
     if project.stack == "node":
-        run = {check: node.command(check, project.manager) for check in project.checks}
-        if project.lint == "gradual" and node.PINNED_BIOME in run:
-            run[node.PINNED_BIOME] += " <changed files>"
-        test = [run.pop(check) for check in project.checks if node.CHECKS[check] == "test"]
-        return {"install": [node.install(project.manager, bool(project.lock))], "test": test, "lint": [*run.values()]}
+        steps = node_steps(project)
+
+        def run(folder: str, check: str) -> str:
+            changed = " <changed files>" if project.lint == "gradual" and check == node.PINNED_BIOME else ""
+            return from_root(folder, node.command(check, project.manager) + changed)
+
+        return {
+            "install": [from_root(*step) for step in (*steps["install"], *steps["builds"])],
+            "test": [run(*step) for step in steps["test"]], "lint": [run(*step) for step in steps["lint"]],
+        }  # fmt: skip
     if project.stack == "go":
         lint = "golangci-lint run" + (" --new-from-rev=<base branch>" if project.lint == "gradual" else "")
-        return {"install": ["go mod download"], "test": ["go test ./..."], "lint": ["gofmt -l .", lint]}
-    runs = cargo_runs(project)
-    build = runs["test"][0].replace("cargo test", "cargo build", 1)
-    return {"install": [build], "test": runs["test"], "lint": runs["lint"]}
+        runs = {"install": ["go mod download"], "test": ["go test ./..."], "lint": ["gofmt -l .", lint]}
+    else:
+        runs = cargo_runs(project)
+        build = runs["test"][0].replace("cargo test", "cargo build", 1)
+        runs = {"install": [build], "test": runs["test"], "lint": runs["lint"]}
+    return {kind: [from_root(project.workdir, one) for one in runs[kind]] for kind in ("install", "test", "lint")}
 
 
 def _rust_jobs(store: TemplateStore, version: int, inputs: Inputs, project: Project, name: str) -> list[str]:
@@ -1799,33 +1914,47 @@ def _rust_jobs(store: TemplateStore, version: int, inputs: Inputs, project: Proj
 
 def _node_jobs(store: TemplateStore, version: int, inputs: Inputs, project: Project, name: str) -> list[str]:
     """A Node project's lint (its linter, its format check, then its types, which vitest doesn't check), test (each
-    Node line it supports) and macOS test jobs. Every command is its own script, or a tool it installs."""
-    prefix = "" if project.folder == "." else f"{project.folder}/"
+    Node line it supports) and macOS test jobs. Every command is its own script, or a tool it installs. A workspace is
+    installed at its root, with the packages the checks use built first (change C)."""
+    base = project.workspace or project.folder
+    runs = node_steps(project)
     cache = "          package-manager-cache: false"
     if project.manager == "npm" and project.lock:
-        cache = f"          cache: npm\n          cache-dependency-path: {prefix}{project.lock}"
+        cache = f"          cache: npm\n          cache-dependency-path: {_join(base, project.lock)}"
     gradual = project.lint == "gradual"
-    fetch = FETCH_ALL if gradual and node.PINNED_BIOME in project.checks else ""
+    fetch = FETCH_ALL if gradual and node.PINNED_BIOME in [check for _, check in runs["lint"]] else ""
+
+    def elsewhere(folder: str) -> str:
+        """The folder a step enters, when it isn't its job's own; "" for that one."""
+        return folder if folder != project.folder else ""
+
+    def step(folder: str, command: str) -> str:
+        where = elsewhere(folder)
+        return f"      - run: {command}" + (f"\n        working-directory: {where}" if where else "")
+
+    def fragment(kind: str, folder: str) -> str:
+        where = elsewhere(folder)
+        return _fragment(store, kind, version, {"where": f"        working-directory: {where}\n" if where else ""})
 
     def steps(tested: str, lines: list[str], fetch: str = "") -> str:
         version_line = f"node-version-file: {project.node_file}" if project.node_file else f"node-version: {tested}"
         setup = [_fragment(store, "steps-node", version, {"fetch": fetch, "node_version": version_line,
                                                           "node_cache": cache})]  # fmt: skip
         if project.manager == "pnpm":
-            setup.append(_fragment(store, "steps-node-pnpm", version, {}))
-        return "\n".join([*setup, f"      - run: {node.install(project.manager, bool(project.lock))}", *lines])
+            setup.append(fragment("steps-node-pnpm", base))
+        return "\n".join([*setup, *(step(*one) for one in (*runs["install"], *runs["builds"])), *lines])
 
-    test, lint = [], []
-    for check in project.checks:
+    test = [step(folder, node.command(check, project.manager)) for folder, check in runs["test"]]
+    lint = []
+    for folder, check in runs["lint"]:
         command = node.command(check, project.manager)
-        if node.CHECKS[check] == "test":
-            test.append(f"      - run: {command}")
-        elif gradual and check == node.PINNED_BIOME:
-            lint.append(_fragment(store, "steps-node-lint-gradual", version, {}))
+        if gradual and check == node.PINNED_BIOME:
+            lint.append(fragment("steps-node-lint-gradual", folder))
         elif gradual and check in node.TYPE_TOOLS:  # types it never had a script for (change B.4)
-            lint += _advisory("types", "tsc", command)
+            where = elsewhere(folder)
+            lint += _advisory(f"types-{job_name(folder)}" if where else "types", "tsc", command, where)
         else:
-            lint.append(f"      - run: {command}")
+            lint.append(step(folder, command))
     newest = json.dumps(project.node[-1]) if project.node else ""
     head, tested = "", newest
     if len(project.node) > 1:

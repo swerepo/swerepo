@@ -1,4 +1,4 @@
-"""TypeScript and JavaScript projects as their files describe them (ADR-20261226-1e88, review P14-D, changes A and B).
+"""TypeScript and JavaScript projects as their files describe them (ADR-20261226-1e88, review P14-D, changes A to C).
 
 Read-only and standard library only: `package.json`, the lock files, `.nvmrc`, `tsconfig.json` and the tools' own
 settings. Nothing here runs npm or a script. What CI runs is chosen from fixed lists (`CHECKS`), so no text from a
@@ -8,6 +8,7 @@ settings. Nothing here runs npm or a script. What CI runs is chosen from fixed l
 from __future__ import annotations
 
 import json
+import posixpath
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -15,8 +16,10 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from swerepo.detect import NON_PROJECT_DIRS
+from swerepo.globs import Glob
 
 MANIFEST = "package.json"
+PNPM_WORKSPACE = "pnpm-workspace.yaml"
 MANAGERS = ("npm", "pnpm")
 UNSUPPORTED_MANAGERS = ("yarn", "bun")
 LOCKS = {
@@ -68,6 +71,7 @@ TOOLS = {  # what a job runs when the project has the tool and no script for it
 PINNED_BIOME = "pinned:biome-lint"  # no linter of its own: biome at SWERepo's version
 CHECKS = {
     **{f"script:{name}": kind for kind in KINDS for name in SCRIPTS[kind]},
+    **{f"members:{name}": kind for kind in KINDS for name in SCRIPTS[kind]},  # each workspace member that has it
     **{token: kind for token, (kind, _) in TOOLS.items()},
     PINNED_BIOME: "lint",
 }
@@ -86,6 +90,11 @@ class Found:
     lock: str = ""  # the committed lock file's name
     checks: tuple[str, ...] = ()  # from CHECKS, in the order the jobs run them
     notes: tuple[str, ...] = ()
+    # A workspace (change C): the folder of the one this project is a member of; the packages built before its checks,
+    # in order; and, for a workspace with listed members, the others with code, each with its own checks
+    workspace: str = ""
+    builds: tuple[str, ...] = ()
+    members: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 # --- files ---------------------------------------------------------------------------------------------------
@@ -177,7 +186,7 @@ def only_tools(root: Path, files: Iterable[str]) -> bool:
     """Whether the root's `package.json` only holds the repository's tools (prettier, commit hooks), so it isn't a
     project: no workspace, nothing to test, start or build, nothing it offers, and no source of its own (P14-D03)."""
     data = manifest(root)
-    if data.get("workspaces") or (root / "pnpm-workspace.yaml").is_file():
+    if patterns(root, ".") != []:  # a workspace, or one that can't be read
         return False
     if test_script(data) or {"start", "build"} & scripts(data).keys():
         return False
@@ -186,12 +195,226 @@ def only_tools(root: Path, files: Iterable[str]) -> bool:
     return not own_sources(files)
 
 
-def root_project(root: Path, files: Iterable[str]) -> bool:
-    """Whether the root holds a Node project CI can run: a `package.json` that isn't tools only, with npm or pnpm."""
+def root_project(root: Path, files: Iterable[str], listed: Iterable[str] = (), skipped: Iterable[str] = ()) -> bool:
+    """Whether the root holds a Node project CI can run: a `package.json` that isn't tools only, with npm or pnpm, and
+    work of its own beside its workspace's listed members."""
     files = list(files)
-    if not (root / MANIFEST).is_file() or only_tools(root, files):
+    if not (root / MANIFEST).is_file() or only_tools(root, files) or manager(root, ".", files)[0] is None:
         return False
-    return read(root, ".", files).manager is not None
+    return has_own_work(root, ".", listed, files, skipped)
+
+
+# --- workspaces (change C) -------------------------------------------------------------------------------------
+
+
+def _scalar(text: str) -> str | None:
+    """One YAML string on its line, quoted or not, a comment after it left out; None for anything else."""
+    text = text.strip()
+    if quoted := re.fullmatch(r"'((?:[^']|'')*)'\s*(?:#.*)?", text):
+        return quoted[1].replace("''", "'")
+    if quoted := re.fullmatch(r'"([^"\\]*)"\s*(?:#.*)?', text):
+        return quoted[1]
+    bare = re.split(r"\s#", text, maxsplit=1)[0].strip()
+    # YAML's own marks (a tag, an alias, a list, a map) aren't plain strings: `- !**/test/**` must be quoted
+    return bare if bare and bare[0] not in "'\"!&*[]{}|>%@`#," and ": " not in bare and bare[-1] != ":" else None
+
+
+_FLOW_ITEM = re.compile(r"""\s*('(?:[^']|'')*'|"[^"\\]*"|[^,'"\[\]{}]+)\s*(?:,|$)""")
+
+
+def pnpm_packages(text: str) -> list[str] | None:
+    """`packages:` of a `pnpm-workspace.yaml`: a list of strings, one a line or `[...]` on one. [] without the key,
+    None when it holds anything else. Every other key is passed over (SWERepo has no YAML parser)."""
+    lines = iter(text.splitlines())
+    for line in lines:
+        if key := re.match(r"""(?:packages|'packages'|"packages")\s*:(?=\s|$)(.*)""", line):
+            break
+    else:
+        return []
+    found: list[str] = []
+    rest = "" if key[1].strip().startswith("#") else key[1].strip()
+    if rest:
+        flow = re.fullmatch(r"\[(.*)\]\s*(?:#.*)?", rest)
+        at, inner = 0, flow[1].strip() if flow else ""
+        while flow and at < len(inner):
+            item = _FLOW_ITEM.match(inner, at)
+            value = _scalar(item[1]) if item else None
+            if item is None or value is None:
+                return None
+            found.append(value)
+            at = item.end()
+        return found if flow else None
+    for line in lines:
+        bare = line.strip()
+        if not bare or bare.startswith("#"):
+            continue
+        if item := re.match(r"\s*-\s+(.*)", line):
+            value = _scalar(item[1])
+            if value is None:
+                return None
+            found.append(value)
+        elif line[0].isspace() or bare == "-":
+            return None
+        else:
+            break  # the next key
+    return found
+
+
+def _uses_pnpm(root: Path, folder: str) -> bool:
+    """Whether `folder` would be pnpm's workspace, where only `pnpm-workspace.yaml` names members, or npm's."""
+    named = _named_manager(manifest(root, folder))
+    if named is not None:
+        return named == "pnpm"
+    base = root / folder
+    if (base / "pnpm-lock.yaml").is_file():
+        return True
+    return (base / PNPM_WORKSPACE).is_file() and not any((base / name).is_file() for name in LOCKS)
+
+
+def _braces(pattern: str) -> list[str]:
+    """`{apps,packages}/*` as one pattern for each."""
+    group = re.search(r"\{([^{}]*)\}", pattern)
+    if group is None:
+        return [pattern]
+    ends = _braces(pattern[group.end() :])
+    return [pattern[: group.start()] + one + end for one in group[1].split(",") for end in ends]
+
+
+def patterns(root: Path, folder: str) -> list[str] | None:
+    """The member patterns of the workspace in `folder`, exclusions (`!…`) included: [] when it holds none, None when
+    they can't be read (anything but a list of plain patterns inside the folder)."""
+    if _uses_pnpm(root, folder):
+        found: Any = pnpm_packages(_text(root / folder / PNPM_WORKSPACE))
+    else:
+        found = manifest(root, folder).get("workspaces", [])
+        found = found.get("packages", []) if isinstance(found, dict) else found
+    if not isinstance(found, list) or not all(isinstance(one, str) for one in found):
+        return None
+    read: list[str] = []
+    for one in found:
+        mark, bare = ("!", one[1:]) if one.startswith("!") else ("", one)
+        if bare.startswith("/") or ".." in bare.split("/") or re.search(r"[()\\]", bare):
+            return None
+        read += [mark + plain for plain in _braces(bare)]
+    return read
+
+
+def _takes(root: Path, workspace: str, member: str) -> bool:
+    """Whether the workspace's patterns take `member` (a folder below it). npm reads them in order, the last one that
+    matches deciding; pnpm leaves out whatever any exclusion names."""
+    parts = member.split("/")
+    if "node_modules" in parts:
+        return False
+    pnpm, taken = _uses_pnpm(root, workspace), False
+    for one in patterns(root, workspace) or []:
+        glob = Glob(one.removeprefix("!"))
+        hidden = any(part.startswith(".") for part in parts) and not any(p.startswith(".") for p in glob.parts)
+        if hidden or not glob.matches(member):
+            continue
+        if one.startswith("!") and pnpm:
+            return False
+        taken = not one.startswith("!")
+    return taken
+
+
+def workspace_of(root: Path, folder: str) -> str | None:
+    """The folder of the npm or pnpm workspace that has the package in `folder` as a member ("." for the root), or
+    None: the nearest one above it decides, and a workspace's own root is never a member."""
+    if folder in ("", ".") or not (root / folder / MANIFEST).is_file() or patterns(root, folder):
+        return None
+    for parent in PurePosixPath(folder).parents:
+        where = parent.as_posix()
+        if patterns(root, where):
+            member = folder if where == "." else folder[len(where) + 1 :]
+            return where if _takes(root, where, member) else None
+    return None
+
+
+def workspace_members(root: Path, workspace: str, files: Iterable[str]) -> list[str]:
+    """The folders of the workspace's members, in order, from the repository's listing."""
+    if not patterns(root, workspace):
+        return []
+    prefix = "" if workspace == "." else f"{workspace}/"
+    folders = {name.rpartition("/")[0] for name in files if name.startswith(prefix) and name.endswith(f"/{MANIFEST}")}
+    return [folder for folder in sorted(folders - {workspace}) if workspace_of(root, folder) == workspace]
+
+
+def has_code(files: Iterable[str], folder: str) -> bool:
+    """Whether a member has JavaScript or TypeScript to check: shared settings, or types alone, aren't."""
+    return any(not re.search(r"\.d\.[cm]?ts$", name) for name in own_sources(files, folder))
+
+
+def _left(root: Path, workspace: str, listed: Iterable[str], files: list[str], skipped: Iterable[str]) -> list[str]:
+    """The members the workspace's own jobs check once others are listed: neither listed nor recorded as not covered,
+    with code."""
+    out = {*listed, *skipped}
+    return [m for m in workspace_members(root, workspace, files) if m not in out and has_code(files, m)]
+
+
+def has_own_work(
+    root: Path, folder: str, listed: Iterable[str], files: Iterable[str], skipped: Iterable[str] = ()
+) -> bool:
+    """Whether the Node project in `folder` has jobs of its own (review P14-D12): always, but for a workspace with
+    listed members, whose jobs are the other members'. One function for CI, Helm and the hygiene rules."""
+    files, listed = list(files), list(listed)
+    if not set(workspace_members(root, folder, files)) & set(listed):
+        return True
+    return bool(_left(root, folder, listed, files, skipped))
+
+
+_LISTS = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
+
+
+def _siblings(root: Path, folder: str, names: dict[str, str]) -> set[str]:
+    """The workspace members a package uses, in any of its four lists: by name, or by a path into its folder."""
+    data, found = manifest(root, folder), set()
+    for key in _LISTS:
+        for name, spec in _table(data, key).items():
+            text = spec if isinstance(spec, str) else ""
+            if path := re.fullmatch(r"(?:file|link|workspace):(\.{1,2}/.*)", text):
+                target = posixpath.normpath(posixpath.join(folder, path[1]))
+                found |= {target} & set(names.values())
+            elif alias := re.fullmatch(r"workspace:(@?[^@]+)@.*", text):
+                found |= {names[alias[1]]} if alias[1] in names else set()
+            elif name in names and not re.match(r"(?:npm|git|https?|github|file|link)[:+]", text):
+                found.add(names[name])
+    return found - {folder}
+
+
+def build_order(root: Path, workspace: str, targets: Iterable[str], files: Iterable[str]) -> tuple[list[str], bool]:
+    """(folders, whether some use each other): the members `targets` use, directly or through another, each after the
+    ones it uses itself. A lone target is never among them. Those that use each other come in the order of their
+    folders."""
+    members, targets = workspace_members(root, workspace, files), list(targets)
+    names: dict[str, str] = {}
+    for member in members:
+        name = manifest(root, member).get("name")
+        if isinstance(name, str):
+            names.setdefault(name, member)
+        names.setdefault(f"./{member}", member)  # one without a name can still be used by its path
+    uses = {folder: _siblings(root, folder, names) for folder in {*members, *targets}}
+    alone = set(targets) if len(targets) == 1 else set()
+
+    def reach(folder: str, among: set[str]) -> set[str]:
+        found: set[str] = set()
+        waiting = [folder]
+        while waiting:
+            new = (uses[waiting.pop()] & among) - found
+            found |= new
+            waiting += new
+        return found
+
+    waiting = set().union(*(reach(target, set(members)) for target in targets)) - alone
+    ordered: list[str] = []
+    circular = False
+    while waiting:
+        # the next is one whose remaining ones all lead back to it: none, unless some use each other
+        after = {folder: reach(folder, waiting) for folder in sorted(waiting)}
+        folder = next(f for f, more in after.items() if all(f in after[other] for other in more - {f}))
+        circular = circular or bool(after[folder])
+        ordered.append(folder)
+        waiting.discard(folder)
+    return ordered, circular
 
 
 # --- the package manager (change A.4) --------------------------------------------------------------------------
@@ -219,8 +442,9 @@ def _unsupported(folder: str, name: str) -> str:
 
 def manager(root: Path, folder: str, files: Iterable[str]) -> tuple[str | None, str]:
     """(npm or pnpm, ""), or (None, why CI can't run the project). `files`: the repository's listing, so a lock file
-    git ignores doesn't count."""
+    git ignores doesn't count. A workspace member's is its workspace's, which installs them all."""
     present = set(files)
+    folder = workspace_of(root, folder) or folder
     named = _named_manager(manifest(root, folder))
     if named is not None:
         return (named, "") if named in MANAGERS else (None, _unsupported(folder, named))
@@ -311,13 +535,20 @@ def lines_allowed(declared: str) -> tuple[str, ...] | None:
     return tuple(line for line in NODE_LINES if fits(line)) or tuple(line for line in _ENDED_LINES if fits(line))[:1]
 
 
-def _versions(root: Path, folder: str, data: dict[str, Any], present: set[str]) -> tuple[tuple[str, ...], str, str]:
-    """(lines, file, note): the file that names one version, else the lines `engines.node` allows, else the pin."""
-    for name in NODE_FILES:
-        path = _join(folder, name)
-        if path in present and _text(root / path).strip():
-            return (), path, ""
+def _versions(
+    root: Path, folder: str, data: dict[str, Any], present: set[str], workspace: str = ""
+) -> tuple[tuple[str, ...], str, str]:
+    """(lines, file, note): the file that names one version, else the lines `engines.node` allows, else the pin. The
+    project's own come first, then its workspace's."""
     declared = _table(data, "engines").get("node")
+    for place in (folder, workspace) if workspace else (folder,):
+        for name in NODE_FILES:
+            path = _join(place, name)
+            if path in present and _text(root / path).strip():
+                return (), path, ""
+        if isinstance(declared, str) and declared.strip():
+            break  # its own range, before its workspace's file
+        declared = _table(manifest(root, place), "engines").get("node")
     if not isinstance(declared, str) or not declared.strip():
         return (NODE_PIN,), "", ""
     found = lines_allowed(declared)
@@ -377,6 +608,24 @@ def configured(root: Path, folder: str, tool: str, data: dict[str, Any]) -> bool
     return any((root / place / name).is_file() for place in folders for name in CONFIGS[tool])
 
 
+def _members_script(root: Path, members: Iterable[str], kind: str) -> tuple[str, list[str]]:
+    """(the check, notes): the kind's script run in each workspace member that has it, all at once."""
+    notes = []
+    for name in SCRIPTS[kind]:
+        having = [member for member in members if name in scripts(manifest(root, member))]
+        if name == "test":
+            dead = [member for member in having if not test_script(manifest(root, member))]
+            if dead and len(dead) < len(having):
+                notes.append(f"{', '.join(dead)}: npm's placeholder test script fails the test job: remove it")
+            having = [] if len(dead) == len(having) else having
+        changing = [m for m in having if changes_files(_expanded(manifest(root, m), name)) and name != "test"]
+        if changing:
+            notes.append(f"the {name} script of {', '.join(changing)} changes files, so CI doesn't run the members'")
+        elif having:
+            return f"members:{name}", notes
+    return "", notes
+
+
 def _script(data: dict[str, Any], kind: str) -> tuple[str, list[str]]:
     """(the check, notes): the first of the kind's scripts that only checks."""
     notes = []
@@ -389,24 +638,38 @@ def _script(data: dict[str, Any], kind: str) -> tuple[str, list[str]]:
     return "", notes
 
 
-def choose_checks(root: Path, folder: str) -> tuple[list[str], list[str]]:
-    """(checks, notes): what the jobs run, from CHECKS in order: the project's own script for each kind, else the tool
-    it has."""
-    data = manifest(root, folder)
-    has = packages(data)
+def choose_checks(root: Path, folder: str, members: Iterable[str] = ()) -> tuple[list[str], list[str]]:
+    """(checks, notes): what the jobs run, from CHECKS in order: the project's own script for each kind, else its
+    workspace `members`' scripts, else the tool it has. A member has its workspace's tools too: they are installed
+    together, and its commands find them (change C.4)."""
+    data, members = manifest(root, folder), list(members)
+    has = packages(data) | packages(manifest(root, workspace_of(root, folder) or folder))
     biome = BIOME_PACKAGE in has and configured(root, folder, "biome", data)
-    found = {"test": "script:test"}  # with no test and no runner it fails, as pytest does (review P14-D03)
-    if not test_script(data):
-        found["test"] = next((f"tool:{name}" for name in ("vitest", "jest") if name in has), "script:test")
+    notes: list[str] = []
+    found: dict[str, str] = {}
 
-    found["lint"], notes = _script(data, "lint")
-    linted = _expanded(data, "lint") if found["lint"] else ""
+    def script(kind: str) -> str:
+        own, said = _script(data, kind)
+        theirs, more = ("", []) if own else _members_script(root, members, kind)
+        notes.extend([*said, *more])
+        return own or theirs
+
+    if test_script(data):
+        found["test"] = "script:test"
+    else:
+        theirs, said = _members_script(root, members, "test")
+        notes += said
+        tool = next((f"tool:{name}" for name in ("vitest", "jest") if name in has), "")
+        # with no test and no runner it fails, as pytest does (review P14-D03)
+        found["test"] = theirs or tool or "script:test"
+
+    found["lint"] = script("lint")
+    linted = _expanded(data, "lint") if found["lint"] == "script:lint" else ""
     if not found["lint"]:
         eslint = "eslint" in has and configured(root, folder, "eslint", data)
         found["lint"] = "tool:biome-lint" if biome else "tool:eslint" if eslint else PINNED_BIOME
 
-    found["format"], said = _script(data, "format")
-    notes += said
+    found["format"] = script("format")
     if not found["format"]:
         prettier = "prettier" in has and configured(root, folder, "prettier", data)
         if biome and not re.search(r"\bbiome\s+(?:check|ci|format)\b", linted):
@@ -414,8 +677,7 @@ def choose_checks(root: Path, folder: str) -> tuple[list[str], list[str]]:
         elif not biome and prettier and "prettier" not in linted:
             found["format"] = "tool:prettier"
 
-    found["types"], said = _script(data, "types")
-    notes += said
+    found["types"] = script("types")
     if not found["types"] and (root / folder / "tsconfig.json").is_file():
         other = next((name for name in OTHER_TYPECHECKS if name in has), None)
         if other:
@@ -426,11 +688,76 @@ def choose_checks(root: Path, folder: str) -> tuple[list[str], list[str]]:
             settings = read_jsonc(_text(root / folder / "tsconfig.json"))
             references = isinstance(settings, dict) and settings.get("references")
             found["types"] = "tool:tsc-build" if references else "tool:tsc"
+    elif not found["types"] and any((root / member / "tsconfig.json").is_file() for member in members):
+        notes.append("its members' types aren't checked: a typecheck script in them, or at the workspace's root, "
+                     "would have CI check them")  # fmt: skip
     return [found[kind] for kind in KINDS if found[kind]], notes
 
 
-def read(root: Path, folder: str, files: Iterable[str]) -> Found:
-    """The Node project in `folder` ("." for the root), from disk. `files`: the repository's listing."""
+def tested(root: Path, member: str, files: Iterable[str]) -> bool:
+    """Whether an unlisted workspace member's tests can run: a test script, or test files and a runner it finds."""
+    data = manifest(root, member)
+    if test_script(data):
+        return True
+    has = packages(data) | packages(manifest(root, workspace_of(root, member) or member))
+    return bool(has & {"vitest", "jest"}) and has_tests(files, member)
+
+
+def _member_checks(
+    root: Path, members: list[str], files: list[str]
+) -> tuple[tuple[tuple[str, tuple[str, ...]], ...], list[str]]:
+    """(each unlisted member with its checks, notes) for the jobs of a workspace with listed members (change C.6). One
+    with nothing to test has no test step, unless none has: the first one's `npm test` then fails."""
+    found, notes = [], []
+    with_tests = {member for member in members if tested(root, member, files)}
+    for member in members:
+        checks, said = choose_checks(root, member)
+        notes += [f"{member}: {note}" for note in said]
+        if member not in with_tests:
+            checks = [check for check in checks if CHECKS[check] != "test"]
+            if not with_tests and member == members[0]:
+                checks = ["script:test", *checks]
+        found.append((member, tuple(checks)))
+    if without := [member for member in members if member not in with_tests]:
+        notes.append(untested_note(without, bool(with_tests)))
+    return tuple(found), notes
+
+
+def untested_note(members: list[str], others: bool) -> str:
+    """The workspace members the jobs test nothing of, said by init and check alike."""
+    names = ", ".join(members)
+    if others:
+        return f"no tests in {names}: its jobs test the other members only"
+    return (f"no tests in {names}: the test job fails until one has a test script, or is recorded under [projects] "
+            "not_covered in .swerepo.toml")  # fmt: skip
+
+
+_BUILDS_ITSELF = re.compile(r"\b(?:turbo|nx|lerna|lage|wireit|build)\b")
+
+
+def _needs_builds(data: dict[str, Any], checks: Iterable[str]) -> bool:
+    """Whether a workspace's own checks need its packages built first: those that aren't a script of the root's which
+    builds them (`turbo run test`), and that read code beyond one file."""
+    for check in checks:
+        if check == PINNED_BIOME or CHECKS[check] == "format":
+            continue
+        if not (check.startswith("script:") and _BUILDS_ITSELF.search(_expanded(data, check.removeprefix("script:")))):
+            return True
+    return False
+
+
+def valid_member(folder: str) -> bool:
+    """A workspace member's folder SWERepo can write into a workflow and a command: plain names, `@scope/` included."""
+    plain = re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/@-]*", folder)
+    return bool(plain) and all(part not in ("", ".", "..") for part in folder.split("/"))
+
+
+def read(
+    root: Path, folder: str, files: Iterable[str], listed: Iterable[str] = (), skipped: Iterable[str] = ()
+) -> Found:
+    """The Node project in `folder` ("." for the root), from disk. `files`: the repository's listing; `listed` and
+    `skipped`: the projects `--projects` lists, and those recorded as not covered, for a workspace's own jobs."""
+    files, listed = list(files), list(listed)
     present = set(files)
     chosen, problem = manager(root, folder, present)
     if chosen is None:
@@ -438,11 +765,38 @@ def read(root: Path, folder: str, files: Iterable[str]) -> Found:
     data = manifest(root, folder)
     if not data and _text(root / folder / MANIFEST).strip() != "{}":
         return Found(None, f"{_join(folder, MANIFEST)} can't be read as JSON, so its project gets no jobs")
-    lines, file, note = _versions(root, folder, data, present)
-    checks, notes = choose_checks(root, folder)
+    workspace = workspace_of(root, folder) or ""
+    lines, file, note = _versions(root, folder, data, present, workspace)
+    notes = [note] if note else []
+    if patterns(root, folder) is None:
+        where = PNPM_WORKSPACE if _uses_pnpm(root, folder) else "package.json's workspaces"
+        notes.append(f"can't read the members {where} lists, so CI runs only the root's own checks")
+    inside = workspace_members(root, folder, files)
+    checks: list[str] = []
+    members: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    if set(inside) & set(listed):
+        left = _left(root, folder, listed, files, skipped)
+        odd = [member for member in left if not valid_member(member)]
+        if odd:
+            notes.append(f"can't write {', '.join(odd)} into a workflow: a folder's name needs plain letters")
+        left = [member for member in left if member not in odd]
+        members, said = _member_checks(root, left, files)
+        targets = left
+    else:
+        checks, said = choose_checks(root, folder, inside)
+        targets = [folder] if workspace else inside if _needs_builds(data, checks) else []
+    notes += said
+    builds, circular = build_order(root, workspace or folder, targets, files) if targets else ([], False)
+    if circular:
+        notes.append("packages of its workspace use each other, so CI builds those in the order of their folders")
+    if odd := [member for member in builds if not valid_member(member)]:
+        notes.append(f"can't write {', '.join(odd)} into a workflow, so CI doesn't build it first")
     # npm itself prefers a shrinkwrap when there are both
-    locks = [name for name in reversed(LOCKS) if LOCKS[name] == chosen and _join(folder, name) in present]
-    return Found(chosen, "", lines, file, locks[0] if locks else "", tuple(checks), (*([note] if note else []), *notes))
+    locks = [name for name in reversed(LOCKS) if LOCKS[name] == chosen and _join(workspace or folder, name) in present]
+    return Found(
+        chosen, "", lines, file, locks[0] if locks else "", tuple(checks), tuple(notes), workspace,
+        tuple(member for member in builds if member not in odd), members,
+    )  # fmt: skip
 
 
 def new_notes(root: Path, folder: str, found: Found, files: Iterable[str], ignore: Iterable[str] = ()) -> list[str]:
@@ -451,7 +805,15 @@ def new_notes(root: Path, folder: str, found: Found, files: Iterable[str], ignor
     notes = [f"{where}{note}" for note in found.notes]
     if not found.lock:
         name = "pnpm-lock.yaml" if found.manager == "pnpm" else "package-lock.json"
-        notes.append(f"{where}no lock file: commit {name}, so CI installs the versions you do")
+        at = f" at {'the root' if found.workspace == '.' else found.workspace + '/'}" if found.workspace else ""
+        notes.append(f"{where}no lock file: commit {name}{at}, so CI installs the versions you do")
+    if found.members:
+        names = ", ".join(member for member, _ in found.members)
+        notes.append(f"{where}the workspace's own scripts and tools are left out, since they would run the listed "
+                     f"projects' checks again: its jobs check {names}, each in its folder")  # fmt: skip
+        if own_sources(files, folder):
+            notes.append(f"{where}the code beside the workspace's packages gets no jobs: move it into a package")
+        return notes
     data = manifest(root, folder)
     if "script:test" in found.checks and not test_script(data):
         notes.append(f"{where}no test command: its test job fails until package.json has a test script, or vitest or "
@@ -538,6 +900,9 @@ def command(token: str, manager: str) -> str:
     if token.startswith("script:"):
         name = token.removeprefix("script:")
         return f"{manager} test" if name == "test" else f"{manager} run {name}"
+    if token.startswith("members:"):  # a member without the script would fail the run, but for --if-present
+        name = token.removeprefix("members:")
+        return f"pnpm -r run --if-present {name}" if manager == "pnpm" else f"npm run {name} --workspaces --if-present"
     if token == PINNED_BIOME:
         return f"npx --yes {BIOME_PACKAGE}@{BIOME_PIN} lint"
     return f"{'pnpm exec' if manager == 'pnpm' else 'npx --no-install'} {TOOLS[token][1]}"
@@ -547,6 +912,20 @@ def install(manager: str, locked: bool) -> str:
     if manager == "pnpm":
         return "pnpm install --frozen-lockfile" if locked else "pnpm install --no-frozen-lockfile"
     return "npm ci" if locked else "npm install"
+
+
+def build(manager: str) -> str:
+    """Builds the package of the folder it runs in, when it has a `build` script."""
+    return "pnpm run --if-present build" if manager == "pnpm" else "npm run build --if-present"
+
+
+def valid_checks(checks: Any, *, tests: bool = True) -> bool:
+    """Whether recorded checks are ones standard 1 writes: from CHECKS, one of each kind at most, in order, with a
+    linter and, but for a workspace's untested member, tests."""
+    if not isinstance(checks, list) or not all(isinstance(check, str) and check in CHECKS for check in checks):
+        return False
+    kinds = [CHECKS[check] for check in checks]
+    return kinds == [kind for kind in KINDS if kind in kinds] and {"lint", *(["test"] if tests else [])} <= set(kinds)
 
 
 def valid_node_file(path: str) -> bool:

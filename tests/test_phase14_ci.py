@@ -120,7 +120,7 @@ def test_types_and_a_missing_linter_never_fail_an_existing_codebase():
 
 
 def test_the_pins_in_the_templates_are_the_ones_the_commands_name():
-    text = STORE.get("ci/steps-node-lint-gradual@8").render({})
+    text = STORE.get("ci/steps-node-lint-gradual@8").render({"where": ""})
     assert f"{node.BIOME_PACKAGE}@{node.BIOME_PIN} lint" in text
 
 
@@ -228,6 +228,6 @@ def test_a_record_swerepo_wouldnt_write_is_refused(changed):
 
 def test_agents_md_lists_the_commands_ci_runs():
     runs = ci.stack_runs(_node(lint="gradual", checks=["tool:vitest", node.PINNED_BIOME, "tool:tsc"]))
-    assert runs["install"] == ["npm ci"] and runs["test"] == ["npx --no-install vitest run"]
-    assert runs["lint"][0].endswith("lint <changed files>")  # a placeholder: "What's left" never runs it as written
-    assert runs["lint"][1:] == ["npx --no-install tsc --noEmit"]
+    assert runs["install"] == ["(cd web && npm ci)"] and runs["test"] == ["(cd web && npx --no-install vitest run)"]
+    assert runs["lint"][0].endswith("lint <changed files>)")  # a placeholder: "What's left" never runs it as written
+    assert runs["lint"][1:] == ["(cd web && npx --no-install tsc --noEmit)"]

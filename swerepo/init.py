@@ -292,7 +292,7 @@ def check_chart_places(root: Path, started: dict[str, tuple[str, str | None]], c
     except StateError:
         return  # the plan made before anything starts says it
     files = detect(root).files
-    deployable = deploy.projects(root, listed, shared, files)
+    deployable = deploy.projects(root, listed, shared, files, state.projects_not_covered if state else [])
     repository = _project_name(root)
     if "." in started:
         name, module = started["."]
@@ -443,11 +443,7 @@ def _project_commands(
         if not ci.valid_folder(folder):
             continue
         if folder in (stack_projects or {}):  # the other stacks: where their jobs run
-            project = (stack_projects or {})[folder]
-            where = project.workdir
-            runs = ci.stack_runs(project)
-            own[folder] = {kind: [run if where == "." else f"(cd {where} && {run})" for run in runs[kind]]
-                           for kind in _KINDS}  # fmt: skip
+            own[folder] = ci.stack_runs((stack_projects or {})[folder])
             continue
         install, _ = ci.install_command(root, folder)
         if install is None or not install.startswith("uv sync"):
@@ -532,6 +528,11 @@ class _Context:
             return read_exact(self.root / path, errors="surrogateescape")
         except OSError as error:  # the reason only: the error's own text names the absolute path
             raise InitError(f"{path}: can't read it ({error.strerror or type(error).__name__})") from error
+
+    @property
+    def not_covered(self) -> list[str]:
+        """The projects recorded under `[projects] not_covered`."""
+        return self.state.projects_not_covered if self.state else []
 
 
 def _managed_file(
@@ -952,7 +953,7 @@ TELEMETRY_LANGUAGES = {
 def _telemetry_names(ctx: _Context) -> dict[str, str]:
     """Each project's `OTEL_SERVICE_NAME`, the same in `docs/OBSERVABILITY.md` and in its chart (review P13-D07)."""
     projects = [p for p in ctx.listed if p not in ctx.shared]
-    if deploy.root_is_project(ctx.root, ctx.listed, ctx.detection.files):
+    if deploy.root_is_project(ctx.root, ctx.listed, ctx.detection.files, ctx.not_covered):
         projects.insert(0, ".")
     return standard.telemetry_names(ctx.values["project"], projects)
 
@@ -1003,7 +1004,7 @@ def _services(ctx: _Context, services: list[str]) -> str:
         found = _project_spec(ctx, project)
         lines.append(f"- [`{project}`]({project}/{found.path or specs.DEFAULT}): (what it does, in one line)")
     for project in ctx.detection.projects:
-        member = project.kind == "rust" and ci.cargo_workspace(ctx.root, project.path)  # its workspace's (P12-D10)
+        member = ci.workspace_member(ctx.root, project)  # its workspace's (P12-D10)
         if project.path in (".", *services, *ctx.shared) or project.kind == "python" or member:
             continue
         lines.append(f"- `{project.path}` ({project.kind}): (what it does, in one line)")
@@ -1150,10 +1151,10 @@ def _service_wording(on: bool, spec: str) -> dict[str, str]:
     }  # fmt: skip
 
 
-def _several_projects(root: Path, detection: Detection, listed: list[str]) -> bool:
+def _several_projects(root: Path, detection: Detection, listed: list[str], skipped: list[str]) -> bool:
     """Whether the repository has two or more projects: the listed ones, and the root when it holds one, never only a
     workspace's manifest (review P13-D08, P13-D15, P13-F04)."""
-    return len(listed) + deploy.root_is_project(root, listed, detection.files) > 1
+    return len(listed) + deploy.root_is_project(root, listed, detection.files, skipped) > 1
 
 
 def _design_wording(several: bool, spec: str, observability: bool) -> dict[str, str]:
@@ -1181,7 +1182,11 @@ def _offers(ctx: _Context, components: list[str], skip: list[str], observability
     if "docs" in components and observability is None and (state is None or state.observability is None):
         offers.append("--observability")
     decided = "deploy" in [*components, *skip] or (state is not None and bool(state.charts or state.not_deployed))
-    if not decided and "ci" in components and deploy.projects(ctx.root, ctx.listed, ctx.shared, ctx.detection.files):
+    if (
+        not decided
+        and "ci" in components
+        and deploy.projects(ctx.root, ctx.listed, ctx.shared, ctx.detection.files, ctx.not_covered)
+    ):
         offers.append("--deploy")
     return offers
 
@@ -1526,7 +1531,9 @@ def _stack_lint(ctx: _Context, folder: str, stack: str) -> str:
     """A Go, Rust or Node project's lint when nothing is recorded: gradual on an existing codebase that configures no
     linter (Node: or whose types have no script), so it isn't red on day one (`inv_197d9002`'s principle); strict
     otherwise (ADR-20261208-4d3b)."""
-    configured = ci.stack_lint_configured(ctx.root, folder, stack)
+    configured = ci.stack_lint_configured(
+        ctx.root, folder, stack, listed=ctx.listed, files=ctx.detection.files, skipped=ctx.not_covered
+    )
     return "gradual" if not configured and _existing_codebase(ctx) else "strict"
 
 
@@ -1537,15 +1544,16 @@ def _gradual_note(ctx: _Context, project: ci.Project) -> str:
     """How a project of another stack on the gradual lint moves to the strict one, said once when its jobs are
     written."""
     folder, stack = project.folder, project.stack
+    checks = {check for _, check in ci.node_steps(project)["lint"]} if stack == "node" else set()
     where = "[values]" if folder == "." else f'[projects.inputs."{folder}"]'
     what = "golangci-lint and gofmt check only what each change touches" if stack == "go" else (
         "cargo fmt and clippy only warn")  # fmt: skip
     subject = "this codebase" if folder == "." else f"{folder}/"
     if stack == "node":
         parts = []
-        if node.PINNED_BIOME in project.checks:
+        if node.PINNED_BIOME in checks:
             parts.append("has no linter, so biome checks only the files each change touches")
-        if set(node.TYPE_TOOLS) & set(project.checks):
+        if set(node.TYPE_TOOLS) & checks:
             parts.append("has no typecheck script, so tsc only warns")
         return (f'lint: {subject} {" and ".join(parts)}; once it is clean, set lint = "strict" under {where} in '
                 ".swerepo.toml and run swerepo update --only ci,agents")  # fmt: skip
@@ -1562,15 +1570,16 @@ def _stack_project(
     out, Node's versions and checks) is read again on `update` or when the listed projects change, and kept as recorded
     otherwise, as a Python project's are. None, with the reason, for a Node project CI can't run."""
     keep = recorded is not None and recorded.stack == stack
-    found = node.read(ctx.root, folder, ctx.detection.files) if stack == "node" else None
+    found = node.read(ctx.root, folder, ctx.detection.files, listed, ctx.not_covered) if stack == "node" else None
     if found is not None and found.manager is None and not (keep and not (ctx.update or ctx.projects_changed)):
         return [Action("ci", NOTE, None, found.problem)], None
     lint = recorded.lint if keep and recorded is not None else _stack_lint(ctx, folder, stack)
-    fresh = ci.stack_project(ctx.root, folder, stack, lint, listed=listed, files=ctx.detection.files)
+    files = ctx.detection.files
+    fresh = ci.stack_project(ctx.root, folder, stack, lint, listed=listed, files=files, skipped=ctx.not_covered)
     if keep and recorded is not None and not (ctx.update or ctx.projects_changed):
         return [], recorded
     notes = [_gradual_note(ctx, fresh)] if not keep and lint == "gradual" else []
-    if found is not None and not keep:
+    if found is not None and (not keep or (recorded is not None and fresh.members and not recorded.members)):
         notes += node.new_notes(ctx.root, folder, found, ctx.detection.files, listed)
     return [Action("ci", NOTE, None, note) for note in notes], fresh
 
@@ -1603,15 +1612,10 @@ def _listed_projects(ctx: _Context, projects: list[str] | None) -> list[str]:
             raise UsageError(f"--projects: {folder}/Cargo.toml names no package, so its jobs can't pick it with -p")
         if folder not in checked:
             checked.append(folder)
-    for folder in checked:  # review P12-D24 point 2: a virtual workspace whose members are all listed has no work
-        files = ctx.detection.files
-        rust = ci.stack_of(ctx.root, folder) == "rust"
-        if (
-            rust
-            and ci.cargo_members(ctx.root, folder, files)
-            and not ci.cargo_has_own_work(ctx.root, folder, checked, files)
-        ):
-            raise UsageError(f"--projects: {folder} is a Cargo workspace whose members are all listed, so they "
+    for folder in checked:  # review P12-D24 point 2, P14-D12: with its members all listed, a workspace has no work
+        kind = ci.workspace_kind(ctx.root, folder, checked, ctx.detection.files)
+        if kind is not None:
+            raise UsageError(f"--projects: {folder} is a {kind} workspace whose members are all listed, so they "
                              f"cover it: leave {folder} out")  # fmt: skip
     jobs = [ci.Project(f, "", []).job for f in checked]
     if len(set(jobs)) != len(jobs):
@@ -1631,8 +1635,10 @@ def _coverage_notes(ctx: _Context, listed: list[str]) -> list[Action]:
     for project in ctx.detection.projects:
         if project.path == "." or project.path in listed or project.path in skipped:
             continue
-        if project.kind == "rust" and ci.cargo_workspace(ctx.root, project.path):  # its workspace's jobs (P12-D10)
+        if ci.workspace_member(ctx.root, project):  # its workspace's jobs (P12-D10)
             continue
+        if ci.workspace_kind(ctx.root, project.path, listed, ctx.detection.files) not in (None, "Cargo"):
+            continue  # its members are all listed (review P14-D12)
         if ci.KIND_STACKS.get(project.kind) == "node" and not ci.coverable(ctx.root, project, ctx.detection.files):
             notes.append(Action("ci", NOTE, None, node.manager(ctx.root, project.path, ctx.detection.files)[1]))
             continue
@@ -1760,16 +1766,21 @@ def _root_other(ctx: _Context, install: str | None, listed: list[str]) -> tuple[
         notes.append(Action("ci", NOTE, None, "the root's Cargo workspace gets no jobs of its own: each of its "
                                               "members is listed, with jobs of its own"))  # fmt: skip
         return None, notes
+    if stack == "node" and not node.has_own_work(ctx.root, ".", listed, files, ctx.not_covered):
+        notes.append(Action("ci", NOTE, None, "the root's workspace gets no jobs of its own: each of its members with "
+                                              "code is listed, with jobs of its own"))  # fmt: skip
+        return None, notes
     recorded = _recorded(ctx, standard.CI_WORKFLOW, "lint")
     lint = str(recorded) if recorded in ci.STACK_LINT else _stack_lint(ctx, ".", stack)
     if stack == "node":
-        found = node.read(ctx.root, ".", files)
+        found = node.read(ctx.root, ".", files, listed, ctx.not_covered)
         if found.manager is None:
             return None, [*notes, Action("ci", NOTE, None, found.problem)]
-        if standard.CI_WORKFLOW not in (ctx.state.files() if ctx.state else {}):
+        fresh = standard.CI_WORKFLOW not in (ctx.state.files() if ctx.state else {})
+        if fresh or (ctx.projects_changed and found.members):  # listing a member leaves the root's own scripts out
             said = node.new_notes(ctx.root, ".", found, files, listed)
             notes += [Action("ci", NOTE, None, note) for note in said]
-    project = ci.stack_project(ctx.root, ".", stack, lint, listed=listed, files=files)
+    project = ci.stack_project(ctx.root, ".", stack, lint, listed=listed, files=files, skipped=ctx.not_covered)
     return project, notes
 
 
@@ -1950,9 +1961,7 @@ def _ci(
         note = f"leave SWERepo's and SeamSpec's JSON files out of biome: add {names} to files.includes in biome.json"
         actions.append(Action(c, NOTE, None, f"{note}, or CI's format check fails on them"))
         before.append(f'{note} (with "**" first, if it has no files.includes)')
-    if (workflow.verb == CREATE and root_other is not None and root_other.stack == "node"
-          and not node.passes_without_tests(node.manifest(ctx.root))
-          and not node.has_tests(ctx.detection.files, ignore=ctx.listed)):  # fmt: skip
+    if workflow.verb == CREATE and root_other is not None and _node_untested(ctx, root_other):
         before.append("write a first test: the test job fails until there is one")
     others = [w.path for w in ctx.detection.workflows if w.path != standard.CI_WORKFLOW]
     if workflow.verb == CREATE:  # the gap PR #9 found (ADR-20261123-4e40 point 8)
@@ -1963,6 +1972,16 @@ def _ci(
         actions.append(Action(c, NOTE, None, note))
     actions += _coverage_notes(ctx, listed)
     return _CiResult(actions, inputs, workflow.verb in WRITTEN, before)
+
+
+def _node_untested(ctx: _Context, project: ci.Project) -> bool:
+    """Whether the root's Node project's test job fails until somebody writes a test."""
+    if project.stack != "node":
+        return False
+    files = ctx.detection.files
+    if project.members:
+        return not any(node.tested(ctx.root, ci.NodeMember.from_line(m).folder, files) for m in project.members)
+    return not node.passes_without_tests(node.manifest(ctx.root)) and not node.has_tests(files, ignore=ctx.listed)
 
 
 def _ci_pin_only(ctx: _Context) -> _CiResult | None:
@@ -3342,7 +3361,7 @@ def _deploy_choice(
     With an answer given, the rest are recorded as not deployed, unless one has a chart nobody named; `alone`: the
     answer is only about the projects it names (`add service`), and the rest stay as they are."""
     c, state = "deploy", ctx.state
-    deployable = deploy.projects(ctx.root, ctx.listed, ctx.shared, ctx.detection.files)
+    deployable = deploy.projects(ctx.root, ctx.listed, ctx.shared, ctx.detection.files, ctx.not_covered)
     for project in charts or {}:
         if project in ctx.shared:
             raise UsageError(f"--charts: {project} is a shared package, which its services deploy with them")
@@ -3551,7 +3570,7 @@ def _hygiene_applies(ctx: _Context, plan: Plan, name: str, adr_dir: str) -> bool
     if name in subject and subject[name] in created:
         return True
     if name == "service-boundaries":  # Phase 13's two as this run leaves things, not as the files are now
-        return ssc.boundaries_hold(ctx.root, ctx.listed, ctx.shared, ctx.detection.files)
+        return ssc.boundaries_hold(ctx.root, ctx.listed, ctx.shared, ctx.detection.files, ctx.not_covered)
     if name == "charts":
         ours = next((a for a in plan.actions if a.path == standard.CI_WORKFLOW and a.content is not None), None)
         workflow = (
@@ -3816,7 +3835,7 @@ def make_plan(
                               _stack_projects(ctx))  # fmt: skip
     computed.update(branches.wording(ctx.default_branch, ctx.protected))  # every render has them (P9-D05 point 1)
     computed.update(_service_wording(docs_on, found_spec.name))  # review P10-D, change A.5
-    several = _several_projects(root, detection, ctx.listed)
+    several = _several_projects(root, detection, ctx.listed, ctx.not_covered)
     computed.update(_design_wording(several, found_spec.name, ctx.observability))  # P13-D, change A
     computed["runbooks"] = ", ".join(f"`{Path(runbook).name}`" for runbook in standard.runbooks(ctx.observability))
     chosen_deploy = (
@@ -3827,7 +3846,7 @@ def make_plan(
     if chosen_deploy is not None:
         ctx.undecided = chosen_deploy.undecided
     elif recorded_charts and state is not None:
-        projects_now = deploy.projects(ctx.root, ctx.listed, ctx.shared, ctx.detection.files)
+        projects_now = deploy.projects(ctx.root, ctx.listed, ctx.shared, ctx.detection.files, ctx.not_covered)
         ctx.undecided = [p for p in projects_now if p not in recorded_charts and p not in state.not_deployed]
     ctx.charts_changed = deploy.commands(ctx.charts) != deploy.commands(recorded_charts)
     computed["commands"] = with_charts(computed["commands"], ctx.charts)

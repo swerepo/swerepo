@@ -1,7 +1,7 @@
       # No linter of the project's own (spec §6.3): biome's lint rules, on the files this change touched only, so existing
       # code isn't flagged all at once. Never its formatter, which would rewrite whole files.
       - name: biome lint on the changed files
-        env:
+@@where@@        env:
           EVENT: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
           BEFORE: ${{ github.event.before }}

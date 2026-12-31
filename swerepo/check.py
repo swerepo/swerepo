@@ -34,7 +34,7 @@ from swerepo import seamspec_component as ssc
 from swerepo import spec as specs
 from swerepo.blocks import file_fingerprint, inside
 from swerepo.commands import uv_run_tools
-from swerepo.detect import Detection, detect
+from swerepo.detect import Detection, ProjectRoot, detect
 from swerepo.fingerprint import HASH, HTML, BlockError, comment_style, find_block, fingerprint
 from swerepo.render import TemplateError, TemplateStore, parse_id
 from swerepo.state import COMPONENTS, FILE_NAME, OPT_IN, Chart, Record, State, StateError
@@ -661,16 +661,12 @@ def _ci_fix(ctx: Context) -> str:
 
 def _root_stack(ctx: Context) -> str | None:
     """The stack of the root's own jobs, as `init` gives them; None without one."""
-    return ci.root_stack(ctx.root, ctx.state.projects_listed if ctx.state else [], ctx.detection.files)
-
-
-def _member(ctx: Context, path: str) -> bool:
-    """A Cargo workspace's member crate: its workspace's jobs cover it unless it is listed (review P12-D10)."""
-    return ci.cargo_workspace(ctx.root, path) is not None
+    listed, skipped = (ctx.state.projects_listed, ctx.state.projects_not_covered) if ctx.state else ([], [])
+    return ci.root_stack(ctx.root, listed, ctx.detection.files, skipped)
 
 
 def _covered_below(ctx: Context, skipped: list[str] | tuple[str, ...] = ()) -> list[str]:
-    """The projects below the root that `--projects` can list, a Cargo member left out."""
+    """The projects below the root that `--projects` can list, a workspace's members left out."""
     return [p.path for p in ctx.detection.projects
             if p.path not in (".", *skipped) and ci.coverable(ctx.root, p, ctx.detection.files)]  # fmt: skip
 
@@ -780,6 +776,7 @@ def _ci(ctx: Context) -> list[Finding]:
         found.extend(_rust_toolchains(ctx))
         files = list(ctx.detection.files)
         listed = ctx.state.projects_listed if ctx.state else []  # the root's pytest leaves them out (P10-T05)
+        found.extend(_node_workspaces(ctx))
         if root_jobs and stack == "node":
             found.extend(_node_tests(ctx, ".", listed))
         elif root_jobs and stack in ("go", "rust"):  # Go's and Rust's test commands pass with none (P12-D07 point 4)
@@ -965,25 +962,75 @@ def job_blocks(text: str) -> dict[str, str]:
 
 
 def _node_tests(ctx: Context, folder: str, listed: list[str]) -> list[Finding]:
-    """A Node project without a test file: its test job fails, or tests nothing when its command passes with none."""
-    if node.has_tests(ctx.detection.files, folder, listed):
-        return []
+    """A Node project without a test file: its test job fails, or tests nothing when its command passes with none. A
+    workspace with listed members is its other members: each one nothing tests is named (review P14-D12)."""
+    files, item = ctx.detection.files, "ci.tests" if folder == "." else f"ci.tests.{folder}"
     where = "" if folder == "." else f"{folder}/: "
+    skipped = ctx.state.projects_not_covered if ctx.state else []
+    members = [member for member, _ in node.read(ctx.root, folder, files, listed, skipped).members]
+    if members:
+        without = [member for member in members if not node.tested(ctx.root, member, files)]
+        message = f"{where}{node.untested_note(without, len(without) < len(members))}"
+        return [_missing("ci", item, message, blocking=False)] if without else []
+    if node.has_tests(files, folder, listed):
+        return []
     message = f"{where}no tests yet: its test job fails until there is one"
     if node.passes_without_tests(node.manifest(ctx.root, folder)):
         message = f"{where}no tests yet: its test command passes with none, so CI tests nothing: write a real one"
-    item = "ci.tests" if folder == "." else f"ci.tests.{folder}"
     return [_missing("ci", item, message, None if folder == "." else folder, blocking=False)]
 
 
 def _node_linter(ctx: Context) -> Finding:
-    """What lints the root's Node project, as its jobs run it."""
-    checks = node.choose_checks(ctx.root, ".")[0]
-    used = next((check for check in checks if node.CHECKS[check] == "lint"), node.PINNED_BIOME)
-    if used == node.PINNED_BIOME:
-        return _ok("ci", "ci.linter", "linting: biome, at SWERepo's version (the project has no linter of its own)")
-    manager = node.manager(ctx.root, ".", ctx.detection.files)[0] or "npm"
-    return _ok("ci", "ci.linter", f"linting: {node.command(used, manager)}")
+    """What lints the root's Node project, or its workspace's members, as its jobs run it."""
+    listed, skipped = (ctx.state.projects_listed, ctx.state.projects_not_covered) if ctx.state else ([], [])
+    found = node.read(ctx.root, ".", ctx.detection.files, listed, skipped)
+    used: dict[str, list[str]] = {}  # each linter, with the folders it runs in
+    for folder, checks in [(".", found.checks), *found.members]:
+        for check in (check for check in checks if node.CHECKS[check] == "lint"):
+            own = check != node.PINNED_BIOME
+            run = node.command(check, found.manager or "npm") if own else "biome, at SWERepo's version"
+            used.setdefault(run, []).append(folder)
+    said = [run if folders == ["."] else f"{run} in {', '.join(folders)}" for run, folders in used.items()]
+    return _ok("ci", "ci.linter", f"linting: {'; '.join(said)}")
+
+
+def _node_workspaces(ctx: Context) -> list[Finding]:
+    """Each Node project's workspace, as recorded, still matches its files: the packages built before its checks, and
+    the members its jobs check (ADR-20261226-1e88, change C). Only while the workflow is SWERepo's."""
+    record = _ci_unchanged(ctx)
+    try:
+        inputs = rebuild.workflow_from(record.inputs) if record is not None and record.inputs is not None else None
+    except (ValueError, KeyError, TypeError, json.JSONDecodeError):
+        inputs = None
+    if inputs is None:
+        return []
+    listed = [p.folder for p in inputs.projects]
+    skipped = ctx.state.projects_not_covered if ctx.state else []
+    found = []
+    for project in ([inputs.root_other] if inputs.root_other else []) + inputs.projects:
+        if project.stack != "node" or not (ctx.root / project.folder / node.MANIFEST).is_file():
+            continue
+        now = ci.stack_project(ctx.root, project.folder, "node", project.lint, listed=listed,
+                               files=ctx.detection.files, skipped=skipped)  # fmt: skip
+        if not any((project.workspace, project.builds, project.members, now.workspace, now.builds, now.members)):
+            continue
+        item = "ci.node-workspace" if project.folder == "." else f"ci.node-workspace:{project.folder}"
+        where = "" if project.folder == "." else f"{project.folder}/: "
+        changed = []
+        if project.workspace != now.workspace:
+            changed.append("which workspace it is a member of")
+        if project.builds != now.builds:
+            changed.append(f"the packages to build first (now {', '.join(now.builds) or 'none'})")
+        if project.members != now.members:
+            names = ", ".join(ci.NodeMember.from_line(line).folder for line in now.members)
+            changed.append(f"the members its jobs check, or how (now {names or 'none'})")
+        if changed:
+            message = f"{where}swerepo-ci.yml is behind the workspace: {'; '.join(changed)} changed: swerepo update"
+            found.append(Finding("ci", item, OUTDATED, message, standard.CI_WORKFLOW))
+        else:
+            built = f"builds {', '.join(now.builds)} first" if now.builds else "no package to build first"
+            found.append(_ok("ci", item, f"{where}workspace: {built}", standard.CI_WORKFLOW))
+    return found
 
 
 def _python_matrix(ctx: Context, text: str, *, root: bool = True) -> list[Finding]:
@@ -1066,18 +1113,15 @@ def _projects_covered(ctx: Context, text: str, waiting: bool = False) -> list[Fi
     found: list[Finding] = []
     # every project root detection found, and every listed folder, also those it skips (`tools/`; P4-F06)
     found_here = [
-        p.path for p in ctx.detection.projects if p.path != "." and not (p.kind == "rust" and _member(ctx, p.path))
+        p.path for p in ctx.detection.projects if p.path != "." and not ci.workspace_member(ctx.root, p)
     ]  # its workspace covers it (P12-D10)
     folders = dict.fromkeys([*found_here, *listed])
     kinds = {p.path: p.kind for p in ctx.detection.projects}
     for folder in folders:
         item = f"ci.projects:{folder}"
-        if (
-            folder not in listed
-            and kinds.get(folder) == "rust"
-            and not ci.cargo_has_own_work(ctx.root, folder, listed, ctx.detection.files)
-        ):  # a virtual workspace whose members are all listed (review P12-D24)
-            found.append(_ok(c, item, f"{folder}/: each member of its Cargo workspace has jobs of its own", folder))
+        kind = None if folder in listed else ci.workspace_kind(ctx.root, folder, listed, ctx.detection.files)
+        if kind is not None:  # a workspace whose members are all listed (review P12-D24, P14-D12)
+            found.append(_ok(c, item, f"{folder}/: each member of its {kind} workspace has jobs of its own", folder))
             continue
         job = ci.Project(folder, "", []).job
         if folder in listed and f"lint-{job}" in jobs and f"test-{job}" in jobs:
@@ -1093,11 +1137,13 @@ def _projects_covered(ctx: Context, text: str, waiting: bool = False) -> list[Fi
             found.append(_ok(c, item, f"{folder}/ recorded as not covered", folder))
         elif extra:
             message = f"{folder}/: whether [github] extra_required_checks cover it can't be told from files"
-            if kinds.get(folder) in ("go", "rust"):  # 0.3 and 0.4 couldn't list them (review P12-D07)
-                message += (f"; from 0.5, --projects {folder} gives it jobs in swerepo-ci.yml, and its own "
+            since = {"go": "0.5", "rust": "0.5", "typescript": "0.7", "javascript": "0.7"}.get(kinds.get(folder, ""))
+            here = ProjectRoot(folder, kinds.get(folder, "python"))
+            if since and ci.coverable(ctx.root, here, ctx.detection.files):  # not listable before (review P12-D07)
+                message += (f"; from {since}, --projects {folder} gives it jobs in swerepo-ci.yml, and its own "
                             "workflow's checks can then leave extra_required_checks")  # fmt: skip
             found.append(Finding(c, item, UNKNOWN, message, folder))
-        elif kinds.get(folder, "python") not in ci.STACKS:  # --projects lists Python, Go and Rust projects
+        elif not ci.coverable(ctx.root, ProjectRoot(folder, kinds.get(folder, "python")), ctx.detection.files):
             fix = f"record {folder} under [projects] not_covered, or its checks in [github] extra_required_checks"
             message = f"{folder}/ ({kinds[folder]}) not covered by any required check"
             found.append(_missing(c, item, message, folder, fix=fix))
@@ -1136,7 +1182,7 @@ def _boundaries(ctx: Context) -> list[Finding]:
     if state is None:
         return []
     listed, shared = state.projects_listed, state.projects_shared
-    at_root = deploy.root_is_project(ctx.root, listed, ctx.detection.files)
+    at_root = deploy.root_is_project(ctx.root, listed, ctx.detection.files, state.projects_not_covered)
     projects = [*(["."] if at_root else []), *listed]
     if len(projects) < 2:
         return []
@@ -2093,7 +2139,8 @@ def _deploy(ctx: Context) -> list[Finding]:
     c, state = "deploy", ctx.state
     charts = state.charts if state else {}
     listed, shared = (state.projects_listed, state.projects_shared) if state else ([], [])
-    deployable = deploy.projects(ctx.root, listed, shared, ctx.detection.files)
+    skipped = state.projects_not_covered if state else []
+    deployable = deploy.projects(ctx.root, listed, shared, ctx.detection.files, skipped)
     found = []
     for project, chart in charts.items():
         item = "deploy.chart" if project == "." else f"deploy.chart.{project}"

@@ -64,15 +64,18 @@ def named(project: str) -> str:
     return "the root's project" if project == "." else project
 
 
-def root_is_project(root: Path, listed: list[str], files: Iterable[str]) -> bool:
+def root_is_project(root: Path, listed: list[str], files: Iterable[str], skipped: Iterable[str] = ()) -> bool:
     """Whether the root has a project CI gives jobs: Python it can install, a Go module, a crate or workspace with
-    work of its own, or a Node project that is more than the repository's tools."""
-    return ci.root_stack(root, listed, files) is not None
+    work of its own, or a Node project that is more than the repository's tools and has work beside its workspace's
+    listed members. `skipped`: the projects recorded as not covered."""
+    return ci.root_stack(root, listed, files, skipped) is not None
 
 
-def projects(root: Path, listed: list[str], shared: list[str], files: Iterable[str]) -> list[str]:
+def projects(
+    root: Path, listed: list[str], shared: list[str], files: Iterable[str], skipped: Iterable[str] = ()
+) -> list[str]:
     """The projects that are deployed or not: the root's first (`.`), then the listed ones that aren't shared."""
-    own = ["."] if root_is_project(root, listed, files) else []
+    own = ["."] if root_is_project(root, listed, files, skipped) else []
     return [*own, *(p for p in listed if p not in shared)]
 
 

@@ -277,18 +277,23 @@ def applies(root: Path, name: str, adr_dir: str, services: list[str] | tuple[str
             return False
         files = files if files is not None else detect(root).files
         if name == "service-boundaries":
-            return boundaries_hold(root, state.projects_listed, state.projects_shared, files)
+            return boundaries_hold(
+                root, state.projects_listed, state.projects_shared, files, state.projects_not_covered
+            )
         decided = {*state.charts, *state.not_deployed}
-        projects = deploy.projects(root, state.projects_listed, state.projects_shared, files)
+        listed, shared = state.projects_listed, state.projects_shared
+        projects = deploy.projects(root, listed, shared, files, state.projects_not_covered)
         workflow = _text(root, ".github/workflows/swerepo-ci.yml")
         return set(projects) <= decided and charts_hold(state.charts, workflow, _text(root, deploy.KUBE_LINTER))
     return True
 
 
-def boundaries_hold(root: Path, listed: list[str], shared: list[str], files: Sequence[str]) -> bool:
+def boundaries_hold(
+    root: Path, listed: list[str], shared: list[str], files: Sequence[str], skipped: Sequence[str] = ()
+) -> bool:
     """Whether hygiene/service-boundaries passes here: two or more projects, and none using another's code, read as
     `check` reads it (ADR-20261223-8c26, change B.4)."""
-    own = ["."] if deploy.root_is_project(root, listed, files) else []
+    own = ["."] if deploy.root_is_project(root, listed, files, skipped) else []
     return len([*own, *listed]) > 1 and not boundaries.crossings(root, [*own, *listed], shared, files)
 
 

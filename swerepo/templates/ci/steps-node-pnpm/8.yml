@@ -1,7 +1,7 @@
       # The pnpm package.json names, else the pinned one, with no third-party action. Only a version or a range gets
       # through: never an address, a path or a tag. pnpm installs the project, so it can't come from its lock file.
       - name: pnpm
-        env:
+@@where@@        env:
           PIN: "12.31.0"
         run: |  # zizmor: ignore[adhoc-packages]
           version=$(node --input-type=commonjs -e '

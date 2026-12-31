@@ -196,8 +196,7 @@ def detect(root: Path, *, ignore: tuple[str, ...] | list[str] = ()) -> Detection
         python=_python(pyproject, setup_cfg, errors),
         projects=projects,
         skipped_projects=skipped,
-        # a Cargo workspace's member crates are its own, not projects beside it (review P12-D10)
-        is_monorepo=any(p.path != "." and not (p.kind == "rust" and cargo_workspace(root, p.path)) for p in projects),
+        is_monorepo=any(p.path != "." and not _member(root, p) for p in projects),
         workflows=_workflows(root, files),
         other_ci=tuple(path for path in OTHER_CI if path in present),
         documents={
@@ -212,6 +211,17 @@ def detect(root: Path, *, ignore: tuple[str, ...] | list[str] = ()) -> Detection
         errors=tuple(errors),
         files=tuple(files),
     )
+
+
+def _member(root: Path, project: ProjectRoot) -> bool:
+    """A Cargo, npm or pnpm workspace's member is its own, not a project beside it (review P12-D10)."""
+    if project.kind == "rust":
+        return cargo_workspace(root, project.path) is not None
+    if project.kind not in ("typescript", "javascript"):
+        return False
+    from swerepo import node  # it reads this module's folder names
+
+    return node.workspace_of(root, project.path) is not None
 
 
 # --- listing files -------------------------------------------------------------------------------

@@ -1116,7 +1116,11 @@ def _root_has_jobs(root: Path, steps: list, listed: list[str], files) -> bool:
         return True
     if (root / "Cargo.toml").is_file() and ci.cargo_has_own_work(root, ".", listed, files):
         return True
-    return node.root_project(root, files)
+    try:
+        state = State.load(root)
+    except StateError:
+        state = None
+    return node.root_project(root, files, listed, state.projects_not_covered if state else [])
 
 
 def _start_listed(path: Path, listed: list[str] | None, steps: list) -> tuple[list[str] | None, list[str] | None]:
