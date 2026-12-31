@@ -324,6 +324,30 @@ def test_a_workspace_whose_members_are_all_listed_has_no_work_for_ci_or_helm(tmp
     assert not any(f.blocking and f.status == MISSING for f in _findings(root).values())
 
 
+def test_a_package_whose_folder_name_cant_go_into_a_workflow_is_named_and_never_an_empty_job(tmp_path):
+    """Found by SeamSpec's reviewer: as the only package left, it made init crash."""
+    odd = _member("packages/my lib", "my-lib")
+    alone = _repo(tmp_path / "alone", {**_npm("packages/*"), **_member("packages/web"), **odd})
+    beside = _repo(
+        tmp_path / "beside", {**_npm("packages/*"), **_member("packages/web"), **_member("packages/a"), **odd}
+    )
+    for root in (alone, beside):
+        notes = _notes(_init(root, projects=["packages/web"], only=["ci", "agents"]))
+        assert "packages/my lib/ gets no jobs: its name can't go into a workflow" in notes
+        text = (root / WORKFLOW).read_text(encoding="utf-8")
+        assert "my lib" not in text and (re.search(r"^  test:", text, re.MULTILINE) is not None) is (root == beside)
+        found = _findings(root)["ci.projects:packages/my lib"]
+        assert found.status == MISSING and found.blocking
+        state = root / ".swerepo.toml"
+        text = state.read_text(encoding="utf-8")
+        assert "[projects]\n" in text
+        out = '[projects]\nnot_covered = ["packages/my lib"]\n'
+        state.write_text(text.replace("[projects]\n", out, 1), encoding="utf-8")
+        assert "ci.projects:packages/my lib" not in _findings(root)
+    root = _repo(tmp_path / "whole", {**_npm("packages/*"), **odd})  # none listed: the root's jobs run its scripts
+    assert _read(root).checks[0] == "members:test" and "gets no jobs" not in _notes(_init(root))
+
+
 def test_a_workspace_in_a_folder_is_a_project_until_its_members_are_all_listed(tmp_path):
     files = {f"web/{name}": text for name, text in SHOP.items()}
     root = _repo(tmp_path, {"pyproject.toml": "[project]\nname = 'root'\nversion = '1'\n", **files})

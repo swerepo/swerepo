@@ -16,6 +16,7 @@
 - Build step 2 (change C): npm and pnpm workspaces. A workspace is one project at its root until a member is listed. A listed member gets its own jobs: the whole workspace is installed at its root, the packages it uses are built first, in order, and its checks run in its folder. The root's jobs then check the other members, each in its folder. `swerepo check` says when the workspace changed since the workflow was written. Tried for real with npm: without the builds the example app's tests fail, with them they pass.
 - Fixed on the way, a bug of step 1: `swerepo check` told an unlisted TypeScript folder to be recorded as not covered, when `--projects` can give it jobs.
 - Fixed after SeamSpec's reviewer read step 2's rules: listing a package after the first setup held its neighbours' old code to a linter and types they never had set up, since the root's recorded "strict" was carried over. The choice is made again then, unless the person, or a new repository, had chosen it.
+- Fixed after its second read: `swerepo init` crashed when the only packages left in a workspace had folder names that can't go into a workflow, such as one with a space. `init` and `check` now name such a package as not covered.
 - Not run yet, since nothing was downloaded: pnpm, biome and jest themselves.
 
 ## Next

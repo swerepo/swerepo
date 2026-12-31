@@ -1680,6 +1680,9 @@ def _coverage_notes(ctx: _Context, listed: list[str]) -> list[Action]:
             how = f"a {project.kind} project: name its own workflow's checks under [github] extra_required_checks"
         notes.append(Action("ci", NOTE, None, f"{project.path}/ isn't covered by ci-ok: {how}, or list it "
                                               "under [projects] not_covered"))  # fmt: skip
+    for folder in node.unwritable(ctx.root, listed, ctx.detection.files, skipped):
+        why = "its name can't go into a workflow: rename the folder, or list it under [projects] not_covered"
+        notes.append(Action("ci", NOTE, None, f"{folder}/ gets no jobs: {why}"))
     return notes
 
 
@@ -1799,8 +1802,8 @@ def _root_other(ctx: _Context, install: str | None, listed: list[str]) -> tuple[
                                               "members is listed, with jobs of its own"))  # fmt: skip
         return None, notes
     if stack == "node" and not node.has_own_work(ctx.root, ".", listed, files, ctx.not_covered):
-        notes.append(Action("ci", NOTE, None, "the root's workspace gets no jobs of its own: each of its members with "
-                                              "code is listed, with jobs of its own"))  # fmt: skip
+        notes.append(Action("ci", NOTE, None, "the root's workspace gets no jobs of its own: each of its "
+                                              "packages with code is listed, or named as not covered"))  # fmt: skip
         return None, notes
     recorded = _recorded(ctx, standard.CI_WORKFLOW, "lint")
     lint = str(recorded) if recorded in ci.STACK_LINT else _stack_lint(ctx, ".", stack)

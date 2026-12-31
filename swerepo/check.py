@@ -1152,6 +1152,10 @@ def _projects_covered(ctx: Context, text: str, waiting: bool = False) -> list[Fi
             fix = f"{command} gives it CI jobs, or record it under [projects] not_covered"
             message = f"{folder}/ not covered by any required check"
             found.append(_missing(c, item, message, folder, fix=fix))  # until listed or recorded (review P10-T12)
+    for folder in node.unwritable(ctx.root, listed, ctx.detection.files, skipped):
+        fix = f"rename {folder}, or record it under [projects] not_covered"
+        message = f"{folder}/ gets no jobs: its name can't go into a workflow"
+        found.append(_missing(c, f"ci.projects:{folder}", message, folder, fix=fix))
     return found
 
 

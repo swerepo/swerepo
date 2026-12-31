@@ -346,9 +346,19 @@ def has_code(files: Iterable[str], folder: str) -> bool:
 
 def _left(root: Path, workspace: str, listed: Iterable[str], files: list[str], skipped: Iterable[str]) -> list[str]:
     """The members the workspace's own jobs check once others are listed: neither listed nor recorded as not covered,
-    with code."""
+    with code, and in a folder a workflow can name (`unwritable` has the others)."""
     out = {*listed, *skipped}
-    return [m for m in workspace_members(root, workspace, files) if m not in out and has_code(files, m)]
+    members = workspace_members(root, workspace, files)
+    return [m for m in members if m not in out and valid_member(m) and has_code(files, m)]
+
+
+def unwritable(root: Path, listed: Iterable[str], files: Iterable[str], skipped: Iterable[str] = ()) -> list[str]:
+    """The packages no job checks because their folder's name can't go into a workflow as it is (a space, say), in the
+    workspaces with a listed member: said by init, and by check until renamed or recorded as not covered."""
+    files, out = list(files), {*listed, *skipped}
+    workspaces = {found for folder in listed if (found := workspace_of(root, folder)) is not None}
+    members = [member for workspace in sorted(workspaces) for member in workspace_members(root, workspace, files)]
+    return [m for m in members if m not in out and not valid_member(m) and has_code(files, m)]
 
 
 def has_own_work(
@@ -776,10 +786,6 @@ def read(
     members: tuple[tuple[str, tuple[str, ...]], ...] = ()
     if set(inside) & set(listed):
         left = _left(root, folder, listed, files, skipped)
-        odd = [member for member in left if not valid_member(member)]
-        if odd:
-            notes.append(f"can't write {', '.join(odd)} into a workflow: a folder's name needs plain letters")
-        left = [member for member in left if member not in odd]
         members, said = _member_checks(root, left, files)
         targets = left
     else:
