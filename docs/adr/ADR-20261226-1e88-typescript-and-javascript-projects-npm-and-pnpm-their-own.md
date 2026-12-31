@@ -55,7 +55,8 @@ None yet. The build proposes rules for Node CI; the owner approves them.
 ## Consequences
 
 - New template versions: `ci/workflow@8`, `github/dependabot@5`, `security/gitignore@4`, `seamspec/hygiene-ci-tests@4`,
-  `seamspec/hygiene-service-boundaries@2` and `seamspec/hygiene-privacy@3`. Repositories without a Node project keep theirs.
+  `seamspec/hygiene-service-boundaries@2`, `seamspec/hygiene-charts@2` and `seamspec/hygiene-privacy@3`. Repositories
+  without a Node project keep theirs.
 - `inv_9744d166` needs a supersede: `--start` may add a member to an npm workspace too.
 - An unlisted member of a workspace has its imports checked by the boundary rule, in Cargo and uv workspaces as well.
 - CI is only as thorough as the project's own scripts.

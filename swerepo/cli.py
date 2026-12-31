@@ -1505,7 +1505,7 @@ def _reminder(
         approve=seamspec_steps(root)
         if "seamspec" in plan.components and (root / ssc.CONFIG).is_file() and ssc.Ledger.read(root).waiting()
         else None,
-        runner=runner_steps(root)  # SeamSpec set up without a pytest runner: no rule proposed (the trial of 2026-12-09)
+        runner=runner_steps(root, table=True)  # SeamSpec has no pytest runner: no rule yet (trial of 2026-12-09)
         if plan.seamspec_propose and ssc.runner_left_out(root)
         else None,
         runner_after=runner_waits(root) is not None,  # on a branch of the person's own: once it merges (PR #52)

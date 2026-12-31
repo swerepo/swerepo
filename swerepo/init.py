@@ -1787,6 +1787,10 @@ def _root_other(ctx: _Context, install: str | None, listed: list[str]) -> tuple[
         others.remove(node.MANIFEST)
         notes.append(Action("ci", NOTE, None, "the root's package.json only holds the repository's tools: not a "
                                               "project, so it gets no jobs"))  # fmt: skip
+    if others[:1] == ["Cargo.toml"] and install is None and not ci.cargo_has_own_work(ctx.root, ".", listed, files):
+        others.remove("Cargo.toml")  # a package.json beside it has the root then (`ci.root_stack`)
+        notes.append(Action("ci", NOTE, None, "the root's Cargo workspace gets no jobs of its own: each of its "
+                                              "members is listed, with jobs of its own"))  # fmt: skip
     if not others:
         return None, notes
     if install is not None:
@@ -1797,10 +1801,6 @@ def _root_other(ctx: _Context, install: str | None, listed: list[str]) -> tuple[
     for name in others[1:]:
         kept = {"go": "its Go module keeps", "rust": "its Rust project keeps"}[stack]
         notes.append(Action("ci", NOTE, None, f"the root's {name} gets no jobs: {kept} the root's lint and test jobs"))
-    if stack == "rust" and not ci.cargo_has_own_work(ctx.root, ".", listed, ctx.detection.files):
-        notes.append(Action("ci", NOTE, None, "the root's Cargo workspace gets no jobs of its own: each of its "
-                                              "members is listed, with jobs of its own"))  # fmt: skip
-        return None, notes
     if stack == "node" and not node.has_own_work(ctx.root, ".", listed, files, ctx.not_covered):
         notes.append(Action("ci", NOTE, None, "the root's workspace gets no jobs of its own: each of its "
                                               "packages with code is listed, or named as not covered"))  # fmt: skip
@@ -1905,7 +1905,8 @@ def _ci(
         seamspec_project = ""
     inputs = ci.Inputs(shared.default_branch, install, python, lint, linters, governance, seamspec,
                        project_inputs, copilot, shared.protected, advisory, not rootless, checker, checker_pin,
-                       advisory_check, seamspec_project=seamspec_project, root_other=root_other)  # fmt: skip
+                       advisory_check, seamspec_project=seamspec_project, root_other=root_other,
+                       seamspec_node=_seamspec_node(ctx))  # fmt: skip
     if ctx.charts:
         pins = ctx.state.tools if ctx.state else {}
         inputs.charts = deploy.checks(ctx.charts)
@@ -2018,7 +2019,7 @@ def _node_untested(ctx: _Context, project: ci.Project) -> bool:
         return False
     files = ctx.detection.files
     if project.members:
-        return not any(node.tested(ctx.root, ci.NodeMember.from_line(m).folder, files) for m in project.members)
+        return not any(node.can_test(ctx.root, ci.NodeMember.from_line(m).folder, files) for m in project.members)
     return not node.passes_without_tests(node.manifest(ctx.root)) and not node.has_tests(files, ignore=ctx.listed)
 
 
@@ -3323,6 +3324,8 @@ def _seamspec(
         # the runner turned on by hand (ADR-20261208-445f's steps): only `seamspec init` writes the pytest.ini its
         # command reads (review P12-T01)
         run_args = ssc.init_args(first=False, ci="ci" in chosen, hosts=hosts)
+    if not ledger.set_up:
+        actions += [Action(c, NOTE, None, note) for note in _vitest_notes(ctx)]
     if run_args is not None:
         plan.seamspec_hosts = ssc.own_hosts(hosts)
         shown = " ".join(["seamspec", *run_args])
@@ -3606,7 +3609,7 @@ def _outgrown(ctx: _Context, plan: Plan, name: str, locked: int) -> str | None:
     None while it still does (PR #40 review; review P11-D05, P12-D14)."""
     shared = ctx.shared if _service_docs_on(ctx, plan) else []
     services, files = _indexed_services(ctx, plan), ctx.detection.files
-    why = ssc.outgrown(ctx.root, name, list(ctx.listed), services, locked, shared, files)
+    why = ssc.outgrown(ctx.root, name, list(ctx.listed), services, locked, shared, files, ctx.not_covered)
     return f"the locked one {why}" if why else None
 
 
@@ -3653,6 +3656,32 @@ def _seamspec_project(ctx: _Context, folder: str) -> ci.Project | None:
     return ci.Project(folder, install, python) if install and python else None
 
 
+def _seamspec_node(ctx: _Context) -> ci.NodeInstall | None:
+    """What installs the root's package in the seamspec job, for SeamSpec's rules in TypeScript (ADR-20261226-1e88,
+    change H.3): only where its vitest runner is on."""
+    return ci.NodeInstall.of(ctx.root, ctx.detection.files) if ssc.vitest_on(ctx.root) else None
+
+
+def _vitest_notes(ctx: _Context) -> list[str]:
+    """What to know about SeamSpec's rules in TypeScript, on the run that sets SeamSpec up (change H.3 to H.5)."""
+    if ssc.vitest_on(ctx.root):
+        found = node.installs(ctx.root, ctx.detection.files)
+        notes = [] if found.manager else [f"SeamSpec's rules in TypeScript don't run in CI: {found.problem}"]
+        return notes + ([VITEST_TAKES_RULES] if ssc.vitest_takes_rules(ctx.root) else [])
+    below = [f for f in ctx.listed if ci.stack_of(ctx.root, f) == "node" and
+             "vitest" in node.named_packages(node.manifest(ctx.root, f))]  # fmt: skip
+    if not below:
+        return []
+    return [f"SeamSpec looks for vitest only in a package.json at the root, so rules for {', '.join(below)} can't be "
+            "written in TypeScript yet: write them in Python"]  # fmt: skip
+
+
+VITEST_TAKES_RULES = (
+    f"the project's own vitest run would run SeamSpec's rules ({ssc.VITEST_RULES}/) too: leave them out in "
+    f"package.json's test script: vitest run --exclude '{ssc.VITEST_RULES}/**'"
+)
+
+
 def _seamspec_workflow(ctx: _Context, plan: Plan, shared: _Workflows | None) -> list[Action]:
     """SWERepo's own `seamspec.yml`, with actions pinned to commits (ADR-20261124-cd64 point 3)."""
     c = "seamspec"
@@ -3678,12 +3707,13 @@ def _seamspec_workflow(ctx: _Context, plan: Plan, shared: _Workflows | None) -> 
     else:
         needed = ci.missing_tools(ctx.root, ".", ["pytest"]) if ci.manager_of(str(install)) == "pip" else []
         inputs = ci.Inputs(branch, ci.with_tools(str(install), needed), python, "ruff")
+    inputs.seamspec_node = _seamspec_node(ctx)
     template = ctx.store.latest("seamspec", "workflow")
     push = ci.push_branches(branch, branches.roles(branch, ctx.protected).others)
     values = {"default_branch": branch, "push_branches": push, "python_main": inputs.python_main,
               "install": inputs.install, "seamspec": pin}  # fmt: skip
     if template.version >= 3:  # one setup for both workflows (spec §6.8)
-        values["seamspec_install"] = ci.seamspec_install(inputs, guard=False)
+        values["seamspec_install"] = ci.seamspec_install(ctx.store, inputs, guard=False)
     render = (template.id, template.render(values))
     inputs = rebuild.used(template, values)
     action = _managed_file(ctx, c, ssc.WORKFLOW, "seamspec/workflow", render=render, inputs=inputs)
@@ -4769,15 +4799,19 @@ def _setup_switch(root: Path) -> list[str]:
     return [f"git switch -c {setup} {shlex.quote(remote if known else integration)}"]
 
 
-def runner_steps(root: Path) -> list[str]:
+def runner_steps(root: Path, *, table: bool = False) -> list[str]:
     """What gives SeamSpec its pytest runner when `seamspec init` set none up (no Python project at the root), then
     proposes the hygiene rules, one step a line (the trial of 2026-12-09). `init` writes on `swerepo-setup` in a
     repository with commits and carries on there, so the edit is made on that branch first; a new repository
     writes where it is. `seamspec init`, which `init --only seamspec` reruns in a terminal, then adds
     `.seamspec/pytest.ini`, and `seamspec review` asks the person to approve the runner. On a branch of the person's
-    own, they start once it is merged (`runner_waits`)."""
+    own, they start once it is merged (`runner_waits`). Beside `[runners.vitest]` the config has no table to uncomment:
+    the person adds it (ADR-20261226-1e88, change H.6), its lines in `table`'s step, on lines of their own."""
     switch = [] if not _has_commits(root) else _setup_switch(root)
     edit = f"in {ssc.CONFIG}, uncomment the {ssc.RUNNER_TABLE} table (remove the '# ' at the start of its lines)"
+    if not ssc.preset_in_config(root):
+        edit = f"in {ssc.CONFIG}, add the {ssc.RUNNER_TABLE} table below and keep every other"
+        edit = f"{edit}:\n{ssc.PYTEST_PRESET}" if table else f"{edit.replace(' below', '')} (swerepo init prints it)"
     install = [] if ssc.pytest_reachable(root) else install_runner(root)
     return [*switch, edit, *install, "swerepo init --only seamspec (in a terminal)"]
 

@@ -148,6 +148,11 @@ def packages(data: dict[str, Any]) -> set[str]:
     return {name for key in ("dependencies", "devDependencies", "optionalDependencies") for name in _table(data, key)}
 
 
+def named_packages(data: dict[str, Any]) -> set[str]:
+    """Every package `package.json` names, peers included, as SeamSpec looks for vitest."""
+    return packages(data) | set(_table(data, "peerDependencies"))
+
+
 def language(root: Path, folder: str = ".") -> str:
     return "TypeScript" if (root / folder / "tsconfig.json").is_file() else "JavaScript"
 
@@ -598,6 +603,11 @@ def _expanded(data: dict[str, Any], name: str) -> str:
     return " && ".join(found)
 
 
+def test_command(data: dict[str, Any]) -> str:
+    """What the project's `test` script runs, the scripts it calls included."""
+    return _expanded(data, "test")
+
+
 def changes_files(text: str) -> bool:
     """Whether a script repairs what it finds, so it would pass in CI. `-w` counts only after prettier: after
     `npm run` it names a workspace (review P14-D06)."""
@@ -705,7 +715,7 @@ def choose_checks(root: Path, folder: str, members: Iterable[str] = ()) -> tuple
     return [found[kind] for kind in KINDS if found[kind]], notes
 
 
-def tested(root: Path, member: str, files: Iterable[str]) -> bool:
+def can_test(root: Path, member: str, files: Iterable[str]) -> bool:
     """Whether an unlisted workspace member's tests can run: a test script, or test files and a runner it finds."""
     data = manifest(root, member)
     if own_test_script(data):
@@ -720,7 +730,7 @@ def _member_checks(
     """(each unlisted member with its checks, notes) for the jobs of a workspace with listed members (change C.6). One
     with nothing to test has no test step, unless none has: the first one's `npm test` then fails."""
     found, notes = [], []
-    with_tests = {member for member in members if tested(root, member, files)}
+    with_tests = {member for member in members if can_test(root, member, files)}
     for member in members:
         checks, said = choose_checks(root, member)
         notes += [f"{member}: {note}" for note in said]
@@ -763,6 +773,21 @@ def valid_member(folder: str) -> bool:
     return bool(plain) and all(part not in ("", ".", "..") for part in folder.split("/"))
 
 
+def _lock(chosen: str, folder: str, present: set[str]) -> str:
+    """The manager's committed lock file in `folder`, or "": npm itself prefers a shrinkwrap when there are both."""
+    return next((n for n in reversed(LOCKS) if LOCKS[n] == chosen and _join(folder, n) in present), "")
+
+
+def installs(root: Path, files: Iterable[str]) -> Found:
+    """What installs the root's package, whether or not it has jobs of its own: its manager, Node version and lock."""
+    present = set(files)
+    chosen, problem = manager(root, ".", present)
+    if chosen is None:
+        return Found(None, problem)
+    lines, file, _ = _versions(root, ".", manifest(root), present)
+    return Found(chosen, "", lines, file, _lock(chosen, ".", present))
+
+
 def read(
     root: Path, folder: str, files: Iterable[str], listed: Iterable[str] = (), skipped: Iterable[str] = ()
 ) -> Found:
@@ -798,10 +823,8 @@ def read(
         notes.append("packages of its workspace use each other, so CI builds those in the order of their folders")
     if odd := [member for member in builds if not valid_member(member)]:
         notes.append(f"can't write {', '.join(odd)} into a workflow, so CI doesn't build it first")
-    # npm itself prefers a shrinkwrap when there are both
-    locks = [name for name in reversed(LOCKS) if LOCKS[name] == chosen and _join(workspace or folder, name) in present]
     return Found(
-        chosen, "", lines, file, locks[0] if locks else "", tuple(checks), tuple(notes), workspace,
+        chosen, "", lines, file, _lock(chosen, workspace or folder, present), tuple(checks), tuple(notes), workspace,
         tuple(member for member in builds if member not in odd), members,
     )  # fmt: skip
 

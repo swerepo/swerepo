@@ -52,6 +52,8 @@ def workflow_inputs(inputs: ci.Inputs) -> dict[str, str]:
         **({"typecheck_add": "true"} if inputs.typecheck_add else {}),
         **({"typecheck_args": inputs.typecheck_args} if inputs.typecheck_args else {}),
         **({"seamspec_project": inputs.seamspec_project} if inputs.seamspec_project else {}),
+        # SeamSpec's vitest runner (ADR-20261226-1e88, change H.3), recorded only when it is on
+        **({"seamspec_node": inputs.seamspec_node.line} if inputs.seamspec_node else {}),
         # workflow@6's (ADR-20261208-4d3b): a Go, Rust or Node root project, recorded only when there is one
         **(
             {"root_project": json.dumps(inputs.root_other.inputs, sort_keys=True, separators=(",", ":"))}
@@ -115,6 +117,7 @@ def workflow_from(inputs: Mapping[str, str]) -> ci.Inputs:
         inputs["copilot_review"] == "true", _listed(inputs.get("protected", "")),
         inputs.get("copilot_advisory", "false") == "true", root == "true", checker, pin,
         _true(inputs, "typecheck_advisory"), _true(inputs, "typecheck_add"), args, project, other, charts, tools,
+        ci.NodeInstall.from_line(inputs["seamspec_node"]) if "seamspec_node" in inputs else None,
     )  # fmt: skip
 
 

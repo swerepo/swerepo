@@ -1188,6 +1188,36 @@ class ChartCheck:
         return cls(path, kind, enforce == "enforce", tuple(values))
 
 
+@dataclass(frozen=True)
+class NodeInstall:
+    """The root package's manager, the Node version (a line, or its `.nvmrc` or `.node-version`) and its lock file."""
+
+    manager: str
+    node: str
+    lock: str = ""
+
+    @classmethod
+    def of(cls, root: Path, files: Iterable[str]) -> NodeInstall | None:
+        """The root's, from disk; None when CI can't install it (Yarn, or two lock files)."""
+        found = node.installs(root, files)
+        if found.manager is None:
+            return None
+        return cls(found.manager, found.node_file or found.node[-1], found.lock)
+
+    @property
+    def line(self) -> str:
+        return ",".join((self.manager, self.node, self.lock))
+
+    @classmethod
+    def from_line(cls, line: str) -> NodeInstall:
+        """From its record, checked as strictly as a project's."""
+        manager, version, lock = line.split(",")
+        named = re.fullmatch(r"[0-9]{1,3}", version) or node.valid_node_file(version)
+        if manager not in node.MANAGERS or not named or (lock and node.LOCKS.get(lock) != manager):
+            raise ValueError("what installs the root's package isn't what standard 1 writes")
+        return cls(manager, version, lock)
+
+
 @dataclass
 class Inputs:
     """What swerepo-ci.yml is rendered from (recorded in `.swerepo.toml` so `update` can rebuild it)."""
@@ -1220,6 +1250,9 @@ class Inputs:
     # From workflow@7 (ADR-20261223-8c26): the Helm charts checked, and the versions of the tools that check them
     charts: list[ChartCheck] = field(default_factory=list)
     chart_tools: dict[str, str] = field(default_factory=dict)
+    # What the seamspec job installs the root's package with, where SeamSpec's vitest runner is on (ADR-20261226-1e88,
+    # change H.3): in any version of the workflow, whatever stack the root's own jobs have
+    seamspec_node: NodeInstall | None = None
 
     @property
     def root_project(self) -> Project:
@@ -1912,15 +1945,20 @@ def _rust_jobs(store: TemplateStore, version: int, inputs: Inputs, project: Proj
 # --- TypeScript and JavaScript jobs, from workflow@8 (ADR-20261226-1e88, change B) --------------------------------
 
 
+def _node_cache(manager: str, lock: str, folder: str) -> str:
+    """setup-node's cache: npm's, by its lock file; off without one, and for pnpm, which it needs installed first."""
+    if manager == "npm" and lock:
+        return f"          cache: npm\n          cache-dependency-path: {_join(folder, lock)}"
+    return "          package-manager-cache: false"
+
+
 def _node_jobs(store: TemplateStore, version: int, inputs: Inputs, project: Project, name: str) -> list[str]:
     """A Node project's lint (its linter, its format check, then its types, which vitest doesn't check), test (each
     Node line it supports) and macOS test jobs. Every command is its own script, or a tool it installs. A workspace is
     installed at its root, with the packages the checks use built first (change C)."""
     base = project.workspace or project.folder
     runs = node_steps(project)
-    cache = "          package-manager-cache: false"
-    if project.manager == "npm" and project.lock:
-        cache = f"          cache: npm\n          cache-dependency-path: {_join(base, project.lock)}"
+    cache = _node_cache(project.manager, project.lock, base)
     gradual = project.lint == "gradual"
     fetch = FETCH_ALL if gradual and node.PINNED_BIOME in [check for _, check in runs["lint"]] else ""
 
@@ -1988,7 +2026,29 @@ def _seamspec_step(command: str, env: dict[str, str] | None = None, *, guard: bo
     return "\n".join(lines)
 
 
-def seamspec_install(inputs: Inputs, *, guard: bool = True) -> str:
+def seamspec_install(store: TemplateStore, inputs: Inputs, *, guard: bool = True) -> str:
+    """The seamspec job's install steps for both workflows: SeamSpec's pytest runner's, which SWERepo's own hygiene
+    rules use whatever the stack, then its vitest runner's when that is on (ADR-20261226-1e88, change H)."""
+    found = inputs.seamspec_node
+    return _seamspec_python(inputs, guard=guard) + (
+        "\n" + seamspec_node_steps(store, found, guard=guard) if found else ""
+    )
+
+
+def seamspec_node_steps(store: TemplateStore, found: NodeInstall, *, guard: bool) -> str:
+    """Node, its package manager and the root's package, for SeamSpec's vitest runner."""
+    line = f'node-version: "{found.node}"' if found.node.isdigit() else f"node-version-file: {found.node}"
+    steps = [_fragment(store, "steps-seamspec-node", 1, {
+        "guard": f"{IF_SEAMSPEC}\n        " if guard else "      - ", "node_version": line,
+        "node_cache": _node_cache(found.manager, found.lock, "."),
+    })]  # fmt: skip
+    if found.manager == "pnpm":
+        where = IF_SEAMSPEC.replace("- ", "  ", 1) + "\n" if guard else ""
+        steps.append(_fragment(store, "steps-node-pnpm", 8, {"where": where}))
+    return "\n".join([*steps, _seamspec_step(node.install(found.manager, bool(found.lock)), guard=guard)])
+
+
+def _seamspec_python(inputs: Inputs, *, guard: bool) -> str:
     """The seamspec job's install steps, each run only when SeamSpec is set up. With a root project, its own install
     (SeamSpec runs the root's `.venv/bin/pytest`). Without one: a `.venv` at the root, the listed project named by
     `[seamspec] project` installed into it, then pytest and pytest-xdist, last so no sync removes them (review
@@ -2055,7 +2115,7 @@ def _render_v5(store: TemplateStore, template: Template, inputs: Inputs) -> str:
             "push_branches": push_branches(inputs.default_branch, inputs.protected),
             "python_main": inputs.python_main,
             "root_jobs": "".join(f"{job}\n\n" for job in root_jobs),
-            "seamspec_install": seamspec_install(inputs),
+            "seamspec_install": seamspec_install(store, inputs),
             "seamspec": inputs.seamspec,
             "optional_jobs": ("\n" + "\n\n".join(jobs) + "\n") if jobs else "",
             "ci_ok_needs": "[" + ", ".join(names) + "]",

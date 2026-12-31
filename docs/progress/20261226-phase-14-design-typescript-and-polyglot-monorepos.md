@@ -21,8 +21,10 @@
 - Build step 3 (changes D and E): Dependabot gets an `npm` entry, which covers pnpm too: a workspace once at its root, each other project its own folder, with the same week-long wait. A new name in a `package.json`'s `dependencies`, `optionalDependencies` or `peerDependencies` needs an ADR; `devDependencies` and the repository's own packages don't.
 - Build step 4 (change F): `swerepo check` warns when a TypeScript or JavaScript project uses another's code, by a `package.json`, a `tsconfig*.json` or an import by path. A workspace's package nobody listed may be used by its workspace, and what it uses itself is now checked, for Cargo and uv too. `hygiene/service-boundaries@2` carries the same reading, word for word, and is offered where the locked `@1` reads too little. Settings at the root that every project extends aren't a use, nor is a workspace's own tsconfig listing its packages.
 - Fixed on the way, a bug of step 2: a pnpm workspace with no lock file yet was taken for npm's, which can't install `workspace:` packages.
-- Not run yet, since nothing was downloaded: pnpm, biome and jest themselves.
+- Build step 5 (change H): `hygiene/ci-tests@4` holds a Node project's own test command, in its own folder, and each other tested package of a workspace with listed ones; `--if-present` counts only where it can't hide a deleted script. Where SeamSpec's vitest runner is on, its CI job also sets Node up and installs the root's package, in `swerepo-ci.yml` and `seamspec.yml` alike, and `swerepo check` says when that no longer matches. `hygiene/charts@2` counts a Node project at the root. Both rules are offered only where the locked version reads too little. SeamSpec 0.1.3 leaves no pytest table to uncomment in a vitest project, so `init` prints the one to add beside it.
+- Fixed on the way, a bug of step 1: with every crate of the root's Cargo workspace listed, a `package.json` beside it got no jobs from `init`, while `check` counted it as the root's project.
+- Not run yet, since nothing was downloaded: pnpm, biome and jest themselves, and SeamSpec running rules in vitest and pytest together.
 
 ## Next
 
-- Build step 5: SeamSpec for Node projects (`hygiene/ci-tests@4`, the job's setup). Look there at `hygiene/charts@1` too: it doesn't count a Node project at the root.
+- Build step 6 (change G): `--start typescript`, the menu and `add service`. Its starter's `test` script leaves `tests/seamspec/` out. It replaces the locked rule `inv_9744d166`, which the owner approves before that commit.

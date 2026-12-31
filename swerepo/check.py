@@ -496,11 +496,15 @@ def _editor_commands(ctx: Context, hosts: list[str]) -> list[Finding]:
 
 
 def _ci_unchanged(ctx: Context) -> Record | None:
-    """`swerepo-ci.yml`'s record while the file is as SWERepo wrote it, or differs only by newer action pins
+    return _unchanged(ctx, standard.CI_WORKFLOW)
+
+
+def _unchanged(ctx: Context, path: str) -> Record | None:
+    """A workflow's record while the file is as SWERepo wrote it, or differs only by newer action pins
     (Dependabot's, review P8-K06); None otherwise: an edited workflow may install differently, so what it runs
     can't be told (review P8-K)."""
-    record = ctx.state.files().get(standard.CI_WORKFLOW) if ctx.state else None
-    text = ctx.read(standard.CI_WORKFLOW) if record is not None else None
+    record = ctx.state.files().get(path) if ctx.state else None
+    text = ctx.read(path) if record is not None else None
     if record is None or text is None:
         return None
     # as rendered, not merged: after `update --merge` the record's `written` holds the person's edits (PR #25 review)
@@ -969,7 +973,7 @@ def _node_tests(ctx: Context, folder: str, listed: list[str]) -> list[Finding]:
     skipped = ctx.state.projects_not_covered if ctx.state else []
     members = [member for member, _ in node.read(ctx.root, folder, files, listed, skipped).members]
     if members:
-        without = [member for member in members if not node.tested(ctx.root, member, files)]
+        without = [member for member in members if not node.can_test(ctx.root, member, files)]
         message = f"{where}{node.untested_note(without, len(without) < len(members))}"
         return [_missing("ci", item, message, blocking=False)] if without else []
     if node.has_tests(files, folder, listed):
@@ -1881,7 +1885,7 @@ def _seamspec(ctx: Context) -> list[Finding]:
         found.append(_ok(c, "seamspec.ci", f"CI runs the locked rules ({', '.join(Path(p).name for p in runners)})"))
     else:
         found.append(_missing(c, "seamspec.ci", "no workflow runs `seamspec verify`"))
-    return found + _seamspec_rules(ctx) + _seamspec_workflows(ctx, mode) + _seamspec_local(ctx)
+    return found + _seamspec_rules(ctx) + _seamspec_workflows(ctx, mode) + _seamspec_vitest(ctx) + _seamspec_local(ctx)
 
 
 def _seamspec_rules(ctx: Context) -> list[Finding]:
@@ -1905,8 +1909,8 @@ def _seamspec_rules(ctx: Context) -> list[Finding]:
         listed = ctx.state.projects_listed if ctx.state else []
         older = ledger.older(rule) if status == "locked" else None
         shared = ctx.state.projects_shared if ctx.state and ctx.state.service_docs else []
-        files = ctx.detection.files
-        why = ssc.outgrown(ctx.root, rule.name, listed, services, older[2], shared, files) if older else None
+        files, skipped = ctx.detection.files, ctx.state.projects_not_covered if ctx.state else []
+        why = ssc.outgrown(ctx.root, rule.name, listed, services, older[2], shared, files, skipped) if older else None
         if older and why and (older[1] is None or older[1].status == "PROPOSED"):  # PR #40; P11-D05; P12-D14
             then = (f"@{rule.version} ({older[1].id}) waiting for seamspec review to replace it" if older[1] else
                     f"swerepo init --only seamspec proposes @{rule.version} to replace it")  # fmt: skip
@@ -1962,6 +1966,34 @@ def _seamspec_workflows(ctx: Context, mode: object) -> list[Finding]:
         message = f"{github.CODEOWNERS}: {problem}"
         fix = "fix CODEOWNERS for SeamSpec's strict mode"
         found.append(_missing(c, "seamspec.codeowners", message, github.CODEOWNERS, blocking=team, fix=fix))
+    return found
+
+
+def _seamspec_vitest(ctx: Context) -> list[Finding]:
+    """SeamSpec's rules in TypeScript (ADR-20261226-1e88, change H): each workflow of SWERepo's that runs the locked
+    rules installs the root's package as it is now, and the project's own tests leave the rules out."""
+    c, found = "seamspec", []
+    on = ssc.vitest_on(ctx.root)
+    wanted = ci.NodeInstall.of(ctx.root, ctx.detection.files) if on else None
+    for path in (standard.CI_WORKFLOW, ssc.WORKFLOW) if ctx.store is not None else ():
+        record = _unchanged(ctx, path)
+        if record is None or record.inputs is None:
+            continue
+        if path == standard.CI_WORKFLOW:
+            behind = record.inputs.get("seamspec_node", "") != (wanted.line if wanted else "")
+        else:  # its install steps are recorded as they are
+            now = ci.seamspec_node_steps(ctx.store, wanted, guard=False) if wanted else ""
+            steps = record.inputs.get("seamspec_install", "")
+            behind = not steps.endswith(now) if now else "actions/setup-node@" in steps
+        if behind:
+            what = "doesn't set Node up as SeamSpec's rules in TypeScript need"
+            message = f"{path}: its SeamSpec job {what if wanted else 'sets Node up, and no rule runs with vitest'}"
+            found.append(Finding(c, "seamspec.vitest", OUTDATED, f"{message}: swerepo update", path))
+    rules = any(name.startswith(f"{ssc.VITEST_RULES}/") and ".test." in name for name in ctx.detection.files)
+    if on and rules and ssc.vitest_takes_rules(ctx.root):
+        fix = f"leave {ssc.VITEST_RULES}/ out of package.json's test script"
+        message = f"the project's own tests run SeamSpec's rules too: vitest run --exclude '{ssc.VITEST_RULES}/**'"
+        found.append(_missing(c, "seamspec.vitest-tests", message, "package.json", blocking=False, fix=fix))
     return found
 
 

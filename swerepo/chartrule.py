@@ -1,7 +1,7 @@
 """Whether CI still checks every Helm chart: `swerepo-ci.yml`'s `charts` job and kube-linter's settings, read as text
 (ADR-20261223-8c26, change D.9; review P13-F02).
 
-The hygiene rule `hygiene/charts@1` carries the same reading, so SWERepo proposes it only where it passes. Standard
+The hygiene rule `hygiene/charts@2` carries the same reading, so SWERepo proposes it only where it passes. Standard
 library only.
 """
 

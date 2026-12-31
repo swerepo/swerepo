@@ -31,8 +31,8 @@ def _ci_tests_pass(root: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(args, cwd=root, capture_output=True, text=True, check=False)
 
 
-def test_the_current_rules_are_ci_tests_3_and_privacy_2():
-    assert ssc.HYGIENE["ci-tests"].template == "seamspec/hygiene-ci-tests@3"
+def test_the_current_rules_are_ci_tests_4_and_privacy_2():
+    assert ssc.HYGIENE["ci-tests"].template == "seamspec/hygiene-ci-tests@4"
     assert ssc.HYGIENE["privacy"].template == "seamspec/hygiene-privacy@2"
     assert {"go.mod", "Cargo.toml"} <= set(ssc.HYGIENE["ci-tests"].scope_paths)
 

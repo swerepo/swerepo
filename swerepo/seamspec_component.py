@@ -96,25 +96,32 @@ HYGIENE = {
             "to be recorded before a release.",
             ("CHANGELOG.md",),
         ),
-        Hygiene(  # @3: Go's and Rust's runners, and their projects at the root (review P12-D01, P12-D14)
-            "ci-tests", "ci", 3,
+        # @3: Go's and Rust's runners, and their projects at the root (review P12-D01, P12-D14); @4: npm test, pnpm
+        # test, vitest and jest, each in its project's or member's folder (ADR-20261226-1e88, change H.1)
+        Hygiene(
+            "ci-tests", "ci", 4,
             "CI still runs the tests, and ci-ok still needs them",
             "In .github/workflows/swerepo-ci.yml, a test job when the root holds a project (a Python project CI "
-            "installs, a Go module, or a Cargo package or workspace with a member that isn't listed) or nothing is "
-            "listed, and a test-<project> job for every folder in .swerepo.toml's [projects] listed, each runs its "
+            "installs, a Go module, a Cargo package or workspace with a member that isn't listed, or a Node project "
+            "that is more than the repository's tools) or nothing is listed, and a test-<project> job for every folder "
+            "in .swerepo.toml's [projects] listed, each runs its "
             "project's test runner, read from the project's files first and its recorded stack second: pytest "
             "through its package manager (uv run [options] pytest, uv run --no-project python -m pytest, uvx "
-            "poetry@<version> run pytest), go test, or cargo test, as a command of its own at the top of its "
+            "poetry@<version> run pytest), go test, cargo test, or npm test, pnpm test, vitest or jest run in the "
+            "project's folder and, while members of its workspace are listed, in each other member that has tests "
+            "(every member's script at once, --if-present included, only while a member has one), as a command of its "
+            "own at the top of its "
             "step's script, is not switched off (if: false) and not allowed to fail (continue-on-error: true) at job "
             "or step level, and isn't masked (||, ;, a pipe, &, --version, --help, pytest's --collect-only, Go's -c, "
-            "-n and -list, Cargo's --no-run, --list and --ignored, && unless it is the script's last command). "
+            "-n and -list, Cargo's --no-run, --list and --ignored, vitest's list, jest's --listTests, "
+            "--passWithNoTests, && unless it is the script's last command). "
             "ci-ok's needs names each of them, and ci-ok still fails when one fails: it "
             "runs if: always(), isn't allowed to fail, and has a step that reads the jobs' results (NEEDS: "
             "${{ toJSON(needs) }}) into a variable and then runs `if [ -n \"$var\" ]; then` with a non-zero `exit` "
             "before any other. Both steps stop at their first failing command: GitHub's own bash or sh, no set +e, "
             "and no exit before them.",
             (".github/workflows/swerepo-ci.yml", ".swerepo.toml", "pyproject.toml", "requirements.txt", "setup.py",
-             "poetry.lock", "go.mod", "Cargo.toml"),
+             "poetry.lock", "go.mod", "Cargo.toml", "**/package.json", "**/pnpm-workspace.yaml"),
         ),
         # both ADR-20261223-8c26: proposed only where they pass (`applies`), so neither starts out failing
         # service-boundaries@2: TypeScript and JavaScript, and workspaces' unlisted members (ADR-20261226-1e88)
@@ -134,8 +141,8 @@ HYGIENE = {
              "**/setup.cfg", "**/*.go", "**/go.mod", "**/Cargo.toml", "**/package.json", "**/pnpm-workspace.yaml",
              "**/tsconfig*.json", *(f"**/*{end}" for end in node.SOURCES)),
         ),
-        Hygiene(
-            "charts", "deploy", 1,
+        Hygiene(  # @2: a Node project at the root is one too (ADR-20261226-1e88)
+            "charts", "deploy", 2,
             "CI still checks every Helm chart, and ci-ok still needs it",
             "Every project (listed and not shared, or the root's) has a chart under .swerepo.toml's [deploy.charts] or "
             "is in [deploy] not_deployed, and every chart has enforce = true. In "
@@ -146,7 +153,8 @@ HYGIENE = {
             "true), use GitHub's own bash or sh with no set +e, and ci-ok's needs names the job. "
             ".github/swerepo/kube-linter.yaml includes the checks for CPU and memory requests and limits, both probes "
             "and a non-root user, with no exclude and no ignorePaths.",
-            (".github/workflows/swerepo-ci.yml", ".github/swerepo/kube-linter.yaml", ".swerepo.toml", "**/Chart.yaml"),
+            (".github/workflows/swerepo-ci.yml", ".github/swerepo/kube-linter.yaml", ".swerepo.toml", "**/Chart.yaml",
+             "package.json"),
         ),
     )
 }  # fmt: skip
@@ -314,15 +322,16 @@ def charts_hold(charts: dict[str, Chart], workflow: str | None, linter: str | No
 
 def outgrown(
     root: Path, name: str, listed: list[str], services: list[str], locked: int = 1, shared: Sequence[str] = (),
-    files: Sequence[str] = (),
+    files: Sequence[str] = (), skipped: Sequence[str] = (),
 ) -> str | None:  # fmt: skip
     """Why the earlier version of a hygiene rule locked here (`locked`, its version) no longer covers this repository,
     or None while it still does (review P12-D14): adr-index@1 checks the root's ADR index only (PR #40 review), and
     @2 asks a shared package (`shared`, with service docs on) for one too (ADR-20261223-8c26); ci-tests@1 and @2
     accept only pytest (review P12-D01), and @1 asks for a root test job running `uv run pytest` (review P11-D05);
-    privacy@1 doesn't allow a crate's published authors (review P12-D09); service-boundaries@1 reads no TypeScript or
-    JavaScript, nor a workspace's member nobody listed (ADR-20261226-1e88; `files`: the repository's). Said after
-    "the locked rule"."""
+    privacy@1 doesn't allow a crate's published authors (review P12-D09). From ADR-20261226-1e88 (`files`: the
+    repository's, `skipped`: the projects recorded as not covered): service-boundaries@1 reads no TypeScript or
+    JavaScript, nor a workspace's member nobody listed; ci-tests@3 and earlier don't know a Node project's tests; and
+    charts@1 doesn't count one at the root. Said after "the locked rule"."""
     if name == "adr-index":
         if services and locked < 2:
             return "checks only the root's ADR index, not the listed projects'"
@@ -344,6 +353,10 @@ def outgrown(
         if unread := boundaries.unread_before(root, listed, files):
             return f"doesn't read {_where(unread)}, in a workspace here and not listed"
         return None
+    if name == "charts":
+        if locked < 2 and ci.root_stack(root, listed, files, skipped) == "node":
+            return "doesn't count the root's TypeScript or JavaScript project"
+        return None
     if name != "ci-tests":
         return None
     installs = ci.install_command(root)[0] is not None
@@ -352,6 +365,10 @@ def outgrown(
     stacks += [folder for folder in listed if ci.stack_of(root, folder) in ("go", "rust")]
     if stacks and locked < 3:
         return f"accepts only pytest, and Go or Rust runs the tests of {_where(stacks)}"
+    in_node = ["."] if ci.root_stack(root, listed, files, skipped) == "node" else []
+    in_node += [folder for folder in listed if ci.stack_of(root, folder) == "node"]
+    if in_node and locked < 4:
+        return f"doesn't accept npm, pnpm, vitest or jest, which run the tests of {_where(in_node)}"
     if locked >= 2:
         return None
     if listed and not installs:
@@ -376,18 +393,61 @@ def safe_target(root: Path, path: str) -> bool:
 # root (a pyproject.toml, setup.py, setup.cfg or requirements*.txt), and has no option to ask for one
 NO_RUNNER = "SeamSpec has no pytest runner (it sets one up only for a Python project at the repository's root)"
 RUNNER_TABLE = "[runners.pytest]"
+# SeamSpec 0.1's own preset for it, less its comments. `seamspec init` leaves it in the config, commented out, only
+# when it found no runner at all: beside `[runners.vitest]` the person adds it (ADR-20261226-1e88, change H.6)
+PYTEST_PRESET = """[runners.pytest]
+cmd = ["pytest", "-c", ".seamspec/pytest.ini", "--rootdir=.", "--noconftest", "--continue-on-collection-errors", "-q", \
+"-p", "no:cacheprovider", "--junitxml={report}", "{each}"]
+harness_dir = ".seamspec/tests"
+filename = "test_{id}.py"
+report = "junit"
+config_files = [".seamspec/pytest.ini"]
+paths = ["**/*.py"]"""
+VITEST_RULES = "tests/seamspec"  # where SeamSpec's vitest runner keeps its rules' tests
+
+
+def _runners(root: Path) -> dict[str, object] | None:
+    """The config's runner tables by name; None without a config that can be read."""
+    try:
+        config = tomllib.loads((root / CONFIG).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return None
+    runners = config.get("runners")
+    return (
+        {name: table for name, table in runners.items() if isinstance(table, dict)} if isinstance(runners, dict) else {}
+    )
+
+
+def vitest_on(root: Path) -> bool:
+    """Whether SeamSpec runs rules with vitest here: `[runners.vitest]` in its config or, before `seamspec init`
+    wrote one, whether it will: SeamSpec 0.1 looks for vitest in the root's `package.json` alone (change H.4)."""
+    runners = _runners(root)
+    return "vitest" in (node.named_packages(node.manifest(root)) if runners is None else runners)
+
+
+def preset_in_config(root: Path) -> bool:
+    """Whether the config holds SeamSpec's commented-out pytest table, to uncomment; without one yet, it will."""
+    text = _text(root, CONFIG)
+    return text is None or re.search(r"^#\s*\[runners\.pytest\]", text, re.MULTILINE) is not None
+
+
+def vitest_takes_rules(root: Path) -> bool:
+    """Whether the project's own vitest run would pick SeamSpec's rules up too (change H.5): its test script runs
+    vitest, and neither that nor vitest's settings name their folder or say which files are tests."""
+    script = node.test_command(node.manifest(root))
+    if not re.search(r"\bvitest\b", script) or VITEST_RULES in script or re.search(r"\s--dir\b", script):
+        return False
+    settings = [_text(root, f"{name}.config.{end}") or "" for name in ("vitest", "vite")
+                for end in ("ts", "mts", "cts", "js", "mjs", "cjs")]  # fmt: skip
+    return not any(VITEST_RULES in text or re.search(r"\b(?:include|dir)\s*:", text) for text in settings)
 
 
 def runner_configured(root: Path) -> bool:
     """Whether `.seamspec/config.toml` has a `[runners.pytest]` table, which every hygiene rule needs: without it
     `seamspec propose` refuses them ("unknown runner 'pytest'"). True when the file can't be read, as SeamSpec then
     says so itself. Only looks."""
-    try:
-        config = tomllib.loads((root / CONFIG).read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
-        return True
-    runners = config.get("runners")
-    return isinstance(runners, dict) and isinstance(runners.get("pytest"), dict)
+    runners = _runners(root)
+    return runners is None or "pytest" in runners
 
 
 PYTEST_INI = ".seamspec/pytest.ini"
@@ -397,12 +457,7 @@ def pytest_ini_missing(root: Path) -> bool:
     """Whether `[runners.pytest]` names SeamSpec's own `.seamspec/pytest.ini` (in its command or its config files)
     and the file isn't there: the runner was turned on by hand after `seamspec init` ran without it, and only
     `seamspec init` writes the file (review P12-T01). False when the config can't be read."""
-    try:
-        config = tomllib.loads((root / CONFIG).read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
-        return False
-    runners = config.get("runners")
-    table = runners.get("pytest") if isinstance(runners, dict) else None
+    table = (_runners(root) or {}).get("pytest")
     if not isinstance(table, dict):
         return False
     named = [item for key in ("cmd", "config_files") if isinstance(table.get(key), list) for item in table[key]]
