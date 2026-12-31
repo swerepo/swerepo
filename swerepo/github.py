@@ -295,8 +295,10 @@ DEPENDABOT_TEMPLATE = "github/dependabot"
 PYTHON_DEPENDABOT = 2  # the newest a repository with one Python project is given
 DEPENDABOT_V3 = f"{DEPENDABOT_TEMPLATE}@3"
 DEPENDABOT_V4 = f"{DEPENDABOT_TEMPLATE}@4"
+DEPENDABOT_V5 = f"{DEPENDABOT_TEMPLATE}@5"
 PYTHON_ECOSYSTEMS = ("uv", "pip")
 ECOSYSTEMS = (*PYTHON_ECOSYSTEMS, "gomod", "cargo")  # @4's, in its order (ADR-20261208-4d3b, change C)
+ALL_ECOSYSTEMS = (*ECOSYSTEMS, "npm")  # @5's (ADR-20261226-1e88, change D)
 _DEPENDABOT_HEAD = """\
 # Written by SWERepo (SWEREPO-SPEC §6.1). Weekly updates for GitHub Actions and Python dependencies, the root's and
 # each listed project's, each new version proposed once it is a week old: a broken or malicious release is usually
@@ -342,6 +344,12 @@ def dependabot_v4(folders: dict[str, list[str]]) -> str:
     """`github/dependabot@4` (ADR-20261208-4d3b, change C): as @3, with Go's (`gomod`) and Rust's (`cargo`) entries
     after Python's, for a repository with a Go or Rust project; Python-only repositories stay on @2 and @3."""
     return _dependabot(_DEPENDABOT_HEAD_V4, ECOSYSTEMS, folders)
+
+
+def dependabot_v5(folders: dict[str, list[str]]) -> str:
+    """`github/dependabot@5` (ADR-20261226-1e88, change D): as @4, with an `npm` entry last, which reads pnpm's lock
+    file too, for a repository with a TypeScript or JavaScript project; every other one keeps @2 to @4."""
+    return _dependabot(_DEPENDABOT_HEAD_V4, ALL_ECOSYSTEMS, folders)
 
 
 def _dependabot(head: str, ecosystems: tuple[str, ...], folders: dict[str, list[str]]) -> str:

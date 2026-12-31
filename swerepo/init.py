@@ -2995,9 +2995,11 @@ def _dependabot_folders(ctx: _Context) -> dict[str, list[str]]:
     workspace is its workspace's folder, and one with Python's other files (`pyproject.toml`, `setup.py`,
     `setup.cfg`, `Pipfile`, `requirements*.txt`) is `pip`; `/` only when the root has that ecosystem's files. Go:
     each module, the root's and each listed one. Rust: the root with a `Cargo.toml`, and each listed crate, a Cargo
-    workspace's member as its workspace's folder (one `Cargo.lock`), each folder once (review P12-D24 point 3)."""
-    root = ctx.root
-    folders: dict[str, list[str]] = {name: [] for name in github.ECOSYSTEMS}
+    workspace's member as its workspace's folder (one `Cargo.lock`), each folder once (review P12-D24 point 3). npm and
+    pnpm: the same, a workspace once at its root, with or without a lock file; yarn and bun get none, and nor does a
+    root `package.json` that only holds tools (ADR-20261226-1e88, change D)."""
+    root, files = ctx.root, ctx.detection.files
+    folders: dict[str, list[str]] = {name: [] for name in github.ALL_ECOSYSTEMS}
 
     def add(ecosystem: str, folder: str) -> None:
         where = "/" if folder == "." else f"/{folder}"
@@ -3006,6 +3008,8 @@ def _dependabot_folders(ctx: _Context) -> dict[str, list[str]]:
 
     root_uv = (root / "uv.lock").is_file()
     other = [name for name in ("go.mod", "Cargo.toml") if (root / name).is_file()]
+    if (root / node.MANIFEST).is_file() and not node.only_tools(root, files):
+        other.append(node.MANIFEST)
     if root_uv:
         add("uv", ".")
     elif _pip_files(root) or not (other or ctx.listed):  # no manifest at all: pip on `/`, as 0.2.0 wrote
@@ -3014,6 +3018,8 @@ def _dependabot_folders(ctx: _Context) -> dict[str, list[str]]:
         add("gomod", ".")
     if "Cargo.toml" in other:
         add("cargo", ".")
+    if node.MANIFEST in other and node.manager(root, ".", files)[0] is not None:
+        add("npm", ".")
     for project in ctx.listed:
         folder = root / project
         stack = ci.stack_of(root, project)
@@ -3021,6 +3027,9 @@ def _dependabot_folders(ctx: _Context) -> dict[str, list[str]]:
             add("gomod", project)
         elif stack == "rust":
             add("cargo", ci.cargo_workspace(root, project) or project)
+        elif stack == "node":
+            if node.manager(root, project, files)[0] is not None:
+                add("npm", node.workspace_of(root, project) or project)
         elif (folder / "uv.lock").is_file():
             add("uv", project)
         elif (workspace := ci.workspace_root(root, folder)) is not None and (workspace / "uv.lock").is_file():
@@ -3033,8 +3042,11 @@ def _dependabot_folders(ctx: _Context) -> dict[str, list[str]]:
 def _dependabot_file(ctx: _Context) -> tuple[tuple[str, str], dict[str, str]]:
     """`.github/dependabot.yml`'s render and inputs: `github/dependabot@2` while one Python entry on `/` says it all,
     as 0.2.0 wrote it (so a single project's file never churns), `github/dependabot@3` built in code for Python's
-    other shapes, and `@4` only with a Go or Rust folder (ADR-20261208-4d3b, change C)."""
+    other shapes, `@4` only with a Go or Rust folder (ADR-20261208-4d3b, change C), and `@5` only with an npm or pnpm
+    one (ADR-20261226-1e88, change D)."""
     folders = _dependabot_folders(ctx)
+    if folders["npm"]:
+        return (github.DEPENDABOT_V5, github.dependabot_v5(folders)), rebuild.dependabot_inputs(folders, npm=True)
     if folders["gomod"] or folders["cargo"]:
         return (github.DEPENDABOT_V4, github.dependabot_v4(folders)), rebuild.dependabot_inputs(folders, every=True)
     python = [(name, listed) for name, listed in folders.items() if listed]

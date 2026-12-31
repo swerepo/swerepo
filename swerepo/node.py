@@ -837,6 +837,95 @@ def strict_already(checks: Iterable[str]) -> bool:
     return not {PINNED_BIOME, *TYPE_TOOLS} & set(checks)
 
 
+# --- what ships with a project (change E) ------------------------------------------------------------------------
+
+_RUNTIME = ("dependencies", "optionalDependencies", "peerDependencies")
+_PACKAGE = re.compile(r"(?:@[A-Za-z0-9~_-][A-Za-z0-9._~-]*/)?[A-Za-z0-9~_-][A-Za-z0-9._~-]*")
+READ_FOR_RUNTIME = (MANIFEST, PNPM_WORKSPACE, *LOCKS)  # the files `runtime` reads, by name
+
+
+@dataclass(frozen=True)
+class Runtime:
+    """A project's runtime dependencies: those from outside the repository, and each manifest's own of its workspace:
+    `tied` for good (`workspace:`, a path inside the repository), or `ranged`, a member's name with a version."""
+
+    outside: frozenset[str] = frozenset()
+    tied: frozenset[tuple[str, str]] = frozenset()
+    ranged: frozenset[tuple[str, str]] = frozenset()
+    pnpm: bool = False
+    bad: tuple[str, ...] = ()
+
+    def added_since(self, before: Runtime) -> set[str]:
+        """The dependencies from outside that weren't there before. pnpm takes a member's name with a version from the
+        registry, unless told otherwise, so one that was tied to the repository's own counts as new then."""
+        moved = {name for _, name in before.tied & self.ranged} if self.pnpm else set()
+        return set(self.outside - before.outside) | moved
+
+
+def _inside(folder: str, path: str) -> bool:
+    """Whether a `file:` or `link:` path, from `folder`, stays inside the repository."""
+    if path.startswith(("/", "~")):
+        return False
+    return posixpath.normpath(posixpath.join(folder, path)).split("/")[0] != ".."
+
+
+def _entries(
+    data: dict[str, Any], folder: str, members: set[str], bad: list[str]
+) -> tuple[set[str], set[str], set[str]]:
+    """(outside, tied, ranged) of one manifest's runtime lists. An alias (`"x": "npm:real@^1"`) counts by its real
+    name. What can't be read is named by its place, never its text (`inv_ab57c6ff`)."""
+    outside: set[str] = set()
+    tied: set[str] = set()
+    ranged: set[str] = set()
+    where = _join(folder, MANIFEST)
+    for key in _RUNTIME:
+        if key in data and not isinstance(data[key], dict):
+            bad.append(f"{key} of {where} isn't a table")
+        for number, (name, spec) in enumerate(_table(data, key).items(), start=1):
+            alias = re.fullmatch(r"npm:(@?[^@]+)(?:@.*)?", spec) if isinstance(spec, str) else None
+            real = alias[1] if alias else name
+            if not isinstance(spec, str) or not _PACKAGE.fullmatch(real):
+                bad.append(f"entry {number} of {key} in {where} isn't a package and a version")
+            elif alias:
+                outside.add(real)
+            elif spec.startswith("workspace:"):
+                tied.add(name)
+            elif path := re.fullmatch(r"(?:(?:file|link):)?((?:\.{1,2}(?:/.*)?|~?/.*))|(?:file|link):(.+)", spec):
+                (tied if _inside(folder, path[1] or path[2]) else outside).add(name)
+            elif name in members and ":" not in spec.removeprefix("catalog:") and "/" not in spec:
+                ranged.add(name)
+            else:
+                outside.add(name)
+    return outside, tied, ranged
+
+
+def runtime(root: Path, folder: str, files: Iterable[str], listed: Iterable[str]) -> Runtime:
+    """What the project in `folder` ships with (change E): its own runtime lists and, for a workspace, those of each
+    member that isn't listed, as a listed one has a rule of its own."""
+    files, listed = list(files), set(listed)
+    workspace = workspace_of(root, folder) or folder
+    inside = workspace_members(root, workspace, files)
+    names = {name for one in inside if isinstance(name := manifest(root, one).get("name"), str)}
+    outside: set[str] = set()
+    tied: set[tuple[str, str]] = set()
+    ranged: set[tuple[str, str]] = set()
+    bad: list[str] = []
+    for one in [folder, *(inside if workspace == folder else [])]:
+        if one != folder and one in listed:
+            continue
+        text = _text(root / one / MANIFEST)
+        data = manifest(root, one)
+        if not data and text.strip() and re.sub(r"\s", "", text) != "{}":
+            bad.append(f"{_join(one, MANIFEST)} isn't a valid package.json")
+        found = _entries(data, one, names, bad)
+        outside |= found[0]
+        tied |= {(one, name) for name in found[1]}
+        ranged |= {(one, name) for name in found[2]}
+    return Runtime(
+        frozenset(outside), frozenset(tied), frozenset(ranged), _uses_pnpm(root, workspace), tuple(bad)
+    )  # fmt: skip
+
+
 # --- tests and tools --------------------------------------------------------------------------------------------
 
 _TEST_FILE = re.compile(r"\.(?:test|spec)\.[cm]?[jt]sx?$")

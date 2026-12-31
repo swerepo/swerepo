@@ -18,8 +18,9 @@
 - Fixed after SeamSpec's reviewer read step 2's rules: listing a package after the first setup held its neighbours' old code to a linter and types they never had set up, since the root's recorded "strict" was carried over. The choice is made again then, unless the person, or a new repository, had chosen it.
 - Fixed after its second read: `swerepo init` crashed when the only packages left in a workspace had folder names that can't go into a workflow, such as one with a space. `init` and `check` now name such a package as not covered.
 - Four SeamSpec rules on workspaces, approved by the owner on 2026-12-31 after two rounds with SeamSpec's reviewer: three replace step 1's rules whose wording had no workspaces, one is new (the packages a listed one uses are built first).
+- Build step 3 (changes D and E): Dependabot gets an `npm` entry, which covers pnpm too: a workspace once at its root, each other project its own folder, with the same week-long wait. A new name in a `package.json`'s `dependencies`, `optionalDependencies` or `peerDependencies` needs an ADR; `devDependencies` and the repository's own packages don't.
 - Not run yet, since nothing was downloaded: pnpm, biome and jest themselves.
 
 ## Next
 
-- Build step 3: Dependabot for npm, and the dependency rule.
+- Build step 4: service boundaries for Node projects.

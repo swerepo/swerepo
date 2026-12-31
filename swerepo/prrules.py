@@ -19,7 +19,7 @@ from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
-from swerepo import deploy, standard
+from swerepo import deploy, node, standard
 from swerepo.boundaries import Repository
 from swerepo.check import MISSING, NOT_CHOSEN, OK, UNKNOWN, Finding, UsageError
 from swerepo.detect import cargo_member_folders
@@ -355,6 +355,7 @@ class _Base:
         self.files = [name for name in listing.split("\0") if name]  # as git writes names, never quoted (PR #51)
         state = _state_at(ctx, merge_base)
         listed = ctx.state.projects_listed if ctx.state else []
+        self.listed = listed
         self.shared = ctx.state.projects_shared if ctx.state else []
         # shared now or then: a package can be retired, or recorded, in the change that replaces it (review P13-F07)
         self.ever = list(dict.fromkeys([*self.shared, *(state.projects_shared if state else [])]))
@@ -362,6 +363,23 @@ class _Base:
         self.then = _AtBase(ctx.root, projects, self.files, self.read)
         self.still = Repository(ctx.root, projects, list(ctx.detection.files))
         self.now = Repository(ctx.root, [".", *listed], list(ctx.detection.files))
+
+    @functools.cached_property
+    def runtimes(self) -> dict[str, node.Runtime]:
+        """What each Node project shipped with there, "." for the root's: its manifests, with their workspaces', put in
+        a folder outside the repository and read as today's are."""
+        names = [name for name in self.files if name.rpartition("/")[2] in node.READ_FOR_RUNTIME]
+        names = [name for name in names if "node_modules" not in name.split("/")]
+        with tempfile.TemporaryDirectory(prefix="swerepo-") as scratch:
+            root = Path(scratch)
+            for name in names:
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                held = name.rpartition("/")[2] in (
+                    node.MANIFEST,
+                    node.PNPM_WORKSPACE,
+                )  # of a lock, only that it's there
+                (root / name).write_text((self.read(name) or "") if held else "", encoding="utf-8")
+            return {folder: node.runtime(root, folder, names, self.listed) for folder in [".", *self.listed]}
 
     def outside(self, project: str, path: str, old: set[str], new: set[str]) -> tuple[set[str], set[str]]:
         """`old` and `new`, what `path` depends on then and now, without the shared packages. One that came from a
@@ -394,7 +412,8 @@ def _new_dependencies(
 ) -> list[Finding]:
     """New runtime dependencies of the project in `project` ("" for the root), each needing an ADR (spec §6.5): in
     its pyproject.toml and pip's requirements.txt, its go.mod's direct requires, and its Cargo.toml's runtime and build
-    dependencies, a workspace's unlisted members included (ADR-20261208-4d3b, change D); never the repository's own
+    dependencies, a workspace's unlisted members included (ADR-20261208-4d3b, change D), and its package.json's but
+    `devDependencies`, the same way (ADR-20261226-1e88, change E); never the repository's own
     shared packages (ADR-20261223-8c26)."""
     c = "pr"
     item = f"pr.dependencies.{project}" if project else "pr.dependencies"
@@ -422,6 +441,12 @@ def _new_dependencies(
         if new - old and not path:
             path = _join(project, "Cargo.toml")
         added |= new - old
+    if ctx.exists(where := _join(project, node.MANIFEST)):
+        now = node.runtime(ctx.root, project or ".", ctx.detection.files, listed)
+        found += [Finding(c, item, UNKNOWN, f"can't read dependencies: {e}", where) for e in now.bad]
+        if new := now.added_since(base.runtimes.get(project or ".", node.Runtime())):
+            path = path or where
+            added |= new
     if added:
         names = ", ".join(sorted(added))
         where = f" in {project}" if project else ""
