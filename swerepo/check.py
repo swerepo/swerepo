@@ -780,7 +780,7 @@ def _ci(ctx: Context) -> list[Finding]:
         found.extend(_rust_toolchains(ctx))
         files = list(ctx.detection.files)
         listed = ctx.state.projects_listed if ctx.state else []  # the root's pytest leaves them out (P10-T05)
-        found.extend(_node_workspaces(ctx))
+        found.extend(_node_projects(ctx))
         if root_jobs and stack == "node":
             found.extend(_node_tests(ctx, ".", listed))
         elif root_jobs and stack in ("go", "rust"):  # Go's and Rust's test commands pass with none (P12-D07 point 4)
@@ -998,9 +998,40 @@ def _node_linter(ctx: Context) -> Finding:
     return _ok("ci", "ci.linter", f"linting: {'; '.join(said)}")
 
 
-def _node_workspaces(ctx: Context) -> list[Finding]:
-    """Each Node project's workspace, as recorded, still matches its files: the packages built before its checks, and
-    the members its jobs check (ADR-20261226-1e88, change C). Only while the workflow is SWERepo's."""
+def _node_jobs(ctx: Context, project: ci.Project, now: ci.Project) -> list[Finding]:
+    """A Node project's jobs, as recorded, still match its files: the manager, the lock file, the Node versions and the
+    scripts or tools they run (change I.2). A missing lock file is a warning: CI installs whatever is newest."""
+    name, where = ("", "") if project.folder == "." else (f":{project.folder}", f"{project.folder}/: ")
+    lock = "pnpm-lock.yaml" if now.manager == "pnpm" else "package-lock.json"
+    at = f" at {'the root' if now.workspace == '.' else now.workspace + '/'}" if now.workspace else ""
+    found = []
+    if not now.lock:
+        message = f"{where}no lock file: commit {lock}{at}, so CI installs the versions you do"
+        found.append(_missing("ci", f"ci.node-lock{name}", message, blocking=False))
+    versions = now.node_file or ", ".join(now.node)
+    changed = []
+    if project.manager != now.manager:
+        changed.append(f"the package manager (now {now.manager})")
+    if project.lock != now.lock:
+        changed.append(f"the lock file (now {now.lock or 'none'})")
+    if (project.node_file, project.node) != (now.node_file, now.node):
+        changed.append(f"the Node versions (now {versions})")
+    if project.checks != now.checks:
+        runs = ", ".join(node.command(check, now.manager) for check in now.checks)
+        changed.append(f"what its jobs run (now {runs or 'its members only'})")
+    if changed:
+        message = f"{where}swerepo-ci.yml is behind the project: {'; '.join(changed)} changed: swerepo update"
+        found.append(Finding("ci", f"ci.node{name}", OUTDATED, message, standard.CI_WORKFLOW))
+    else:
+        message = f"{where}tests Node {versions} with {now.manager}"
+        found.append(_ok("ci", f"ci.node{name}", message, standard.CI_WORKFLOW))
+    return found
+
+
+def _node_projects(ctx: Context) -> list[Finding]:
+    """Each Node project, as recorded, still matches its files: what its jobs run (`_node_jobs`), and its workspace: the
+    packages built before its checks, and the members its jobs check (ADR-20261226-1e88, changes C and I.2). Only while
+    the workflow is SWERepo's."""
     record = _ci_unchanged(ctx)
     try:
         inputs = rebuild.workflow_from(record.inputs) if record is not None and record.inputs is not None else None
@@ -1014,8 +1045,18 @@ def _node_workspaces(ctx: Context) -> list[Finding]:
     for project in ([inputs.root_other] if inputs.root_other else []) + inputs.projects:
         if project.stack != "node" or not (ctx.root / project.folder / node.MANIFEST).is_file():
             continue
+        manager, problem = node.manager(ctx.root, project.folder, ctx.detection.files)
+        if manager is None:  # its jobs run as recorded, with a manager the files no longer name
+            item = "ci.node" if project.folder == "." else f"ci.node:{project.folder}"
+            found.append(_missing("ci", item, problem, standard.CI_WORKFLOW, blocking=False))
+            continue
         now = ci.stack_project(ctx.root, project.folder, "node", project.lint, listed=listed,
                                files=ctx.detection.files, skipped=skipped)  # fmt: skip
+        found.extend(_node_jobs(ctx, project, now))
+        if project.folder == "." and ctx.detection.seamspec:
+            for tool, line in node.reads_locked(ctx.root, project.checks, ctx.detection.files):
+                message = f"{tool} would touch locked SeamSpec rules when run locally: add {line}"
+                found.append(_missing("ci", f"ci.seamspec-excluded:{tool}", message, blocking=False, fix=f"add {line}"))
         if not any((project.workspace, project.builds, project.members, now.workspace, now.builds, now.members)):
             continue
         item = "ci.node-workspace" if project.folder == "." else f"ci.node-workspace:{project.folder}"

@@ -101,7 +101,8 @@ def test_biome_keeps_to_code_and_leaves_what_others_write(tmp_path, staged):
         '      "!!tests/seamspec",\n      "!**/*.{md,yml,yaml}"\n    ]\n  },\n'
         '  "formatter": {\n    "indentStyle": "space"\n  }\n}\n'
     )
-    assert node.biome_left(root, ["script:format:check"]) == []
+    written = [".github/swerepo/", ".seamspec/", "tests/seamspec/", "docs/adr/", "chart/templates/", "AGENTS.md"]
+    assert node.biome_left(root, ".", ["script:format:check"], written) == ("biome.json", [])
 
 
 def test_a_name_npm_would_refuse_is_never_given(tmp_path, tools):

@@ -63,13 +63,18 @@ class Hygiene:
 HYGIENE = {
     rule.name: rule
     for rule in (
-        Hygiene(  # @2: a crate's published authors in Cargo.toml (review P12-D09, P12-D14.3)
-            "privacy", "security", 2,
-            "No personal email addresses or home-folder paths in tracked files",
-            "Every tracked text file is free of personal email addresses and home-folder paths. Allowed: GitHub "
+        # @2: a crate's published authors in Cargo.toml (review P12-D09, P12-D14.3); @3: the people a package.json
+        # names, and npm logins (ADR-20261226-1e88, change I.4)
+        Hygiene(
+            "privacy", "security", 3,
+            "No personal email addresses, home-folder paths or npm logins in tracked files",
+            "Every tracked text file is free of personal email addresses and home-folder paths, and no .npmrc holds "
+            "the value of an _authToken, _auth or _password (${NPM_TOKEN} only names a variable; a default written "
+            "into it is a value). Allowed: GitHub "
             "noreply addresses, reserved example domains, git@ in SSH remotes, emails declared in pyproject.toml's "
             "[project] authors and maintainers or in a tracked Cargo.toml's [package] or [workspace.package] "
-            "authors, emails in SECURITY.md, placeholder home folders (/Users/me, "
+            "authors, emails of the author, contributors and maintainers in a tracked package.json, emails in "
+            "SECURITY.md, placeholder home folders (/Users/me, "
             "/home/user, C:\\Users\\you, runner, Shared), any line marked 'swerepo: allow-privacy', and the files "
             "or folders under [privacy] allow_paths in .swerepo.toml. A finding names the file, line and kind, "
             "never what was found.",
@@ -328,10 +333,11 @@ def outgrown(
     or None while it still does (review P12-D14): adr-index@1 checks the root's ADR index only (PR #40 review), and
     @2 asks a shared package (`shared`, with service docs on) for one too (ADR-20261223-8c26); ci-tests@1 and @2
     accept only pytest (review P12-D01), and @1 asks for a root test job running `uv run pytest` (review P11-D05);
-    privacy@1 doesn't allow a crate's published authors (review P12-D09). From ADR-20261226-1e88 (`files`: the
-    repository's, `skipped`: the projects recorded as not covered): service-boundaries@1 reads no TypeScript or
-    JavaScript, nor a workspace's member nobody listed; ci-tests@3 and earlier don't know a Node project's tests; and
-    charts@1 doesn't count one at the root. Said after "the locked rule"."""
+    privacy@1 doesn't allow a crate's published authors (review P12-D09), nor @2 a package.json's people. From
+    ADR-20261226-1e88 (`files`: the repository's, `skipped`: the projects recorded as not covered):
+    service-boundaries@1 reads no TypeScript or JavaScript, nor a workspace's member nobody listed; ci-tests@3 and
+    earlier don't know a Node project's tests; and charts@1 doesn't count one at the root. Said after "the locked
+    rule"."""
     if name == "adr-index":
         if services and locked < 2:
             return "checks only the root's ADR index, not the listed projects'"
@@ -342,6 +348,8 @@ def outgrown(
     if name == "privacy":
         if locked < 2 and privacy.cargo_declared(root):
             return "doesn't allow the authors a Cargo.toml declares"
+        if locked < 3 and privacy.package_declared(root):
+            return "doesn't allow the people a package.json names"
         return None
     if name == "service-boundaries":
         if locked >= 2:

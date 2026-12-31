@@ -236,8 +236,7 @@ def test_biome_gets_the_lines_to_add_before_merging(tmp_path):
     package = _package(devDependencies={"@biomejs/biome": "2.6.12", "vitest": "5"})
     root = make(git_init(tmp_path), {**APP, "package.json": package, "biome.json": "{}\n"})
     plan = make_plan(root, only=["ci"], hosts=[])
-    assert any('"!!.github/swerepo", "!!.seamspec", "!!tests/seamspec"' in step for step in plan.before_merge)
-    make(
-        root, {"biome.json": '{"files": {"includes": ["**", "!!.github/swerepo", "!!.seamspec", "!!tests/seamspec"]}}'}
-    )
+    entries = '"!!.github/swerepo", "!!.seamspec", "!!tests/seamspec", "!**/*.{md,yml,yaml}"'
+    assert any(f"add {entries} to files.includes in biome.json" in step for step in plan.before_merge)
+    make(root, {"biome.json": f'{{"files": {{"includes": ["**", {entries}]}}}}'})
     assert not any("biome.json" in step for step in make_plan(root, only=["ci"], hosts=[]).before_merge)

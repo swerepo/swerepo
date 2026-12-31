@@ -30,8 +30,15 @@
 - Fixed on the way: `--start` crashed on a folder that already held a JavaScript project.
 - The rule `inv_8436cbe6` replaces `inv_9744d166`, approved by the owner on 2026-12-31 after four rounds with SeamSpec's reviewer: every old test kept, npm's and pnpm's cases added, and its words on lock files, a missing members list and several starts corrected to what the code does.
 - Not run yet: jest, and SeamSpec's own command running rules in vitest and pytest together (a TypeScript rule passed with SeamSpec's vitest settings, run by hand). Step 7's trial does the second.
+- Build step 7 (change I), the smaller items:
+  - The privacy scan reports an npm login in any `.npmrc`, allows the people a `package.json` names, and knows TypeScript's and JavaScript's test files. `hygiene/privacy@3` does the first two, and is offered only where a `package.json` names an address.
+  - `swerepo check` says when a Node project moved on since its CI was written, when it has no lock file, and when biome, prettier or eslint would rewrite locked rules.
+  - Where CI runs biome's format check, `init` now also names Markdown and YAML, which biome checks from 2.6 on, for services too, and only what the settings don't leave out already. Tried with the real biome: with the line added, it finds nothing in SWERepo's files.
+  - A JavaScript row in `docs/OBSERVABILITY.md` (OpenTelemetry's own status, read on 2026-12-31), which test runners pass with no tests in `prepare-pr@8`, and the owner's line on needless complexity in `copilot-instructions@4`.
+  - The spec, the README and the changelog cover the whole phase.
+  - 51 deliberate breakages of this step's code were each caught by its tests.
 
 ## Next
 
-- Build step 7 (change I): the smaller items, the spec, the README and a trial on a real GitHub repository. Existing projects whose biome checks the whole repository meet the same YAML and Markdown problem: `init`'s note names only the JSON files today.
-- Also in step 7, the owner's choice: Copilot's review instructions ask for comments on needless complexity (an option, layer or interface nobody needs yet), as rule 12 of `AGENTS.md` asks of agents.
+- The trial on a real GitHub repository, with the owner's yes: SeamSpec running rules in vitest and pytest together, jest, and GitHub reading the new Dependabot file.
+- Gemini's code review of the whole phase (P14-F), then the pull request.

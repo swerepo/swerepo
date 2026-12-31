@@ -942,11 +942,13 @@ def _docs(
     return actions
 
 
-# OpenTelemetry's own status per language (opentelemetry.io, 2026-12-23), with where to start
+# OpenTelemetry's own status per language (opentelemetry.io, 2026-12-31), with where to start
 TELEMETRY_LANGUAGES = {
     "python": "| Python | stable | stable | development | [Python](https://opentelemetry.io/docs/languages/python/) |",
     "go": "| Go | stable | stable | stable | [Go](https://opentelemetry.io/docs/languages/go/) |",
     "rust": "| Rust | beta | stable | stable | [Rust](https://opentelemetry.io/docs/languages/rust/) |",
+    "node": "| JavaScript, TypeScript | stable | stable | development | "
+    "[JavaScript](https://opentelemetry.io/docs/languages/js/) |",
 }
 
 
@@ -1994,12 +1996,6 @@ def _ci(
                 "real first test, never mask the job (docs/agents/prepare-pr.md)")  # fmt: skip
         actions.append(Action(c, NOTE, None, note))
         before.append("write a first test: the test job fails until there is one")
-    left = node.biome_left(ctx.root, root_other.checks) if root_other is not None else []
-    if left and workflow.verb == CREATE:  # its settings are JSON: no block of SWERepo's (review P14-D14)
-        names = ", ".join(f'"{name}"' for name in left)
-        note = f"leave SWERepo's and SeamSpec's JSON files out of biome: add {names} to files.includes in biome.json"
-        actions.append(Action(c, NOTE, None, f"{note}, or CI's format check fails on them"))
-        before.append(f'{note} (with "**" first, if it has no files.includes)')
     if workflow.verb == CREATE and root_other is not None and _node_untested(ctx, root_other):
         before.append("write a first test: the test job fails until there is one")
     others = [w.path for w in ctx.detection.workflows if w.path != standard.CI_WORKFLOW]
@@ -4145,7 +4141,7 @@ def make_plan(
         plan.actions = [a for a in plan.actions if not (a.verb == NOTE and a.note == DEPENDENCY_GRAPH_NOTE)]
     ci_here = ci_result is not None and ci_result.inputs is not None
     if "ci" not in skip and (ci_here or (state is not None and standard.CI_WORKFLOW in state.files())):
-        plan.actions += _prettier_ignores(ctx, plan)
+        plan.actions += _prettier_ignores(ctx, plan) + _biome_notes(ctx, plan)
     if ctx.update and state is not None:
         plan.actions += _dropped(ctx, components, plan.actions)
     # A component counts as applied when init could write it: ci without a workflow isn't recorded as chosen.
@@ -4172,12 +4168,10 @@ DROPPED = "no longer in the standard: kept (delete it yourself if you don't need
 PRETTIER_READS = (".md", ".mdc", ".json", ".yml", ".yaml")  # of what SWERepo writes
 
 
-def _prettier_ignores(ctx: _Context, plan: Plan) -> list[Action]:
-    """The marked block in `.prettierignore` where CI runs Prettier (ADR-20261226-1e88, change B.4): its check fails on
-    files SWERepo writes, so the setup pull request would turn a passing project red. Prettier reads the file
-    only from the folder it runs in, so each such project has its own. It names SWERepo's files, the folders SWERepo
-    adds ADRs and progress entries to, SeamSpec's rules and the charts' templates, which aren't YAML yet; never a whole
-    folder of the person's. Planned last, whichever component runs, so a file added later is named too."""
+def _laid_out(ctx: _Context, plan: Plan) -> list[str]:
+    """What a formatter has to leave alone: SWERepo's files, the folders (each ending in "/") it adds ADRs and progress
+    entries to, SeamSpec's rules and the charts' templates, which aren't YAML yet; never a whole folder of the
+    person's."""
     recorded = {**ctx.state.files(), **ctx.state.blocks()} if ctx.state else {}
     written = {path: record.template for path, record in recorded.items()}
     written |= {a.path: a.record.template for a in plan.actions if a.path and a.record is not None}
@@ -4190,7 +4184,40 @@ def _prettier_ignores(ctx: _Context, plan: Plan) -> list[Action]:
     folders |= {".seamspec", "tests/seamspec", posixpath.dirname(github.RULESET_FILE)}
     folders |= {f"{chart.path}/templates" for chart in (ctx.charts or {}).values()}
     files = {p for p in written if p.endswith(PRETTIER_READS) and not any(p.startswith(f"{f}/") for f in folders)}
-    names = sorted(files | {f"{folder}/" for folder in folders})
+    return sorted(files | {f"{folder}/" for folder in folders})
+
+
+def _biome_notes(ctx: _Context, plan: Plan) -> list[Action]:
+    """Where CI runs biome's format check, what its settings still have to leave out: said when this run writes a file
+    biome would check. Its settings are JSON, so there is no block of SWERepo's to add (review P14-D14)."""
+    names = _laid_out(ctx, plan)
+    created = [a.path for a in plan.actions if a.verb == CREATE and a.path and a.path.endswith(PRETTIER_READS)]
+    wanted: dict[str, list[str]] = {}  # a service without settings of its own uses those above it
+    for project in _stack_projects(ctx).values():
+        prefix = "" if project.folder == "." else f"{project.folder}/"
+        if project.stack != "node" or not any(path.startswith(prefix) for path in created):
+            continue
+        inside_it = [name.removeprefix(prefix) for name in names if name.startswith(prefix)]
+        settings, left = node.biome_left(ctx.root, project.folder, project.checks, inside_it)
+        known = wanted.setdefault(settings, [])
+        known += [entry for entry in left if entry not in known]
+    actions = []
+    for settings, left in wanted.items():
+        if left:
+            entries = ", ".join(f'"{entry}"' for entry in left)
+            note = "leave the files SWERepo and SeamSpec write out of biome: "
+            note += f"add {entries} to files.includes in {settings}"
+            actions.append(Action("ci", NOTE, None, f"{note}, or CI's format check fails on them"))
+            plan.before_merge.append(f'{note} (with "**" first, if it has no files.includes)')
+    return actions
+
+
+def _prettier_ignores(ctx: _Context, plan: Plan) -> list[Action]:
+    """The marked block in `.prettierignore` where CI runs Prettier (ADR-20261226-1e88, change B.4): its check fails on
+    files SWERepo writes, so the setup pull request would turn a passing project red. Prettier reads the file
+    only from the folder it runs in, so each such project has its own. Planned last, whichever component runs, so a
+    file added later is named too."""
+    names = _laid_out(ctx, plan)
     actions = []
     for project in _stack_projects(ctx).values():
         if project.stack != "node" or not node.uses(ctx.root, project.folder, project.checks, "prettier"):

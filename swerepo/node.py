@@ -1015,6 +1015,10 @@ def uses(root: Path, folder: str, checks: Iterable[str], tool: str) -> bool:
 
 
 BIOME_SKIPS = ("!!.github/swerepo", "!!.seamspec", "!!tests/seamspec")  # biome 2's `files.includes`
+# biome 2.6 checks Markdown and YAML too: SWERepo's own files are laid out otherwise, and a Helm chart's templates
+# aren't YAML yet (found with the real biome)
+BIOME_CODE_ONLY = "!**/*.{md,yml,yaml}"
+LOCKED = (".seamspec", "tests/seamspec")  # SeamSpec's rules: their files are locked by their hash
 
 
 def biome_formats(root: Path, folder: str, checks: Iterable[str]) -> bool:
@@ -1024,13 +1028,80 @@ def biome_formats(root: Path, folder: str, checks: Iterable[str]) -> bool:
     return "tool:biome-format" in checks or any(re.search(r"\bbiome\s+(?:check|ci|format)\b", t) for t in texts)
 
 
-def biome_left(root: Path, checks: Iterable[str]) -> list[str]:
-    """What the root's biome settings still have to leave out: SWERepo's and SeamSpec's JSON files. Its settings are
-    JSON, so SWERepo has no marked block to add there (review P14-D14)."""
-    if not biome_formats(root, ".", checks):
-        return []
-    text = next((found for name in CONFIGS["biome"] if (found := _text(root / name))), "")
-    return [entry for entry in BIOME_SKIPS if entry.lstrip("!") not in text]
+def _biome_settings(root: Path, folder: str) -> tuple[str, str]:
+    """The biome settings a run in `folder` uses, its own or the nearest above it: (their folder, the file's name)."""
+    for place in (folder, *(str(p) for p in PurePosixPath(folder).parents)):
+        for name in CONFIGS["biome"]:
+            if (root / place / name).is_file():
+                return place, name
+    return folder, CONFIGS["biome"][0]
+
+
+def _biome_reads(includes: Any, path: str) -> bool:
+    """Whether biome 2's `files.includes` lets it read `path`: the last pattern that matches decides, and `!!` always
+    leaves out. Without a list, it reads everything."""
+    if not isinstance(includes, list):
+        return True
+    reads = False
+    for pattern in (entry for entry in includes if isinstance(entry, str)):
+        globs = _braces(pattern.lstrip("!").removeprefix("./"))
+        if any(Glob(glob).matches(path, contents=True) for glob in globs):
+            if pattern.startswith("!!"):
+                return False
+            reads = not pattern.startswith("!")
+    return reads
+
+
+def biome_left(root: Path, folder: str, checks: Iterable[str], names: Iterable[str]) -> tuple[str, list[str]]:
+    """(the settings file, what it still has to leave out) so biome's format check passes over `names`, the files and
+    folders (ending in "/") in `folder` that SWERepo and SeamSpec write. Nothing where CI doesn't run that check, or
+    where the settings pass over them already."""
+    place, name = _biome_settings(root, folder)
+    settings = _join(place, name)
+    if not biome_formats(root, folder, checks):
+        return settings, []
+    text = _text(root / settings)
+    read = read_jsonc(text)
+    files = read.get("files") if isinstance(read, dict) else None
+    includes = files.get("includes") if isinstance(files, dict) else None
+    old = isinstance(files, dict) and bool({"include", "ignore"} & set(files))  # biome 1 reads no Markdown or YAML
+    below = "" if place == folder else f"{folder.removeprefix(f'{place}/')}/"
+    left = []
+    for one in names:
+        entry = next((skip for skip in BIOME_SKIPS if one.rstrip("/") == skip.lstrip("!")), BIOME_CODE_ONLY)
+        ending = "json" if entry in BIOME_SKIPS else "yaml" if one.endswith("/templates/") else "md"
+        path = f"{below}{one}x.{ending}" if one.endswith("/") else below + one  # any file in the folder
+        if entry in left or entry.lstrip("!") in text or (old and entry == BIOME_CODE_ONLY):
+            continue
+        if _biome_reads(includes, path):
+            left.append(entry)
+    order = (*BIOME_SKIPS, BIOME_CODE_ONLY)
+    return settings, sorted(left, key=order.index)
+
+
+def reads_locked(root: Path, checks: Iterable[str], files: Iterable[str]) -> list[tuple[str, str]]:
+    """(tool, what to add) for each of the root's tools whose settings don't pass over the locked rules it can read:
+    run by hand to fix files, it would rewrite them. Only for the tools CI's checks run."""
+    checks, held = list(checks), [f for f in files if f.startswith(tuple(f"{folder}/" for folder in LOCKED))]
+    found = []
+    folders = [folder for folder in LOCKED if any(f.startswith(f"{folder}/") for f in held)]
+    settings, left = biome_left(root, ".", checks, [f"{folder}/" for folder in folders])
+    if left:
+        found.append(("biome", f"{', '.join(json.dumps(entry) for entry in left)} to files.includes in {settings}"))
+    ignored = _text(root / ".prettierignore")
+    missing = [f"{folder}/" for folder in folders if folder not in ignored]
+    if missing and uses(root, ".", checks, "prettier"):
+        found.append(("prettier", f"{' and '.join(missing)} to .prettierignore"))
+    code = any(f.startswith("tests/seamspec/") and f.endswith(SOURCES) for f in held)
+    if code and uses(root, ".", checks, "eslint"):
+        names = [name for name in CONFIGS["eslint"] if (root / name).is_file()]
+        texts = [_text(root / name) for name in (*names, ".eslintignore")]
+        texts.append(json.dumps(manifest(root).get(_IN_MANIFEST["eslint"])))
+        if not any("tests/seamspec" in text for text in texts):
+            flat = bool(names) and names[0].startswith("eslint.config")
+            what = '{ ignores: ["tests/seamspec/**"] }' if flat else '"ignorePatterns": ["tests/seamspec/"]'
+            found.append(("eslint", f"{what} to {names[0] if names else 'its settings'}"))
+    return found
 
 
 # --- the commands ------------------------------------------------------------------------------------------------

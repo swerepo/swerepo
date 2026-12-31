@@ -59,6 +59,6 @@ What is being built now and next. The log of what each change did is in [progres
 | | **v0.6** (spec §20) | |
 | 13 | Production-ready services, observability and modular design (DDD) | done ([PR #64](https://github.com/swerepo/swerepo/pull/64), [review](reviews/phase-13.md)); fixes in [PR #66](https://github.com/swerepo/swerepo/pull/66) and [PR #67](https://github.com/swerepo/swerepo/pull/67) ([review](reviews/phase-13-release.md)); released as 0.6.0 ([PR #68](https://github.com/swerepo/swerepo/pull/68)) |
 | | **v0.7** (spec §20) | |
-| 14 | TypeScript and polyglot monorepos | in progress: build step 6 of 7 done (review P14-D, ADR-20261226-1e88) |
+| 14 | TypeScript and polyglot monorepos | in progress: all 7 build steps done, the trial on GitHub and Gemini's code review next (review P14-D, ADR-20261226-1e88) |
 | | **Later** (spec §20) | |
 | – | SeamSpec's OpenSpec importer, with no phase yet (ADR-20261206-d2d7) | |

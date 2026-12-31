@@ -711,16 +711,11 @@ def node_files(step: Step) -> dict[str, str]:
     }  # fmt: skip
 
 
-# biome 2.6 formats and lints Markdown and YAML too: SWERepo's own files are laid out otherwise, and a Helm chart's
-# templates aren't YAML yet. The starter's biome keeps to code and JSON (found with the real biome)
-BIOME_CODE_ONLY = "!**/*.{md,yml,yaml}"
-
-
 def _biome_settings(around: Around) -> str:
     """Laid out as biome itself would, since it checks this file too. Below other biome settings it says it isn't the
     root's, or the project above can't lint; without any above, it can't say so, or biome ignores it (both tried with
     biome 2.6.12)."""
-    entries = ["**", *node.BIOME_SKIPS, BIOME_CODE_ONLY, *(f"!!{folder}" for folder in around.biome)]
+    entries = ["**", *node.BIOME_SKIPS, node.BIOME_CODE_ONLY, *(f"!!{folder}" for folder in around.biome)]
     settings = {**({"root": False} if around.nested else {}), "files": {"includes": entries},
                 "formatter": {"indentStyle": "space"}}  # fmt: skip
     return json.dumps(settings, indent=2) + "\n"  # a list this long goes one item to a line, as json writes it
