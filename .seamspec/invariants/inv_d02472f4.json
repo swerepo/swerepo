@@ -1,0 +1,36 @@
+{
+  "schema_version": "1",
+  "id": "inv_d02472f4",
+  "title": "An existing Node project's code isn't checked whole for what the project never set up",
+  "assertion": "For a TypeScript or JavaScript project in a repository with history, at the root or listed with --projects, the lint job `swerepo init` writes only warns about types that have no script of their own, and with no linter set up gives biome's lint rules only the files a change touches, never their layout; those files do have to pass. What the project had set up stays required on every file: its own lint, format and type scripts that only check, and a linter or formatter it installs and has settings for. A project with no history is checked whole. `swerepo update` keeps the recorded choice, also where SWERepo would choose the other. The test job is not part of this rule: with no test it fails until there is one.",
+  "scope": {
+    "paths": [
+      "swerepo/node.py",
+      "swerepo/ci.py",
+      "swerepo/init.py",
+      "swerepo/detect.py",
+      "swerepo/templates/ci/"
+    ],
+    "tags": []
+  },
+  "status": "LOCKED",
+  "origin": {
+    "type": "manual",
+    "text": "ADR-20261226-1e88, review P14-D (changes A and B): from the rules the frozen design says the build would propose. Built in step 1 of Phase 14. Rewritten twice on 2026-12-28 after SeamSpec's reviewer read it: the title no longer promises a green job, the changed-files step is run for real, for a push and a pull request, at the root and in a listed folder, and `.prettierignore` has a rule of its own.",
+    "ref": null
+  },
+  "verification": {
+    "runner": "pytest",
+    "harness_path": ".seamspec/tests/test_inv_d02472f4.py",
+    "harness_sha256": "590906ee0dba4ed89b737d6c7404e4c0e377bebc34e780ba05edcb1ca3bc1d0f",
+    "assertion_sha256": "03ab14d356db421ce33fca494e261a901dc793673d98a542693718c9f56c0f5c"
+  },
+  "adr_id": null,
+  "created_at": "2026-12-27T08:54:05.483445Z",
+  "approved_at": "2026-12-31T03:26:52.957414Z",
+  "approved_by": "Vamshidhar Pandrapagada <25401978+vamshidhar-pandrapagada@users.noreply.github.com>",
+  "superseded_by": null,
+  "status_reason": null,
+  "decided_via": "terminal",
+  "critical": false
+}

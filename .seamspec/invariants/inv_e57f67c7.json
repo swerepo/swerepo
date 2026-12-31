@@ -1,0 +1,36 @@
+{
+  "schema_version": "1",
+  "id": "inv_e57f67c7",
+  "title": "Where a Node project's CI runs Prettier, the files SWERepo writes are left out of it",
+  "assertion": "Where the CI `swerepo init` writes for a TypeScript or JavaScript project runs Prettier, through a lint or format script or as the tool, each Markdown, JSON or YAML file SWERepo keeps current in that project's folder is covered by a marked block in the `.prettierignore` of the same folder, also when a later run adds the file. The person's own lines there stay, and the block never names `docs/`, `.github/` or `src/` whole. A project whose CI doesn't run Prettier gets no such file. The block also names the `templates/` folder of a chart SWERepo's CI checks, the person's own included, since those files aren't YAML until Helm renders them; that is not tested here.",
+  "scope": {
+    "paths": [
+      "swerepo/node.py",
+      "swerepo/ci.py",
+      "swerepo/init.py",
+      "swerepo/detect.py",
+      "swerepo/templates/ci/"
+    ],
+    "tags": []
+  },
+  "status": "LOCKED",
+  "origin": {
+    "type": "manual",
+    "text": "ADR-20261226-1e88, review P14-D (changes A and B): from the rules the frozen design says the build would propose. Built in step 1 of Phase 14. Rewritten twice on 2026-12-28 after SeamSpec's reviewer read it: split from the rule on existing projects, and limited to the files Prettier reads.",
+    "ref": null
+  },
+  "verification": {
+    "runner": "pytest",
+    "harness_path": ".seamspec/tests/test_inv_e57f67c7.py",
+    "harness_sha256": "f281e2fa03fbb2d15c6377f6e4e08292ca18ea8025865678d0a3144c750c5747",
+    "assertion_sha256": "ca47b998393c5013e031b63c68241c465f7297330b840706853e6962c1b174d4"
+  },
+  "adr_id": null,
+  "created_at": "2026-12-29T04:35:33.008271Z",
+  "approved_at": "2026-12-31T03:28:17.748181Z",
+  "approved_by": "Vamshidhar Pandrapagada <25401978+vamshidhar-pandrapagada@users.noreply.github.com>",
+  "superseded_by": null,
+  "status_reason": null,
+  "decided_via": "terminal",
+  "critical": false
+}
