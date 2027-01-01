@@ -4779,6 +4779,9 @@ def apply_seamspec(plan: Plan, root: Path, store: TemplateStore | None = None) -
         elif "trust" in said or "isn't set up for this clone" in said:
             lines.append("Not verified here: this clone isn't trusted for test runs (seamspec trust); seamspec review "
                          "runs each rule before you approve it")  # fmt: skip
+        elif "since it was last confirmed" in said and not re.search(r"\brules? fails?\b|^failed:", said, re.MULTILINE):
+            lines.append("No rule fails here: SeamSpec's settings for running tests changed, and seamspec review asks "
+                         "you to confirm them first")  # fmt: skip
         else:
             lines.append("A proposed rule fails here: seamspec verify --proposed <id> shows which; reject it in "
                          "seamspec review, or fix what it found")  # fmt: skip

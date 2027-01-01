@@ -94,4 +94,6 @@ What the build added to the design, or does differently:
   nobody's here; and `check --ci` doesn't ask for the tools `AGENTS.md`'s commands need, which its job never runs. The `seamspec`
   job builds the workspace packages that others use, as the packages' own jobs do: a rule about one failed without. And
   where a workspace's listed packages have the jobs, the root's own lint script counts for what formatters leave alone.
+  SeamSpec keeps rules written in TypeScript in the root's `tests/seamspec/`, so the boundaries pass over them: a rule
+  about a listed package isn't the root using it.
 - `tools/released_snapshot.py` covers `ci/workflow@8` and `github/dependabot@5`, for the snapshot of 0.7.0.

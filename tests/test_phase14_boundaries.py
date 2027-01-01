@@ -246,6 +246,24 @@ def test_a_folder_in_no_workspace_is_nobodys(tmp_path: Path):
     assert found(shop(tmp_path, files), [".", WEB, ORDERS]) == []
 
 
+@pytest.mark.parametrize(("where", "crosses"), [
+    ("tests/seamspec/inv_0a1b2c3d.test.ts", False),
+    (".seamspec/proposed/inv_0a1b2c3d/a.test.ts", False),
+    ("tests/shop.test.ts", True),  # the root's own tests still count
+    ("tests/seamspec.test.ts", True),
+])  # fmt: skip
+def test_seamspecs_rules_may_test_any_project(tmp_path: Path, where: str, crosses: bool):
+    """Phase 14's trial: SeamSpec keeps every rule written in TypeScript in the root's `tests/seamspec/`, so the
+    commit hook refused the first one about a listed package."""
+    up = "../" * where.count("/")
+    root = shop(tmp_path, {where: f'import {{ total }} from "{up}{WEB}/src/cart.js"\n', f"{WEB}/src/cart.ts": "",
+                           f"{COMMON}/src/b.ts": "", "pnpm-lock.yaml": "", ".seamspec/config.toml": "",
+                           ".swerepo.toml": f'[projects]\nlisted = ["{WEB}", "{ORDERS}"]\n'}, "pnpm")  # fmt: skip
+    commit(root)
+    assert found(root, [".", WEB, ORDERS]) == ([(".", WEB, where)] if crosses else [])
+    assert rule(root, "service-boundaries")._crossings(root) == ([f". uses {WEB} ({where})"] if crosses else [])
+
+
 # --- check, and the rule ----------------------------------------------------------------------------------------------
 
 

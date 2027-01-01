@@ -48,6 +48,7 @@ _NODE_TOKEN = re.compile(
 _NODE_REGEX = re.compile(r"/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\[\n])+/\w*")
 _SETTINGS = re.compile(r"^\.|\.(?:config|base|shared|preset|setup|workspace|json)(?:\.|$)")
 _ROOT_VARIABLE = re.compile(r"^/?(?:\$\{PROJECT_ROOT\}|\{root:uri\})/?")
+_RULES = (".seamspec/", "tests/seamspec/")  # SeamSpec's rules, kept at the root whatever project they test
 
 
 @dataclass(frozen=True, order=True)
@@ -342,8 +343,8 @@ class Uses(Repository):
 
     def node(self) -> Iterator[tuple[str, str | None, str]]:
         """By a `package.json`, a `tsconfig*.json` or an import (ADR-20261226-1e88, change F); installed and built
-        folders are passed over."""
-        kept = [path for path in self.files if not _BUILT & set(path.split("/")[:-1])]
+        folders are passed over, and so are SeamSpec's rules."""
+        kept = [path for path in self.files if not (path.startswith(_RULES) or _BUILT & set(path.split("/")[:-1]))]
         homes, names = {}, {}  # each package's workspace, or its own folder; and each one's packages by name
         for path in kept:
             folder, _, name = path.rpartition("/")

@@ -23,6 +23,7 @@ All notable changes to this project are documented here. The format is based on 
 ### Fixed
 
 - **The `governance` job no longer warns about tools missing from its own machine** (`golangci-lint`, and pnpm): `swerepo check --ci` leaves that to a person's `swerepo check`.
+- **`swerepo init --only seamspec`** no longer says a proposed rule fails when SeamSpec is only waiting for you to confirm its test settings.
 
 ## [0.6.0] - 2026-12-26
 

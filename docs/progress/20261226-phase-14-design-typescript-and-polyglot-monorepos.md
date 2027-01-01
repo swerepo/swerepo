@@ -51,13 +51,16 @@
   - A way out of the script before its loop over the charts passed, and so did some `case` patterns with `|`.
   - The rule's answer was compared with what bash does on 1,440 generated edits and 65 written by hand, with stand-ins for the chart tools. That found one more gap, a chart taken out of the list with `${CHARTS/…}`, now fixed.
 - Gemini's round 4: no findings, ready for a pull request. The review (P14-F) is closed: 13 findings in four rounds, all fixed and accepted.
-- **The trial on GitHub,** in a private repository: a pnpm workspace, a service tested with jest and a Python service. CI passed on its first run, jest and pnpm's step included. Five findings, all fixed with a test each:
+- **The trial on GitHub,** in a private repository: a pnpm workspace, a service tested with jest and a Python service. CI passed on its first run, jest and pnpm's step included. Seven findings, all fixed with a test each:
   - The privacy scan refused jest's lock file: npm copies a package's deprecation message into it, its author's address included.
   - The `governance` job warned on every pull request that pnpm wasn't on "this machine's" `PATH`, as it has for `golangci-lint` since 0.5.0.
   - A locked rule in TypeScript about a workspace package passed locally and would have failed in CI: the `seamspec` job didn't build the packages it uses.
   - Without SeamSpec's pytest runner, `init`'s plan still listed the hygiene rules as proposed.
   - Where a workspace's packages are listed, the root's own `lint` script went red on SWERepo's files and the plan didn't say so.
+  - `hygiene/service-boundaries@2` refused the first approved rule in TypeScript: SeamSpec keeps it in the root's `tests/seamspec/`, so its import of a listed package read as the root using that package.
+  - `init --only seamspec` said "A proposed rule fails here" when all six passed and SeamSpec was only waiting for its new `pytest.ini` to be confirmed.
+- SeamSpec ran five rules in pytest and one in vitest together on the owner's machine, after the owner's approval.
 
 ## Next
 
-- The trial on a real GitHub repository, with the owner's yes: SeamSpec running rules in vitest and pytest together, jest, and GitHub reading the new Dependabot file. Then the pull request.
+- The trial on a real GitHub repository, with the owner's yes: SeamSpec running rules in vitest and pytest together in CI, and GitHub reading the new Dependabot file. Then the pull request.
