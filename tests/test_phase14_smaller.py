@@ -218,6 +218,7 @@ def test_a_workspaces_own_script_is_run_by_hand_once_its_packages_are_listed(tmp
     ({"files": {"includes": ["apps/**"]}}, None, "biome.json leaves it out, so its lint job checks nothing"),
     ({"files": {"ignore": ["dist"]}}, None, "biome.json is biome 1's, and CI's biome 2.6.12 refuses it"),
     ({"files": {"includes": ["**", "!services"]}}, "{}", None),
+    (None, '{"files": {"includes": ["lib/**"]}}', None),  # its own settings are its own choice
     ({"files": {"includes": ["**", "!**/dist"]}}, None, None),
     ({"linter": {"enabled": True}}, None, None),
     (None, None, None),
