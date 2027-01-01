@@ -337,5 +337,5 @@ def test_init_offers_version_2_in_place_of_a_locked_1_where_it_passes(tmp_path: 
 
 
 def test_the_rule_is_run_again_when_a_file_it_reads_changes():
-    assert {"**/package.json", "**/pnpm-workspace.yaml", "**/tsconfig*.json", "**/*.tsx", "**/*.cjs"} <= {
+    assert {"**/package.json", "**/pnpm-workspace.yaml", "**/.npmrc", "**/tsconfig*.json", "**/*.tsx", "**/*.cjs"} <= {
         *ssc.HYGIENE["service-boundaries"].scope_paths}  # fmt: skip

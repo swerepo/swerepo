@@ -144,7 +144,7 @@ HYGIENE = {
             "endpoint, or an import by an alias can't be seen.",
             (".swerepo.toml", "**/pyproject.toml", "**/requirements*.txt", "**/pytest.ini", "**/tox.ini",
              "**/setup.cfg", "**/*.go", "**/go.mod", "**/Cargo.toml", "**/package.json", "**/pnpm-workspace.yaml",
-             "**/tsconfig*.json", *(f"**/*{end}" for end in node.SOURCES)),
+             "**/.npmrc", "**/tsconfig*.json", *(f"**/*{end}" for end in node.SOURCES)),
         ),
         Hygiene(  # @2: a Node project at the root is one too (ADR-20261226-1e88)
             "charts", "deploy", 2,

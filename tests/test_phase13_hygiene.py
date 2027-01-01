@@ -288,6 +288,14 @@ HARMLESS = [
     before(DEFAULTS, 'for name in a b; do echo done; [ -f "$name" ] || continue; ls; done'),
     before(DEFAULTS, 'for a in b; do ls; done; for name in a b; do [ -f "$name" ] || continue; ls; done'),
     before(DEFAULTS, 'if [ -f x ]; then for name in a b; do [ -f "$name" ] || continue; ls; done; fi'),
+    # words that are no command of their own, and a `case` inside the team's own loop (review P14-F10)
+    before(DEFAULTS, "echo nothing to do if exit fails", "echo $(date) exit", "echo skip or eval later", "exit-note x"),
+    before(DEFAULTS, "echo function check exit"),
+    before(DEFAULTS, "for a in x; do", "ls", "done; for a in y; do [ -f $a ] || continue; ls; done"),
+    before(DEFAULTS, "for a in x; do case $a in y) continue ;; esac; done"),
+    before(DEFAULTS, "for a in x; do", "case $a in", "y)continue;;", "esac", "done"),
+    before(DEFAULTS, "function one { ls; }", "function two {", "ls", "}", "function three() { ls; }"),
+    before(DEFAULTS, 'case "$chart" in', "a)if [ -f x ]; then", "ls", "fi ;;", "esac"),
     before(DEFAULTS, "echo nothing to do if x is empty", 'echo while we wait for "$chart" to do it'),
     before(LINT, 'for name in a b; do [ -f "$name" ] || break; ls "$name"; done'),
     before(DEFAULTS, "./ours.sh || failed=1", './ours.sh "$chart" || report "ours fails"'),
@@ -356,6 +364,27 @@ WEAKER = [
     # a chart or a check left out from inside a loop of the team's own
     (before(DEFAULTS, "for name in a b; do", "continue 2", "done"), "leaves something unchecked"),
     (before(DEFAULTS, "for name in a b; do ls; done; continue"), "leaves something unchecked"),
+    # a command that isn't the line's first word (review P14-F10)
+    *(
+        (before(DEFAULTS, *lines), "leaves something unchecked")
+        for lines in [
+            ('case "$chart" in', "deploy/charts/api) continue ;;", "esac"),
+            ('case "$chart" in', "*)continue;;", "esac"),
+            ('case "$chart" in *) exit 0 ;; esac',),
+            ("if false; then ls; elif continue; then ls; fi",),
+            ("while exit 0; do ls; done",),
+            ("! continue",),
+            ("function check_later { exit 0; }",),
+            ("time exit 0",),
+            ("command exit 0",),
+            ("builtin continue",),
+            ("command -p exit 0",),
+            ("X=1 continue",),
+            ("exec>log",),
+        ]
+    ),
+    (before(DEFAULTS, 'case "$chart" in', '*) trap "" EXIT ;;', "esac"), "the script has"),
+    (before(DEFAULTS, "command eval x=1"), "the script has"),
     (before(DEFAULTS, 'echo nothing for "$chart" to do; continue'), "leaves something unchecked"),  # no loop (P14-F01)
     (before(DEFAULTS, 'echo nothing to do for "$chart"; continue'), "leaves something unchecked"),
     (before(DEFAULTS, 'echo "$(date)" for x; continue'), "leaves something unchecked"),

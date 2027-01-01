@@ -43,8 +43,11 @@
   - A workspace whose other packages are not covered got jobs that only installed and passed. It gets none now, and the locked rule refuses such a job.
   - Also: new registry packages missed in a pnpm workspace, scripts run through pnpm's short form, service boundaries towards a project at the root, `docs/EARNED_SPEC.md` and Prettier, Biome 1's own settings, and the charts rule's reading of loops.
   - 59 new tests and 12 more edits for the charts rule. 52 deliberate breakages: the six that got past at first led to three new tests and one needless condition removed.
+- Gemini's round 2: all eight fixes accepted, three small findings, all fixed.
+  - The charts rule missed a command that isn't a line's first word, such as `*) continue ;;` in a `case`.
+  - A change to `.npmrc` now runs the service boundaries rule again, and a number in the spec was there twice.
+  - Some of round 1's breakages had been caught only by the test that compares two copies of the code. Repeated without it, three got past; each has a test now.
 
 ## Next
 
-- Gemini's round 2 (P14-F), on the eight fixes.
 - The trial on a real GitHub repository, with the owner's yes: SeamSpec running rules in vitest and pytest together, jest, and GitHub reading the new Dependabot file. Then the pull request.

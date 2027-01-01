@@ -983,7 +983,7 @@ Each phase after v0.1 is closed by a peer review (ADR-20261124-2452).
 
 1. **Phase 14, built for 0.7.0** (ADR-20261226-1e88, review P14-D): TypeScript and JavaScript projects with npm or pnpm (§1, §3, §6.1, §6.2, §6.3, §10, §11); npm logins and a `package.json`'s people in the privacy scan (§6.4); boundaries and dependencies (§6.5); `hygiene/ci-tests@4`, `service-boundaries@2`, `charts@2` and `privacy@3`, and rules written in TypeScript (§6.8, §13); `--start typescript` (§7, §10); the state file's Node keys (§9); `check`'s new items (§15).
 2. **Gemini's code review, round 1** (§6.2, §6.5; review P14-F): the pnpm step reads what `init` reads; a workspace with nothing left to check has no jobs; pnpm's plain versions come from the registry unless linked; scripts are followed through pnpm's short form; a root project and a tsconfig that lists projects count in the boundaries; `docs/EARNED_SPEC.md` is left out of prettier, Biome 1 gets its own words, and the team's new files their formatting command.
-2. **Copilot is asked about needless complexity** (§6.6): an option, a layer or an interface for a need nobody has yet, as rule 12 of `AGENTS.md` asks of agents.
+3. **Copilot is asked about needless complexity** (§6.6): an option, a layer or an interface for a need nobody has yet, as rule 12 of `AGENTS.md` asks of agents.
 
 ### 0.34 → 0.35
 

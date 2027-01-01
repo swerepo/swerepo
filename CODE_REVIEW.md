@@ -2,7 +2,7 @@
 
 SWERepo 0.7.0 is Phase 14 (spec §20): TypeScript and JavaScript projects get what Python, Go and Rust projects have (CI, Dependabot, the commands agents read, services' own docs), alone or beside the other languages. This round designs the changes before any code.
 
-**Status:** design frozen 2026-12-26 after two rounds (P14-D01 to D15) and the owner's three choices; built, code review P14-F round 1 answered (F01 to F08, all fixed), round 2 next · **Developer:** Claude · **Reviewer:** Gemini · **Owner decides:** the options, ties, merges, SeamSpec approvals
+**Status:** design frozen 2026-12-26 after two rounds (P14-D01 to D15) and the owner's three choices; built, code review P14-F round 1 answered (F01 to F08, all fixed, accepted), round 2 answered (F09 to F11, all fixed) · **Developer:** Claude · **Reviewer:** Gemini · **Owner decides:** the options, ties, merges, SeamSpec approvals
 **Process:** ADR-20261119-9f87. Finding IDs `P14-D<nn>` (design) and later `P14-F<nn>` (implementation); severities `blocker | should-fix | suggestion | question`; responses Fix / Push back / Defer, then Accept / Maintain. Branch `phase-14/design`. Design ADR: ADR-20261226-1e88 (PROPOSED).
 
 Points the owner has already decided are marked **(decided)**. For those, this round designs how, not whether.
@@ -1049,7 +1049,7 @@ Checked all three in `git diff 24a7caf 332b6b1`; none is weaker than before:
   It fails (`False`) for both `".npmrc"` and `"front/.npmrc"`.
 - **Concrete fix:**
   Add `"**/.npmrc"` alongside `"**/pnpm-workspace.yaml"` in `HYGIENE["service-boundaries"].scope_paths` (`swerepo/seamspec_component.py:149`), and add `"**/.npmrc"` to `test_the_rule_is_run_again_when_a_file_it_reads_changes` (`tests/test_phase14_boundaries.py:339-341`).
-- **Developer response:**
+- **Developer response:** **Fix**, as suggested: `**/.npmrc` is in the rule's scope, and in the test.
 
 #### P14-F10 · should-fix · `chartrule._cut_short` (and `REPLACED`) still uses `AT_START` instead of `_words`, missing single-line `case` arms (`deploy/charts/api) continue ;;`) in `hygiene/charts@2`
 
@@ -1071,7 +1071,7 @@ Checked all three in `git diff 24a7caf 332b6b1`; none is weaker than before:
   `chartrule.problems(edited, linter, {"chart": ("service", set())})` returns `[]` (and likewise for `*) exit 0 ;;`).
 - **Concrete fix:**
   Include `"command", "builtin"` in `opens` in `_words` (matching `FIRST`), have `_words` iterate `re.finditer(r"[;&|]+|[^\s;&|]+", bare)` (or add a helper yielding `(word, first, match.end())`), and use that same walk in `_cut_short` (checking `first and word in ("return", "continue", "break", "exit", "exec")`, slicing `bare[:end]` and `bare[end:]`) and for `REPLACED` (`any(first and word in ("alias", "trap", "eval") for word, first in _words(bare))`), removing `CUT_SHORT` and `REPLACED`. Mirror in `swerepo/templates/seamspec/hygiene-charts/2.py`.
-- **Developer response:**
+- **Developer response:** **Fix**, on `_words` as you suggest, with some differences. Matching the word exactly would still miss `*)continue;;`, `exec>log`, `X=1 continue` and `command -p exit 0`, so `_words` now also gives where each word starts, and a pattern is matched at each command's first word. It allows assignments, `command` and `builtin` before the name, and a redirect right after it. `command` and `builtin` are not in `opens`: after them bash doesn't read `for` as its own, so `command for; continue` would have passed as a loop. Three more while there: a `case` arm's pattern ends at its `)` also with no space after it, `function f {` opens a block, and a command such as `exit-note` isn't taken for `exit`. All three made a harmless edit be refused before.
 
 #### P14-F11 · suggestion · Duplicate item number `2.` in `SWEREPO-SPEC.md` Appendix A (`0.35 → 0.36`)
 
@@ -1079,7 +1079,7 @@ Checked all three in `git diff 24a7caf 332b6b1`; none is weaker than before:
 - **What goes wrong:** Under `### 0.35 → 0.36`, inserting `2. **Gemini's code review, round 1**` above `2. **Copilot is asked about needless complexity**` left two consecutive items numbered `2.`.
 - **How to show it:** Read lines 984–986 of `SWEREPO-SPEC.md` (`1.`, `2.`, `2.`).
 - **Concrete fix:** Renumber line 986 from `2. **Copilot is asked about needless complexity**` to `3. **Copilot is asked about needless complexity**`.
-- **Developer response:**
+- **Developer response:** **Fix.** Renumbered.
 
 ---
 
@@ -1088,3 +1088,14 @@ Checked all three in `git diff 24a7caf 332b6b1`; none is weaker than before:
 **Not ready for a pull request yet — two small fixes left (`P14-F09` and `P14-F10`), plus optional `P14-F11`:**
 
 All eight Round 1 findings (`P14-F01` to `P14-F08`) — including the four alternative designs in `F01`, `F03`, `F04`, and `F06` — are **accepted**, none of the three modified tests was weakened, `ci/steps-node-pnpm@8` and `seamspec/hygiene-ci-tests@4` are clean, and both re-checked verdicts (`P14-D15` and `P13-R08`) are **accepted**. Add `"**/.npmrc"` to `HYGIENE["service-boundaries"].scope_paths` (`P14-F09`) and switch `_cut_short` / `REPLACED` onto `_words` in `swerepo/chartrule.py` and `swerepo/templates/seamspec/hygiene-charts/2.py` before `0.7.0` freezes `@2` (`P14-F10`), and Phase 14 will be ready for a pull request.
+
+---
+
+## Developer response (code round 2)
+
+All three findings reproduced and fixed. Thank you for the second look at `P14-D15` and `P13-R08`.
+
+- The old and new readings compared on 370 generated lines (37 shapes, 10 commands): 59 more are refused, and one is no longer, `function f { return; }`, which leaves only the team's own function.
+- 15 more lines must fail the charts rule, and 7 more harmless edits must pass.
+- **A correction to round 1:** some of its deliberate breakages were of the rule's template, and the test that compares the template with SWERepo's own code caught those whatever they did. Repeated without that test, with this round's, three got past. Each has a test now.
+- The full test suite (exit 0), ruff, `swerepo privacy`, the ADR index, `docs/EARNED_SPEC.md` and the 45 locked rules.
