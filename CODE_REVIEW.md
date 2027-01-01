@@ -1099,3 +1099,94 @@ All three findings reproduced and fixed. Thank you for the second look at `P14-D
 - 15 more lines must fail the charts rule, and 7 more harmless edits must pass.
 - **A correction to round 1:** some of its deliberate breakages were of the rule's template, and the test that compares the template with SWERepo's own code caught those whatever they did. Repeated without that test, with this round's, three got past. Each has a test now.
 - The full test suite (exit 0), ruff, `swerepo privacy`, the ADR index, `docs/EARNED_SPEC.md` and the 45 locked rules.
+
+---
+
+## Reviewer findings (code round 3)
+
+### What was run, read, and couldn't be checked
+
+- **Ran locally (on `c41596d`, branch `phase-14/design`):**
+  - Full automated suite: `pytest -n auto -p no:randomly -o addopts="" -q` (`2,774 passed, 1 skipped`), `ruff check .` (clean), `ruff format --check .` (366 files formatted), `swerepo privacy` (clean), and `seamspec verify --all` (`45 invariant(s) passed`).
+  - Independent reproductions in a temporary directory outside the repository (removed afterwards) for `P14-F09`, `P14-F10`, and `P14-F11`, plus a 28-case two-direction probe of `swerepo/chartrule.py` and `swerepo/templates/seamspec/hygiene-charts/2.py` (and a `/bin/bash` verification of dynamic loop scoping when `continue` runs inside a helper function), and an in-memory validation of the concrete fixes in **`P14-F12`** and **`P14-F13`** against all 49 `HARMLESS` and 67 `WEAKER` tests in `tests/test_phase13_hygiene.py`.
+- **Read from code and tool documentation (not executed with external binaries):**
+  - pnpm linking settings and Biome 1.x configuration semantics from Round 2 (`pnpm`, `biome`, `tsc`, `vitest`, `jest`, and `prettier` are not installed on `PATH` here).
+- **Couldn't check here:**
+  - Live execution of `swerepo-ci.yml` and `seamspec.yml` on GitHub Actions runners, and live `--start typescript` package downloads against `registry.npmjs.org` (offline review).
+
+---
+
+### Verdicts on Round 2 findings (`P14-F09` to `P14-F11`)
+
+- **`P14-F09` (`swerepo/seamspec_component.py:147`, `tests/test_phase14_boundaries.py:340`):** **Accept.** Re-ran our `Glob` check against `HYGIENE["service-boundaries"].scope_paths`: both `".npmrc"` and `"front/.npmrc"` now match `"**/.npmrc"`.
+- **`P14-F10` (`swerepo/chartrule.py:69-72, 281-298, 411-412, 444, 495`; `swerepo/templates/seamspec/hygiene-charts/2.py:88-91, 300-317, 430-431, 463, 514`):** **Accept** on the `_words` + `_named` design for mid-line commands and single-pattern `case` arms (with two follow-ups in **`P14-F12`** and **`P14-F13`** below before `hygiene/charts@2` freezes). Matching `_NAMED` at each `first` word's offset in `_words` — while keeping `command` and `builtin` out of `opens` so `command for; continue` cannot fake a loop, and using `(?![^\s;&|<>])` so `exit-note` is not mistaken for `exit` — cleanly catches `deploy/charts/api) continue ;;`, `*)continue;;`, `*) exit 0 ;;`, `X=1 continue`, `command -p exit 0`, and `exec>log`, all re-verified in a temporary repository.
+- **`P14-F11` (`SWEREPO-SPEC.md:984-986`):** **Accept.** Verified `### 0.35 → 0.36` in Appendix A is now numbered `1.`, `2.`, `3.`.
+
+---
+
+### Check of `_words` with `_places` and `_in_loop`, and of the changed tests
+
+- **`_words` interaction with `_places` and `_in_loop`:**
+  - `function one { ls; }`, multi-line `function two {\n ls\n}`, `function three() { ls; }`, `function three () { ls; }`, and `helper() { ls; }` all open `{` as a block in `_places` and pop cleanly on `}`, while `echo function check exit` leaves `names` `False` because `function` was not at `first`.
+  - Single-pattern `case` arms with or without a space after `)` (`y)continue;;`, `a)if [ -f x ]; then`, `(y) continue ;;`), command substitutions (`echo $(date) exit`), `[[ ( -d a || -d b ) ]]`, and array assignments (`extra=(--debug)`) all read cleanly in `_places` and `_in_loop`.
+  - Multi-alternative `case` patterns separated by `|` (`done|service)`, `if|else)`, `done|for|*) continue ;;`) split on `|` in `_words`, which corrupts `_places` and `_in_loop` whenever an alternative before `)` is a shell keyword — reported in **`P14-F13`**.
+- **Changed tests (`git diff a323b09 c41596d -- tests/`):** Only two test files changed (`tests/test_phase13_hygiene.py` added 7 `HARMLESS` and 15 `WEAKER` cases with no deletions or relaxed assertions; `tests/test_phase14_boundaries.py:340` strictly added `"**/.npmrc"` to the required subset). No test became weaker.
+
+---
+
+### Findings
+
+#### P14-F12 · should-fix · `exit`, `exec`, and dynamic `continue` inside a top-level `if`, `case`, or helper function bypass `chartrule._never_reached` (and multi-line helper `return` inside `LOOP` is refused)
+
+- **File and line:** `swerepo/chartrule.py:409-420, 446, 495` and `swerepo/templates/seamspec/hygiene-charts/2.py:428-439, 465, 514`.
+- **What goes wrong:**
+  1. **Early script exit missed (`place` gate + index-0 `exits` check):** In `_never_reached` (`chartrule.py:446`), `_cut_short(bare, place)` is gated by `and (not place or place[0] in (REPORT, CHECK, LOOP))`, and in `_script_problems` (`chartrule.py:495`), `exits` checks `re.match(r"exit(?![^\s;&|<>])", bare)` (matching only at index `0` of `bare`). Whenever a team adds a multi-line `if`, `case`, or helper function at top level (for example before `while read -r chart ...` to skip chart checks on pull requests or branches), `place[0]` is `'if ...; then'`, `'case ... in'`, or `'preflight() {'` — none of which is in `(REPORT, CHECK, LOOP)`. As a result:
+     - `case "${GITHUB_REF:-}" in` / `  refs/pull/*) exit 0 ;;` / `esac` ends the job green before checking any chart, with `problems = []`;
+     - `if [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then` / `  [ -n "$CHARTS" ] && exit 0` (or `command exit 0`, or `exec true`) / `fi` ends the job green with `problems = []`;
+     - `preflight() {` / `  [ -n "$CHARTS" ] && exit 0` / `}` / `preflight` (or `skip_it() {\n  continue\n}` called from inside `LOOP`, where `/bin/bash`'s dynamic loop scoping skips the caller's `while read` iteration) also passes with `problems = []`.
+     Outside a subshell `(...)` (whose contents `_outside_text` already strips from `bare`), `exit` and `exec` terminate the entire script from any `place`.
+  2. **Harmless multi-line helper `return` inside `LOOP` refused:** Conversely, if a team defines a multi-line helper function inside `LOOP` (`helper() {\n  [ -d "$1" ] || return 0\n  ls "$1"\n}`), `place` on `[ -d "$1" ] || return 0` is `(LOOP, "helper() {")`, so `place[0]` is `LOOP` while `_cut_short` (`line 413`) only checks `FUNCTION.match(bare)` on the `return` line itself, rejecting the helper's `return 0` with ``'`[ -d "$1" ] || return 0` leaves something unchecked'``.
+- **How to show it:**
+  Render a workflow with a chart (`plan = init.make_plan(r, hosts=[], helm="3", charts={".": "service"})`), take `wf` and `linter`, and insert before `while read -r chart kind enforce files; do`:
+  ```bash
+  case "${GITHUB_REF:-}" in
+    refs/pull/*) exit 0 ;;
+  esac
+  ```
+  (or `if [ -n "$CHARTS" ]; then\n  [ -n "$CHARTS" ] && exit 0\nfi`, or `if [ -n "$CHARTS" ]; then\n  exec true\nfi`). `chartrule.problems(edited, linter, {chart_path: ("service", set())})` returns `[]`. Inserting `helper() {\n  [ -d "$1" ] || return 0\n  ls "$1"\n}\nhelper "$chart"` before `check values.yaml` returns ``['`[ -d "$1" ] || return 0` leaves something unchecked']``.
+- **Concrete fix:**
+  1. In `_cut_short(bare, place)`, let `return` check the innermost enclosing function across `(*place, bare)` rather than only `bare` (`funcs = [b for b in (*place, bare) if FUNCTION.match(_outside_text(b, [])[0])]` and `if funcs and funcs[-1] not in (REPORT, CHECK): continue`), keep the existing `loops` check for `break`/`continue` (which already excuses a team loop anywhere and catches a bare `continue` inside a top-level function), and never excuse `exit` or `exec`.
+  2. In `_never_reached` (`chartrule.py:446`), drop `and (not place or place[0] in (REPORT, CHECK, LOOP))` so it becomes `if _cut_short(bare, place):`.
+  3. In `_script_problems` (`chartrule.py:495`), match `exits` with `any(_named(EXIT, bare))` (`EXIT = re.compile(_NAMED.format("exit"))`) instead of `re.match(...)`. Mirror in `swerepo/templates/seamspec/hygiene-charts/2.py`.
+- **Developer response:**
+
+#### P14-F13 · should-fix · `_words` splits `|`-separated `case` patterns (`done|service)`, `done|for|*) continue ;;`) as commands, and `FIRST` treats words after `$(…)` as assignments (`echo $(date) chart=$chart`)
+
+- **File and line:** `swerepo/chartrule.py:73, 281-291` and `swerepo/templates/seamspec/hygiene-charts/2.py:92, 300-310`.
+- **What goes wrong:**
+  1. **`|` inside a `case` arm pattern (`chartrule.py:286`):** `_words` tokenizes `bare` with `r"[;&|]+|[^\s;&|)]*\)|[^\s;&|)]+"`, splitting on `|` even before an unmatched `)` that closes a `case` pattern (`pat1|pat2)` or `pat1 | pat2)`). Each alternative before the last is yielded as its own word with `first = True`:
+     - *Harmless edit refused:* Any `case` arm inside the script whose `|`-separated pattern includes a word matching a shell block keyword (`done|service)`, `fi|cron)`, `if|else)`, `for|service)`, `case|other)`) makes `_places` pop the enclosing `case` block early or push a phantom block, shifting `place` for the rest of the script and failing with ``"`check values.yaml` is moved, or doesn't always run"``.
+     - *Lost check missed:* Pairing a closing word and a loop word in one `case` arm (`case "$chart" in\n  done|for|*) continue ;;\nesac`) pops `case` on `done`, pushes a phantom `for` block on `for` (popped by `esac` so all `KEPT` placements remain intact), and makes `_in_loop(before)` return `True`, allowing `continue` to skip every chart in `CHARTS` with `problems = []`.
+  2. **Bare `\)\s*` in `FIRST` (`chartrule.py:73`):** Unlike `_words` (`line 291`), which excludes `$()`, `<()`, and `>()` via `not re.search(r"[$<>]\(", word)`, `FIRST` still uses bare `\)\s*`. After `_outside_text` collapses `$(date)` to `$()`, `CHANGED` matches after `$() ` as a new command start and rejects ordinary unquoted log lines such as `echo $(date) chart=$chart` or `echo $(date +%T) kind=$kind` with ``'`echo $(date) chart=$chart` changes what the loop checks, or its result'``.
+- **How to show it:**
+  Against a rendered `charts` workflow (`wf`, `linter`, `charts_map`):
+  - Insert `case "$status" in\n  done|service) echo "ok" ;;\nesac` before `check values.yaml` → refuses with ``["`check values.yaml` is moved, or doesn't always run", …]``.
+  - Insert `echo $(date) chart=$chart` before `check values.yaml` → refuses with ``['`echo $(date) chart=$chart` changes what the loop checks, or its result']``.
+  - Insert `case "$chart" in\n  done|for|*) continue ;;\nesac` before `check values.yaml` → passes with `[]`.
+- **Concrete fix:**
+  1. Because `_outside_text` collapses every matched `(...)` pair so its closing `)` is immediately preceded by `(`, any unmatched `)` in `bare` closes a `case` pattern. Match a `case` pattern (including `|`-separated alternatives) as a single token in `_words`:
+     ```python
+     _PIECE = r"(?:[^\s;&|()]|\(\))+"
+     _TOKEN = re.compile(rf"[;&|]+|{_PIECE}(?:\s*\|(?!\|)\s*{_PIECE})*\)|{_PIECE}|\)")
+     ```
+     and check `not re.search(r"[$<>]\(\)$", word)` for `first`.
+  2. In `FIRST` (`chartrule.py:73`), change `\)\s*` to `(?<![$<>]\()\)\s*` so `CHANGED`, `LET`, `REPORTS`, `FOR_ONE`, and `TO_FAIL` don't treat arguments after `$(...)` as a new command. Mirror both in `swerepo/templates/seamspec/hygiene-charts/2.py`.
+- **Developer response:**
+
+---
+
+### Verdict (code round 3)
+
+**Not ready for a pull request yet — fix `P14-F12` and `P14-F13` in `swerepo/chartrule.py` and `swerepo/templates/seamspec/hygiene-charts/2.py` before `0.7.0` freezes `@2`:**
+
+`P14-F09`, `P14-F10`'s `_words` + `_named` approach, and `P14-F11` are **accepted**, and everything outside `chartrule.py` / `hygiene-charts/2.py` is clean and ready. Closing the top-level block `exit`/`exec` gate (`P14-F12`) and `|`-separated `case` patterns + `$(...)` in `FIRST` (`P14-F13`) will make `hygiene/charts@2` ready to freeze and Phase 14 ready for a pull request.
