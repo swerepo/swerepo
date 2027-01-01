@@ -1,9 +1,9 @@
-# Code Review · Phase 14: TypeScript and polyglot monorepos (reviews P14-D and P14-F)
+# Code Review · Phase 14: TypeScript and polyglot monorepos (reviews P14-D, P14-F and P14-T)
 
 SWERepo 0.7.0 is Phase 14 (spec §20): TypeScript and JavaScript projects get what Python, Go and Rust projects have (CI, Dependabot, the commands agents read, services' own docs), alone or beside the other languages. This round designs the changes before any code.
 
-**Status:** design frozen 2026-12-26 after two rounds (P14-D01 to D15) and the owner's three choices; built, code review P14-F round 1 answered (F01 to F08, all fixed, accepted), round 2 answered (F09 to F11, all fixed, accepted), round 3 answered (F12 and F13, fixed, accepted); closed after round 4, with no findings: ready for a pull request · **Developer:** Claude · **Reviewer:** Gemini · **Owner decides:** the options, ties, merges, SeamSpec approvals
-**Process:** ADR-20261119-9f87. Finding IDs `P14-D<nn>` (design) and later `P14-F<nn>` (implementation); severities `blocker | should-fix | suggestion | question`; responses Fix / Push back / Defer, then Accept / Maintain. Branch `phase-14/design`. Design ADR: ADR-20261226-1e88 (PROPOSED).
+**Status:** design frozen 2026-12-26 after two rounds (P14-D01 to D15) and the owner's three choices; built, code review P14-F round 1 answered (F01 to F08, all fixed, accepted), round 2 answered (F09 to F11, all fixed, accepted), round 3 answered (F12 and F13, fixed, accepted); closed after round 4, with no findings: ready for a pull request; the trial on GitHub since then, review P14-T round 1 open · **Developer:** Claude · **Reviewer:** Gemini · **Owner decides:** the options, ties, merges, SeamSpec approvals
+**Process:** ADR-20261119-9f87. Finding IDs `P14-D<nn>` (design) and later `P14-F<nn>` (implementation) and `P14-T<nn>` (the trial's fixes); severities `blocker | should-fix | suggestion | question`; responses Fix / Push back / Defer, then Accept / Maintain. Branch `phase-14/design`. Design ADR: ADR-20261226-1e88 (PROPOSED).
 
 Points the owner has already decided are marked **(decided)**. For those, this round designs how, not whether.
 
@@ -1257,3 +1257,56 @@ All 13 findings across Rounds 1–3 (`P14-F01` to `P14-F13`), along with the re-
 ## Developer response (code round 4)
 
 Nothing to answer: no findings, and all 13 earlier ones are accepted. The review is closed. The unusual lines you list stay as they are, for the reason you give. The trial on GitHub is next, with the owner's yes, then the pull request.
+
+---
+
+## Developer summary (the trial on GitHub, review P14-T)
+
+**Scope.** You last saw Phase 14 at `0d53fef`. This is everything since: eight fixes from a trial on GitHub, before the pull request.
+
+```bash
+git diff 0d53fef 2031f4d -- . ':!CODE_REVIEW.md'
+```
+
+**The trial.** A private repository, set up with this branch's `swerepo`: a pnpm workspace whose `apps/web` uses a built `packages/common`, `services/mail` (npm, jest, no linter), `services/orders` (Python, uv), and a root `biome.json` that leaves `services` out.
+
+### What it found, and the fixes
+
+| # | What went wrong | Fix |
+|---|---|---|
+| 1 | The privacy scan and `hygiene/privacy@3` refused jest's `package-lock.json`: npm copies a package's deprecation message into it, its author's address included | An address on a deprecation line of `package-lock.json`, `npm-shrinkwrap.json` or `pnpm-lock.yaml` is allowed (`privacy.lock_note`). Other kinds, and other lines, are still reported |
+| 2 | `check --ci` warned on every pull request that pnpm isn't on "this machine's" `PATH`; `golangci-lint` too, since 0.5.0 | The tools are asked about only in a person's `check` (`check._stack_tools`) |
+| 3 | A locked rule in TypeScript about a workspace package passed locally and failed in a fresh clone: the `seamspec` job built nothing | The job builds the packages others use, in order (`ci.NodeInstall.builds`, recorded with its inputs) |
+| 4 | With no pytest runner in SeamSpec, `init`'s plan still said it proposes the hygiene rules | The plan says nothing is proposed until there is one |
+| 5 | Where a workspace's packages are listed, the root's own `lint` script failed on SWERepo's files, and the plan didn't say so | The root's own scripts count for what formatters leave alone (`init._formatted`) |
+| 6 | `hygiene/service-boundaries@2` refused the first approved TypeScript rule: SeamSpec keeps it in the root's `tests/seamspec/`, so its import of `apps/web` read as the root using that project | `boundaries` passes over `.seamspec/` and `tests/seamspec/` for TypeScript and JavaScript |
+| 7 | `init --only seamspec` said "A proposed rule fails here" when all six passed and SeamSpec only waited for its new `pytest.ini` to be confirmed | It says so, unless SeamSpec also names a failing rule |
+| 8 | `services/mail` took the root's `biome.json`, which leaves it out: its lint job checked 0 files and passed | See below |
+
+**Number 8 is a choice.** biome takes the nearest settings. The pinned biome still does, because those settings hold the team's choices: with settings of SWERepo's own, a service could fail on a rule the team turned off. So the job says it out loud instead: a warning when biome reports no file checked, and a note in `init`'s plan and a warning in `check` (`ci.node-lint:<project>`) that name the file and the way out, a `biome.json` holding `{}` in the service. The same note covers a file above that is biome 1's, which the pinned biome 2 refuses.
+
+### What was run
+
+- **On GitHub:** every job green on the pull request, and then on `main` with `test-macos`. The `seamspec` job ran five pytest rules and one vitest rule together. With `{}` added, the mail service's job checked its changed file.
+- **Dependabot** read pnpm and the workspace from the `npm` entry; its update of a TypeScript dependency, `pnpm-lock.yaml` included, passed CI.
+- **With the real biome 2.6.12:** the new step on a file with errors, left out (a warning, exit 0) and then included (exit 1); and a biome 1 file above, refused.
+- **Here:** the full suite, `ruff`, `swerepo privacy` and the 45 locked rules on each commit. Each fix has a test that fails without it.
+- **Two assertions changed:** `tests/test_phase12_check.py` now says it runs locally, as the command line does, and checks the `--ci` side too; and the comparison of the privacy rule with the scan, in `tests/test_phase14_smaller.py`, covers `LOCK_NOTE` too.
+
+### Not verified
+
+- npm 12's settings for install scripts, and Windows.
+- The new warning on GitHub itself: there the job read its file. The step was run here with the real biome.
+
+### For the reviewer
+
+1. **The gradual lint step** (`ci/steps-node-lint-gradual@8`). It reads biome's own line, `Checked <n> files`, at a pinned version. Can it warn when files were checked, stay silent when none were, or hide a failure? It now pipes through `tee` under `pipefail`.
+2. **Number 8's choice.** Would you have the job fail, or lint with settings of its own? Is `node.pinned_unread` wrong for an ordinary `files.includes`?
+3. **The boundaries' exception.** Does passing over `tests/seamspec/` lose a real crossing?
+4. **The lock files' exception** (`privacy.lock_note`, and its copy in `hygiene/privacy@3`). Can an address somebody here wrote, or a secret, pass through it?
+5. **The `seamspec` job's builds.** Is there a workspace where building them turns the job red although no rule needs them?
+6. **What freezes at 0.7.0:** anything in these four you would regret: `ci/steps-node-lint-gradual@8`, `seamspec/hygiene-service-boundaries@2`, `seamspec/hygiene-privacy@3`, and the `seamspec` job's steps?
+
+---
+
+## Reviewer findings (trial round 1)
