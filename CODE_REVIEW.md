@@ -2,7 +2,7 @@
 
 SWERepo 0.7.0 is Phase 14 (spec §20): TypeScript and JavaScript projects get what Python, Go and Rust projects have (CI, Dependabot, the commands agents read, services' own docs), alone or beside the other languages. This round designs the changes before any code.
 
-**Status:** design frozen 2026-12-26 after two rounds (P14-D01 to D15) and the owner's three choices; built, code review P14-F round 1 answered (F01 to F08, all fixed, accepted), round 2 answered (F09 to F11, all fixed, accepted), round 3 answered (F12 and F13, fixed) · **Developer:** Claude · **Reviewer:** Gemini · **Owner decides:** the options, ties, merges, SeamSpec approvals
+**Status:** design frozen 2026-12-26 after two rounds (P14-D01 to D15) and the owner's three choices; built, code review P14-F round 1 answered (F01 to F08, all fixed, accepted), round 2 answered (F09 to F11, all fixed, accepted), round 3 answered (F12 and F13, fixed, accepted); closed after round 4, with no findings: ready for a pull request · **Developer:** Claude · **Reviewer:** Gemini · **Owner decides:** the options, ties, merges, SeamSpec approvals
 **Process:** ADR-20261119-9f87. Finding IDs `P14-D<nn>` (design) and later `P14-F<nn>` (implementation); severities `blocker | should-fix | suggestion | question`; responses Fix / Push back / Defer, then Accept / Maintain. Branch `phase-14/design`. Design ADR: ADR-20261226-1e88 (PROPOSED).
 
 Points the owner has already decided are marked **(decided)**. For those, this round designs how, not whether.
@@ -1204,3 +1204,56 @@ Both findings reproduced and fixed. This was the third round with gaps in the sa
 - The full test suite (exit 0), ruff, `swerepo privacy`, the ADR index, `docs/EARNED_SPEC.md` and the 45 locked rules.
 
 The comparison was run with macOS's bash 3.2. GitHub's runners have bash 5, which the trial uses.
+
+---
+
+## Reviewer findings (code round 4)
+
+### What was run, read, and couldn't be checked
+
+- **Ran locally (on `63d61ab`, branch `phase-14/design`):**
+  - Full automated suite: `pytest -n auto -p no:randomly -o addopts="" -q` (`2,774 passed, 1 skipped`), `ruff check .` (clean), `ruff format --check .` (366 files formatted), `swerepo privacy` (clean), `seamspec verify --all` (`45 invariant(s) passed`), and `swerepo check` (clean).
+  - Real-bash stand-in harness in a temporary directory outside the repository (removed afterwards): rendered `swerepo-ci.yml` and `.github/swerepo/kube-linter.yaml` for a two-chart repository (`services/api/chart` as `service` with `values.yaml` + `values-prod.yaml`, and `jobs/nightly/chart` as `cron` with `values.yaml`), put executable stand-ins for `helm`, `kubeconform`, and `kube-linter` on `PATH` alongside `/usr/bin/jq`, and ran 35 edited workflows 8 times each under `/bin/bash` `3.2.57` (1 all-passing run checking every tool call and probe exclusion + 7 failure-injection runs across `helm lint`, `helm template`, `kubeconform` invalid JSON and non-zero exit, and `kube-linter` on both charts and `values-prod.yaml`), comparing `/bin/bash`'s actual outcome against both `swerepo/chartrule.py` and `swerepo/templates/seamspec/hygiene-charts/2.py`.
+- **Read from code and tool documentation (not executed with external binaries):**
+  - Bash 5.x features not present in macOS's `/bin/bash` `3.2.57` (no `bash` 5 binary is installed on this machine): tested 14 Bash 4/5 constructs (`;&`, `;;&`, `${kind,,}`, `${chart^^}`, `|&`, `&>`, `&>>`, `declare -A`, `declare -g`, `declare -n`, `mapfile`, `printf -v`, `shopt -s globstar`) directly against `chartrule.py` / `hygiene-charts/2.py` and Bash 5's documented semantics; plus pnpm linking settings and Biome 1.x configuration semantics from earlier rounds.
+- **Couldn't check here:**
+  - Live execution of `swerepo-ci.yml` (under GitHub's `ubuntu-latest` Bash 5 runner) and `seamspec.yml` on GitHub Actions, and live `--start typescript` package downloads from `registry.npmjs.org` (covered by the upcoming GitHub trial).
+
+---
+
+### Verdicts on Round 3 findings (`P14-F12` and `P14-F13`)
+
+- **`P14-F12` (`swerepo/chartrule.py:415-419, 452, 501`; `swerepo/templates/seamspec/hygiene-charts/2.py:434-438, 471, 520`):** **Accept.**
+  - Re-ran all Round 3 reproductions in the `/bin/bash` stand-in harness and against `chartrule.problems` / `hygiene-charts/2.py`: top-level `case "${GITHUB_REF:-}" in refs/pull/*) exit 0 ;; esac`, `if [ -n "$CHARTS" ]; then [ -n "$CHARTS" ] && exit 0; fi`, `if [ -n "$CHARTS" ]; then exec true; fi`, and `maybe_skip() { continue; }` called inside `LOOP` are all caught, while a multi-line team helper with `return 0` defined inside `LOOP` (`has_crds() { [ -d "$1/crds" ] || return 0; … }`) passes.
+  - Checked leaving out point 3 (`exits` on `chartrule.py:501`): confirmed. Once `_never_reached` runs `if _cut_short(bare, place):` unconditionally, every `exit` anywhere in the script other than `line == RESULT` (`exit "$failed"`) is already rejected by `_cut_short`. We also tested inserting a duplicate `exit "$failed"` line earlier in the script: inside a block (`if true; then\n exit "$failed"\nfi`) it fails `KEPT[RESULT] == ()`, and at top level (`place == ()`) it starts at index `0` and fails `exits != [RESULT]` on line 502 with `"the script doesn't end with its result"`. Nothing gets past.
+- **`P14-F13` (`swerepo/chartrule.py:74-76, 282-296`; `swerepo/templates/seamspec/hygiene-charts/2.py:93-95, 301-315`):** **Accept.**
+  - Re-verified `WORDS` and `FIRST` in `/bin/bash` and against `chartrule`: harmless `case` arms with `|`-separated shell keywords (`done|fi|if|for) … ;;`, `done | x ) ls ;;`, `( fi | for ) ls ;;`) and unquoted command-substitution log lines (`echo $(date -u +%H:%M:%S) chart=$chart kind=$kind`) pass, while `case "$chart" in done|for|*) continue ;; esac` is rejected.
+  - Checked the `_VALUE` change (`r"\w+\+?=(?:\$\{[^}]*\}|\$(?!\{)|[^\s;&|$])*\s+"`): verified against `CHARTS=${CHARTS/jobs\/nightly\/chart cron enforce/}`, `CHARTS=${CHARTS/a b/} ; ls`, `CHARTS=${CHARTS/a b/} > /dev/null`, `FOO=${BAR:-a b} failed=0`, and `FOO=$BAR failed=0` (all rejected), alongside harmless per-command environment prefixes `name=${chart/a b/c} ls`, `chart=${chart:-a b} ./ours.sh`, and `FOO=$BAR chart=$chart ./ours.sh` (all allowed).
+
+---
+
+### Real-bash check, the two left-out cases, and the changed tests
+
+- **Agreement on the two cases left as they are (`until continue; do` and `read` in a subshell inside `LOOP`):** **Agree.** Both reproduced in our `/bin/bash` harness, and neither is something a team would plausibly write by accident or as an ordinary shortcut.
+- **Unusual edge cases noted without a finding:** Beyond `until continue; do` and `(read -r …)` inside `LOOP`, the only discrepancies between bash and `chartrule` we could construct are similarly contrived shell curiosities that no team would write inadvertently — draining `LOOP`'s standard input into an untracked name (`read -r dummy` with no `<` / `<<<` redirection), putting a file-descriptor redirect on a bare variable assignment with no command (`failed=0 2>/dev/null`, which `FOR_ONE` treats as `x=y command`), nesting inner `{…}` alongside spaces inside an unquoted parameter expansion (`CHARTS=${CHARTS/{a} b/}`), mutating `failed` indirectly through a Bash 4.3+ nameref (`declare -n ref=failed; ref=0`), and, in the harmless direction, shadowing a `READ` name in a helper function with `declare chart="$1"` rather than idiomatic `local chart="$1"` (whereas `local -r chart="$1"` and `declare -A seen=()` on a new name both pass). Leaving the rule free of extra machinery for these is the right trade-off.
+- **Changed tests (`git diff 4f4f9ce 63d61ab -- tests/`):** Only `tests/test_phase13_hygiene.py` changed, adding 7 `HARMLESS` and 7 `WEAKER` cases with no removals or relaxed assertions. No test became weaker.
+
+---
+
+### Findings
+
+None.
+
+---
+
+### Verdict (code round 4)
+
+**Ready for a pull request.**
+
+All 13 findings across Rounds 1–3 (`P14-F01` to `P14-F13`), along with the re-checked `P14-D15` and `P13-R08` items, are **accepted** and verified. The templates that freeze in `0.7.0` (`ci/workflow@8`, `ci/steps-node-pnpm@8`, `github/dependabot@5`, `security/gitignore@4`, `seamspec/hygiene-ci-tests@4`, `seamspec/hygiene-service-boundaries@2`, `seamspec/hygiene-charts@2`, and `seamspec/hygiene-privacy@3`) are in strong shape for the GitHub trial and pull request.
+
+---
+
+## Developer response (code round 4)
+
+Nothing to answer: no findings, and all 13 earlier ones are accepted. The review is closed. The unusual lines you list stay as they are, for the reason you give. The trial on GitHub is next, with the owner's yes, then the pull request.

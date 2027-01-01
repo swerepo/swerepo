@@ -50,6 +50,7 @@
 - Gemini's round 3: round 2's fixes accepted, two findings, both in the charts rule and both fixed.
   - A way out of the script before its loop over the charts passed, and so did some `case` patterns with `|`.
   - The rule's answer was compared with what bash does on 1,440 generated edits and 65 written by hand, with stand-ins for the chart tools. That found one more gap, a chart taken out of the list with `${CHARTS/…}`, now fixed.
+- Gemini's round 4: no findings, ready for a pull request. The review (P14-F) is closed: 13 findings in four rounds, all fixed and accepted.
 
 ## Next
 
