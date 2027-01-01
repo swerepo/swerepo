@@ -76,6 +76,8 @@ class TestNoRunner:
         assert "Review the proposed rules now" not in done.output
         state = State.load(root)
         assert state is not None and "seamspec" in state.components  # SeamSpec is set up: only its rules wait
+        again = run("init", "--path", str(root), "--only", "seamspec", "--dry-run", monkeypatch=monkeypatch)
+        assert f"{ssc.NO_RUNNER}: nothing is proposed until it has one" in again.output
 
     def test_check_names_the_runner_instead_of_the_command_that_failed(self, tmp_path: Path, monkeypatch):
         FakeSeamspec(tmp_path / "fake-seamspec", monkeypatch)

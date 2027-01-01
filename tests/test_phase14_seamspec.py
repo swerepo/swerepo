@@ -246,6 +246,29 @@ def test_a_workspace_whose_packages_are_all_listed_still_installs_its_root(tmp_p
     assert "run: npm ci" in _job((root / WORKFLOW).read_text())
 
 
+@pytest.mark.parametrize("projects", [[], ["apps/web"], ["apps/web", "packages/a", "packages/b"]])
+def test_the_seamspec_job_builds_what_the_workspaces_packages_use(tmp_path, projects):
+    """A rule may test any package, and each needs the ones it uses built, as its own jobs build them (found by the
+    trial on GitHub: a rule about apps/web passed here and failed there)."""
+    used = {"vitest": "5", "@shop/c": "*"}  # packages/c: only the root uses it
+    files = {
+        **SPACE, "package.json": _package(workspaces=["apps/*", "packages/*"], devDependencies=used),
+        **_member("apps/web", dependencies={"@shop/a": "*"}), **_member("packages/a", dependencies={"@shop/b": "*"}),
+        **_member("packages/c"),
+    }  # fmt: skip
+    root = _repo(tmp_path / "repo", files, projects=projects)
+    job = _job((root / WORKFLOW).read_text())
+    step = ("      - if: steps.setup.outputs.on == 'true'\n        run: npm run build --if-present\n"
+            "        working-directory: {}\n")  # fmt: skip
+    order = ["run: npm ci", step.format("packages/b"), step.format("packages/a"), step.format("packages/c"),
+             "seamspec doctor"]  # fmt: skip
+    assert [job.index(part) for part in order] == sorted(job.index(part) for part in order)
+    assert job.count("npm run build") == 3
+    record = tomllib.loads((root / ".swerepo.toml").read_text())["files"][WORKFLOW]["inputs"]
+    assert record["seamspec_node"] == "npm,26,package-lock.json,packages/b,packages/a,packages/c"
+    assert ci.render_workflow(STORE, rebuild.workflow_from(record))[1] == (root / WORKFLOW).read_text()
+
+
 def test_the_config_decides_once_there_is_one(tmp_path):
     root = make(git_init(tmp_path / "repo"), {**_app(), ssc.CONFIG: CONFIG})
     assert not ssc.vitest_on(root)
@@ -310,6 +333,7 @@ def test_check_follows_seamspecs_own_workflow_too(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("line", [
     "npm,24", "yarn,24,", "npm,latest,", "npm,24,pnpm-lock.yaml", "npm,24; rm,", "npm,../.nvmrc,", "npm,24,x.json", "",
+    "npm,24,,../a", "npm,24,,a b", "npm,24,,", "npm,24,,a,a",
 ])  # fmt: skip
 def test_a_record_swerepo_wouldnt_write_is_refused(line):
     with pytest.raises(ValueError):

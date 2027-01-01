@@ -822,13 +822,17 @@ def _lock(chosen: str, folder: str, present: set[str]) -> str:
 
 
 def installs(root: Path, files: Iterable[str]) -> Found:
-    """What installs the root's package, whether or not it has jobs of its own: its manager, Node version and lock."""
+    """What installs the root's package, whether or not it has jobs of its own: its manager, Node version and lock, and
+    the packages of its workspace that it or another package uses, in the order to build them."""
+    files = list(files)
     present = set(files)
     chosen, problem = manager(root, ".", present)
     if chosen is None:
         return Found(None, problem)
     lines, file, _ = _versions(root, ".", manifest(root), present)
-    return Found(chosen, "", lines, file, _lock(chosen, ".", present))
+    builds, _ = build_order(root, ".", [".", *workspace_members(root, ".", files)], files)
+    return Found(chosen, "", lines, file, _lock(chosen, ".", present),
+                 builds=tuple(member for member in builds if valid_member(member)))  # fmt: skip
 
 
 def read(

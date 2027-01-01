@@ -94,9 +94,26 @@ def test_the_rule_reads_npm_as_the_scan_does(tmp_path):
     make(tmp_path, {".seamspec/config.toml": "", ".seamspec/tests/rule.py": code})
     rule = {"__file__": str(tmp_path / ".seamspec/tests/rule.py"), "__name__": "rule"}
     exec(compile(code, "rule", "exec"), rule)
-    for name in ("NPM_LOGIN", "NPM_VARIABLE", "EMAIL", "HOME"):
+    for name in ("NPM_LOGIN", "NPM_VARIABLE", "LOCK_NOTE", "EMAIL", "HOME"):
         assert rule[name].pattern == getattr(privacy, name).pattern, name
+    assert rule["NODE_LOCKS"] == privacy.NODE_LOCKS
     assert rule["_package_people"](_people()) == privacy.package_people(_people())
+
+
+def test_a_deprecation_message_in_a_lock_file_is_nobodys_here(tmp_path):
+    """npm and pnpm copy it from the package, its author's address included: jest brings glob's."""
+    message = f"Old versions are not supported. Write to ada{AT}mail.test.com"
+    root = make(git_init(tmp_path), {
+        "package-lock.json": f'{{\n  "deprecated": "{message}",\n  "resolved": "https://x:y{AT}npm.test.com/a.tgz"\n}}\n',
+        "web/pnpm-lock.yaml": f"packages:\n  glob@10.5.0:\n    deprecated: {message}\n",
+    })  # fmt: skip
+    assert [(hit.path, hit.line) for hit in privacy.scan(root)] == [("package-lock.json", 3)]
+    assert privacy.line_kinds("notes.md", f"deprecated: {message}", set()) == ["email address"]
+    assert privacy.line_kinds("pnpm-lock.yaml", "deprecated: " + "AKIA" + "ABCDEFGHIJKLMNOP", set()) != []
+    assert ssc.outgrown(root, "privacy", [], [], 2) == "doesn't allow the addresses npm copies into its lock file"
+    assert ssc.outgrown(root, "privacy", [], [], 3) is None
+    make(root, {"web/pnpm-lock.yaml": "", "package-lock.json": '{\n  "deprecated": "use another"\n}\n'})
+    assert ssc.outgrown(root, "privacy", [], [], 2) is None
 
 
 def test_a_locked_privacy_2_is_outgrown_only_by_a_package_that_names_people(tmp_path):
@@ -176,6 +193,24 @@ def test_a_services_docs_are_left_out_in_the_settings_it_uses(tmp_path):
     commit(root)
     again = make_plan(root, only=["docs", "ci"], hosts=[])
     assert not any("out of biome" in step for step in again.before_merge)  # said when it is written, not on each run
+
+
+@pytest.mark.parametrize("script", ["biome check .", "prettier --check .", "eslint ."])
+def test_a_workspaces_own_script_is_run_by_hand_once_its_packages_are_listed(tmp_path, script):
+    """CI runs the listed packages' checks instead, and stayed green while `npm run lint` at the root went red on
+    SWERepo's files (found by the trial on GitHub)."""
+    root = make(git_init(tmp_path), {
+        "package.json": _package(name="shop", workspaces=["apps/*"], scripts={"lint": script},
+                                 devDependencies={"@biomejs/biome": "2.6.12", "prettier": "3"}),
+        "package-lock.json": "{}", "biome.json": "{}", "apps/web/package.json": _package(name="web"),
+    })  # fmt: skip
+    plan = make_plan(root, only=["docs", "ci"], hosts=[], projects=["apps/web"])
+    assert any("out of biome" in step for step in plan.before_merge) == script.startswith("biome")
+    said = [a.note for a in plan.actions if "out of biome" in (a.note or "")]
+    assert all(note.endswith("or the format check in the root's own script fails on them") for note in said)
+    block = [a for a in plan.actions if a.path == ".prettierignore"]
+    steps = [step for step in plan.before_merge if "as the root's own script checks them too" in step]
+    assert bool(block) == bool(steps) == script.startswith("prettier")
 
 
 # --- check -------------------------------------------------------------------------------------------------------

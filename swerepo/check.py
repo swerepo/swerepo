@@ -593,7 +593,10 @@ _STACK_TOOLS = {"go": ("go", "golangci-lint"), "rust": ("cargo",), "node": ("nod
 
 def _stack_tools(ctx: Context, record: Record) -> list[Finding]:
     """Go's, Rust's and Node's tools that AGENTS.md's commands run and this machine doesn't have on its PATH: a
-    warning, never blocking, as Python's are (ADR-20261208-4d3b, change E.4). CI installs its own."""
+    warning, never blocking, as Python's are (ADR-20261208-4d3b, change E.4). CI installs its own, job by job: its
+    governance job isn't asked (found by the trial on GitHub, where every pull request was warned of pnpm)."""
+    if not ctx.local:
+        return []
     try:
         inputs = rebuild.workflow_from(record.inputs) if record.inputs is not None else None
     except (ValueError, KeyError, TypeError, json.JSONDecodeError):

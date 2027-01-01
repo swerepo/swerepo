@@ -4,7 +4,8 @@ files.
 Allowed (SWERepo spec §6.4): GitHub noreply addresses, reserved example domains, `git@` in SSH remotes, emails in
 pyproject.toml's [project] authors and maintainers, emails in the authors of a tracked Cargo.toml's [package] or
 [workspace.package] (`"Name <email>"` or a bare address), emails of the author, contributors and maintainers of a
-tracked package.json (as text or as an object), emails in the security policy (SECURITY.md,
+tracked package.json (as text or as an object), emails in a package's deprecation message, which npm and pnpm copy into
+their lock files, emails in the security policy (SECURITY.md,
 .github/SECURITY.md or docs/SECURITY.md: the reporting contact), placeholder home folders such as /Users/me or
 /home/user, any line marked with `swerepo: allow-privacy`, and the files or folders
 listed under `[privacy] allow_paths` in `.swerepo.toml` (git's glob rules: `*` within a folder, `**` across folders).
@@ -34,6 +35,10 @@ PLACEHOLDER_USERS = {"me", "user", "you", "username", "name", "runner", "runnera
 POLICY_PATHS = {"security.md", ".github/security.md", "docs/security.md"}  # where GitHub reads a security policy
 NPM_LOGIN = re.compile(r"^\s*[\"']?(?://[^=]*:)?(_authToken|_auth|_password)[\"']?\s*=\s*((?:\\.|[^;#\\])*)")
 NPM_VARIABLE = re.compile(r"\$\{[^}:?]+(?:\?|:-)?\}")
+# npm and pnpm copy a package's deprecation message into the lock file, its author's address included: nobody here wrote
+# it, and it can't be edited out (found by the trial on GitHub: jest brings glob's).
+LOCK_NOTE = re.compile(r"^\s*[\"']?deprecated[\"']?:\s")
+NODE_LOCKS = frozenset({"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml"})
 MAX_BYTES = 2_000_000  # larger files are data, not text a person wrote
 SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache", ".ruff_cache"}
 
@@ -184,6 +189,11 @@ def _npm_login(rel: str, line: str) -> bool:
     return match is not None and bool(NPM_VARIABLE.sub("", match.group(2)).strip(" \t\"'"))
 
 
+def _lock_note(rel: str, line: str) -> bool:
+    """Whether a line of npm's or pnpm's lock file is a package's deprecation message."""
+    return rel.rpartition("/")[2] in NODE_LOCKS and LOCK_NOTE.match(line) is not None
+
+
 def _allowed_email(match: re.Match[str], line: str, declared: set[str]) -> bool:
     local, domain = match.group(1), match.group(2).lower()
     if f"{local}@{domain}".lower() in declared:
@@ -198,7 +208,7 @@ def _line_kinds(rel: str, line: str, declared: set[str]) -> list[str]:
     if MARKER in line:
         return []
     kinds = []
-    if rel.lower() not in POLICY_PATHS:
+    if rel.lower() not in POLICY_PATHS and not _lock_note(rel, line):
         kinds += ["email address" for m in EMAIL.finditer(line) if not _allowed_email(m, line, declared)]
     kinds += ["home-folder path" for user in HOME.findall(line) if user.rstrip(".") not in PLACEHOLDER_USERS]
     if _npm_login(rel, line):
@@ -290,6 +300,18 @@ def test_the_people_a_package_names_are_declared():
     assert _package_people({"author": {"email": "bob" + at + "mail.test.com"}}) == {"bob" + at + "mail.test.com"}
     for odd in (None, [], {"author": 3, "contributors": "x"}, {"author": {"email": 3}}):
         assert _package_people(odd) == set(), odd
+
+
+def test_a_deprecation_message_in_a_lock_file_is_its_packages():
+    message = "Please update, or write to ada" + chr(64) + "mail.test.com"
+    for rel, line in (
+        ("package-lock.json", f'      "deprecated": "{message}",'),
+        ("apps/web/npm-shrinkwrap.json", f'  "deprecated": "{message}"'),
+        ("pnpm-lock.yaml", f"    deprecated: {message}"),
+    ):
+        assert not _line_kinds(rel, line, set()), rel
+        assert _line_kinds(rel, line.replace("deprecated", "resolved"), set()) == ["email address"], rel
+        assert _line_kinds("notes.json", line, set()) == ["email address"], rel
 
 
 def test_an_npm_login_is_a_value_in_an_npmrc():

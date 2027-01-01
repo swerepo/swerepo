@@ -47,6 +47,10 @@ SECRETS = (
 NPM_LOGIN = re.compile(r"^\s*[\"']?(?://[^=]*:)?(_authToken|_auth|_password)[\"']?\s*=\s*((?:\\.|[^;#\\])*)")
 NPM_VARIABLE = re.compile(r"\$\{[^}:?]+(?:\?|:-)?\}")
 NPM_KINDS = {"_authToken": "npm token", "_auth": "npm password", "_password": "npm password"}
+# npm and pnpm copy a package's deprecation message into the lock file, its author's address included: nobody here wrote
+# it, and it can't be edited out (found by the trial on GitHub: jest brings glob's).
+LOCK_NOTE = re.compile(r"^\s*[\"']?deprecated[\"']?:\s")
+NODE_LOCKS = frozenset({"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml"})
 # Where a project publishes its security contact on purpose (detection's SECURITY.md places, P4-F05).
 POLICY_PATHS = frozenset({"security.md", ".github/security.md", "docs/security.md"})
 # Never the repository's own content, if the walk without git meets them.
@@ -181,6 +185,21 @@ def npm_login(path: str, line: str) -> str | None:
     return NPM_KINDS[match[1]] if NPM_VARIABLE.sub("", match[2]).strip(" \t\"'") else None
 
 
+def lock_note(path: str, line: str) -> bool:
+    """Whether a line of npm's or pnpm's lock file is a package's deprecation message."""
+    return path.rpartition("/")[2] in NODE_LOCKS and LOCK_NOTE.match(line) is not None
+
+
+def lock_noted(root: Path) -> bool:
+    """Whether a lock file's deprecation messages hold an address."""
+    for name in _tracked(root):
+        if name.rpartition("/")[2] in NODE_LOCKS:
+            lines = (_text(root / name) or "").splitlines()
+            if any(lock_note(name, line) and EMAIL.search(line) for line in lines):
+                return True
+    return False
+
+
 def _allowed_email(match: re.Match[str], line: str, declared: set[str]) -> bool:
     local, domain = match[1], match[2].lower()
     if f"{local}@{domain}".lower() in declared:
@@ -196,7 +215,8 @@ def line_kinds(path: str, line: str, declared: set[str]) -> list[str]:
     if MARKER in line:
         return []
     kinds = []
-    if path.lower() not in POLICY_PATHS:  # the security contact is published on purpose
+    # the security contact is published on purpose
+    if path.lower() not in POLICY_PATHS and not lock_note(path, line):
         kinds += ["email address" for m in EMAIL.finditer(line) if not _allowed_email(m, line, declared)]
     kinds += ["home-folder path" for user in HOME.findall(line) if user.rstrip(".") not in PLACEHOLDER_USERS]
     kinds += [name for name, pattern in SECRETS if pattern.search(line)]

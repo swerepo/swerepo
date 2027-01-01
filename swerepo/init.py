@@ -3388,6 +3388,9 @@ def _seamspec(
             if ctx.terminal and ledger.locked():
                 plan.seamspec_ask.append(rule.name)  # does a locked rule of the repository's own cover it?
             actions.append(Action(c, PROPOSE, None, f"{label}: {rule.title}"))
+    if plan.seamspec_propose and ssc.runner_left_out(ctx.root):  # the plan promised them (Phase 14's trial on GitHub)
+        note = f"{ssc.NO_RUNNER}: nothing is proposed until it has one; this run ends with the steps"
+        actions.append(Action(c, NOTE, None, note))
     plan.seamspec_locked = [(rule.id, rule.title) for rule in ledger.locked()]
     if ready and not ssc.safe_target(ctx.root, ssc.EARNED_SPEC):
         actions.append(Action(c, NOTE, ssc.EARNED_SPEC, "a link, or out of the repository: SWERepo doesn't write it"))
@@ -4190,25 +4193,42 @@ def _laid_out(ctx: _Context, plan: Plan) -> list[str]:
     return sorted(files | {f"{folder}/" for folder in folders})
 
 
+def _formatted(ctx: _Context) -> list[tuple[str, list[str], str, str]]:
+    """(folder, checks, manager, who runs them) for each Node project whose formatter may read SWERepo's files: the
+    checks CI runs, and the root's own scripts where its workspace's packages have the jobs instead, since the team
+    still runs those by hand (found by the trial on GitHub)."""
+    found = [(p.folder, p.checks, p.manager, "CI") for p in _stack_projects(ctx).values() if p.stack == "node"]
+    files = ctx.detection.files
+    if set(ctx.listed) & set(node.workspace_members(ctx.root, ".", files)):
+        manager = node.manager(ctx.root, ".", set(files))[0]
+        own = [check for check in node.choose_checks(ctx.root, ".")[0] if check.startswith("script:")]
+        if manager:
+            found = [(".", own, manager, "the root's own script"), *(one for one in found if one[0] != ".")]
+    return found
+
+
 def _biome_notes(ctx: _Context, plan: Plan) -> list[Action]:
     """Where CI runs biome's format check, what its settings still have to leave out: said when this run writes a file
     biome would check. Its settings are JSON, so there is no block of SWERepo's to add (review P14-D14)."""
     names = _laid_out(ctx, plan)
     created = [a.path for a in plan.actions if a.verb == CREATE and a.path and a.path.endswith(PRETTIER_READS)]
     wanted: dict[str, list[str]] = {}  # a service without settings of its own uses those above it
-    for project in _stack_projects(ctx).values():
-        prefix = "" if project.folder == "." else f"{project.folder}/"
-        if project.stack != "node" or not any(path.startswith(prefix) for path in created):
+    by: dict[str, str] = {}
+    for folder, checks, _, who in _formatted(ctx):
+        prefix = "" if folder == "." else f"{folder}/"
+        if not any(path.startswith(prefix) for path in created):
             continue
         inside_it = [name.removeprefix(prefix) for name in names if name.startswith(prefix)]
-        settings, left = node.biome_left(ctx.root, project.folder, project.checks, inside_it)
+        settings, left = node.biome_left(ctx.root, folder, checks, inside_it)
         known = wanted.setdefault(settings, [])
         known += [entry for entry in left if entry not in known]
+        if left and by.get(settings) != "CI":
+            by[settings] = who
     actions = []
     for settings, left in wanted.items():
         if left:
             note = f"leave the files SWERepo and SeamSpec write out of biome: {node.biome_add(settings, left)}"
-            actions.append(Action("ci", NOTE, None, f"{note}, or CI's format check fails on them"))
+            actions.append(Action("ci", NOTE, None, f"{note}, or the format check in {by[settings]} fails on them"))
             new = ' (with "**" first, if it has no files.includes)' if "files.includes" in note else ""
             plan.before_merge.append(note + new)
     return actions
@@ -4221,10 +4241,10 @@ def _prettier_ignores(ctx: _Context, plan: Plan) -> list[Action]:
     file added later is named too."""
     names = _laid_out(ctx, plan)
     actions = []
-    for project in _stack_projects(ctx).values():
-        if project.stack != "node" or not node.uses(ctx.root, project.folder, project.checks, "prettier"):
+    for folder, checks, manager, who in _formatted(ctx):
+        if not node.uses(ctx.root, folder, checks, "prettier"):
             continue
-        prefix = "" if project.folder == "." else f"{project.folder}/"
+        prefix = "" if folder == "." else f"{folder}/"
         inside_it = [name.removeprefix(prefix) for name in names if name.startswith(prefix)]
         if not inside_it:
             continue
@@ -4243,9 +4263,9 @@ def _prettier_ignores(ctx: _Context, plan: Plan) -> list[Action]:
                    and a.path.endswith(PRETTIER_READS)
                    and not any(a.path.startswith(prefix + name) for name in inside_it)]  # fmt: skip
         if started:
-            tool = "pnpm exec" if project.manager == "pnpm" else "npx --no-install"
-            command = ci.from_root(project.folder, f"{tool} prettier --write {' '.join(started)}")
-            plan.before_merge.append(f"format the new files SWERepo leaves to you, as CI checks them too: {command}")
+            tool = "pnpm exec" if manager == "pnpm" else "npx --no-install"
+            command = ci.from_root(folder, f"{tool} prettier --write {' '.join(started)}")
+            plan.before_merge.append(f"format the new files SWERepo leaves to you, as {who} checks them too: {command}")
     return actions
 
 

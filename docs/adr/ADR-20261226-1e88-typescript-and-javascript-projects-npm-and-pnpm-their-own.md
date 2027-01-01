@@ -90,4 +90,8 @@ What the build added to the design, or does differently:
   nothing (P14-F03).
 - Files SWERepo starts and leaves to the team aren't in `.prettierignore`: the plan gives the command that formats them
   (P14-F07).
+- The trial on GitHub: a deprecation message npm or pnpm copies into a lock file is its package's, so an address in it is
+  nobody's here; and `check --ci` doesn't ask for the tools `AGENTS.md`'s commands need, which its job never runs. The `seamspec`
+  job builds the workspace packages that others use, as the packages' own jobs do: a rule about one failed without. And
+  where a workspace's listed packages have the jobs, the root's own lint script counts for what formatters leave alone.
 - `tools/released_snapshot.py` covers `ci/workflow@8` and `github/dependabot@5`, for the snapshot of 0.7.0.

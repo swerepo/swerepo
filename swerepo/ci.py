@@ -1190,11 +1190,13 @@ class ChartCheck:
 
 @dataclass(frozen=True)
 class NodeInstall:
-    """The root package's manager, the Node version (a line, or its `.nvmrc` or `.node-version`) and its lock file."""
+    """The root package's manager, the Node version (a line, or its `.nvmrc` or `.node-version`), its lock file, and
+    the workspace packages others use, built first in this order: a rule may test any of its packages."""
 
     manager: str
     node: str
     lock: str = ""
+    builds: tuple[str, ...] = ()
 
     @classmethod
     def of(cls, root: Path, files: Iterable[str]) -> NodeInstall | None:
@@ -1202,20 +1204,21 @@ class NodeInstall:
         found = node.installs(root, files)
         if found.manager is None:
             return None
-        return cls(found.manager, found.node_file or found.node[-1], found.lock)
+        return cls(found.manager, found.node_file or found.node[-1], found.lock, found.builds)
 
     @property
     def line(self) -> str:
-        return ",".join((self.manager, self.node, self.lock))
+        return ",".join((self.manager, self.node, self.lock, *self.builds))
 
     @classmethod
     def from_line(cls, line: str) -> NodeInstall:
         """From its record, checked as strictly as a project's."""
-        manager, version, lock = line.split(",")
+        manager, version, lock, *builds = line.split(",")
         named = re.fullmatch(r"[0-9]{1,3}", version) or node.valid_node_file(version)
-        if manager not in node.MANAGERS or not named or (lock and node.LOCKS.get(lock) != manager):
+        known = all(node.valid_member(folder) for folder in builds) and len(set(builds)) == len(builds)
+        if manager not in node.MANAGERS or not named or not known or (lock and node.LOCKS.get(lock) != manager):
             raise ValueError("what installs the root's package isn't what standard 1 writes")
-        return cls(manager, version, lock)
+        return cls(manager, version, lock, tuple(builds))
 
 
 @dataclass
@@ -2041,7 +2044,7 @@ def seamspec_install(store: TemplateStore, inputs: Inputs, *, guard: bool = True
 
 
 def seamspec_node_steps(store: TemplateStore, found: NodeInstall, *, guard: bool) -> str:
-    """Node, its package manager and the root's package, for SeamSpec's vitest runner."""
+    """Node, its package manager, the root's package and its workspace's builds, for SeamSpec's vitest runner."""
     line = f'node-version: "{found.node}"' if found.node.isdigit() else f"node-version-file: {found.node}"
     steps = [_fragment(store, "steps-seamspec-node", 1, {
         "guard": f"{IF_SEAMSPEC}\n        " if guard else "      - ", "node_version": line,
@@ -2050,7 +2053,11 @@ def seamspec_node_steps(store: TemplateStore, found: NodeInstall, *, guard: bool
     if found.manager == "pnpm":
         where = IF_SEAMSPEC.replace("- ", "  ", 1) + "\n" if guard else ""
         steps.append(_fragment(store, "steps-node-pnpm", 8, {"where": where}))
-    return "\n".join([*steps, _seamspec_step(node.install(found.manager, bool(found.lock)), guard=guard)])
+    steps.append(_seamspec_step(node.install(found.manager, bool(found.lock)), guard=guard))
+    for folder in found.builds:
+        build = _seamspec_step(node.build(found.manager), guard=guard)
+        steps.append(f"{build}\n        working-directory: {folder}")
+    return "\n".join(steps)
 
 
 def _seamspec_python(inputs: Inputs, *, guard: bool) -> str:

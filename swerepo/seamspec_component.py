@@ -73,11 +73,11 @@ HYGIENE = {
             "into it is a value). Allowed: GitHub "
             "noreply addresses, reserved example domains, git@ in SSH remotes, emails declared in pyproject.toml's "
             "[project] authors and maintainers or in a tracked Cargo.toml's [package] or [workspace.package] "
-            "authors, emails of the author, contributors and maintainers in a tracked package.json, emails in "
-            "SECURITY.md, placeholder home folders (/Users/me, "
-            "/home/user, C:\\Users\\you, runner, Shared), any line marked 'swerepo: allow-privacy', and the files "
-            "or folders under [privacy] allow_paths in .swerepo.toml. A finding names the file, line and kind, "
-            "never what was found.",
+            "authors, emails of the author, contributors and maintainers in a tracked package.json, emails in a "
+            "package's deprecation message in npm's or pnpm's lock file, emails in SECURITY.md, placeholder home "
+            "folders (/Users/me, /home/user, C:\\Users\\you, runner, Shared), any line marked "
+            "'swerepo: allow-privacy', and the files or folders under [privacy] allow_paths in .swerepo.toml. A "
+            "finding names the file, line and kind, never what was found.",
             ("**/*",),
         ),
         # @2: each listed project's own index too, with service docs (review P10-D11); @3: a shared package has none
@@ -350,6 +350,8 @@ def outgrown(
             return "doesn't allow the authors a Cargo.toml declares"
         if locked < 3 and privacy.package_declared(root):
             return "doesn't allow the people a package.json names"
+        if locked < 3 and privacy.lock_noted(root):
+            return "doesn't allow the addresses npm copies into its lock file"
         return None
     if name == "service-boundaries":
         if locked >= 2:
