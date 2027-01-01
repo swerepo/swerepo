@@ -1056,6 +1056,9 @@ def _node_projects(ctx: Context) -> list[Finding]:
         now = ci.stack_project(ctx.root, project.folder, "node", project.lint, listed=listed,
                                files=ctx.detection.files, skipped=skipped)  # fmt: skip
         found.extend(_node_jobs(ctx, project, now))
+        for folder in ci.pinned_lint(now):
+            if why := node.pinned_unread(ctx.root, folder, ctx.detection.files):
+                found.append(_missing("ci", f"ci.node-lint:{folder}", f"{folder}/: {why}", blocking=False))
         if project.folder == "." and ctx.detection.seamspec:
             # with a member listed its jobs check the others in their folders, but its tools still run at the root
             checks = project.checks or node.choose_checks(ctx.root, ".")[0]

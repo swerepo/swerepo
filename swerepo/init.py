@@ -4146,7 +4146,7 @@ def make_plan(
         plan.actions = [a for a in plan.actions if not (a.verb == NOTE and a.note == DEPENDENCY_GRAPH_NOTE)]
     ci_here = ci_result is not None and ci_result.inputs is not None
     if "ci" not in skip and (ci_here or (state is not None and standard.CI_WORKFLOW in state.files())):
-        plan.actions += _prettier_ignores(ctx, plan) + _biome_notes(ctx, plan)
+        plan.actions += _prettier_ignores(ctx, plan) + _biome_notes(ctx, plan) + _unread_notes(ctx, plan)
     if ctx.update and state is not None:
         plan.actions += _dropped(ctx, components, plan.actions)
     # A component counts as applied when init could write it: ci without a workflow isn't recorded as chosen.
@@ -4231,6 +4231,19 @@ def _biome_notes(ctx: _Context, plan: Plan) -> list[Action]:
             actions.append(Action("ci", NOTE, None, f"{note}, or the format check in {by[settings]} fails on them"))
             new = ' (with "**" first, if it has no files.includes)' if "files.includes" in note else ""
             plan.before_merge.append(note + new)
+    return actions
+
+
+def _unread_notes(ctx: _Context, plan: Plan) -> list[Action]:
+    """Where the pinned biome would lint nothing, because settings above the project leave it out: said when this run
+    writes the workflow, and by `check` from then on."""
+    if not any(a.path == standard.CI_WORKFLOW and a.changes for a in plan.actions):
+        return []
+    actions = []
+    for folder in (f for p in _stack_projects(ctx).values() if p.stack == "node" for f in ci.pinned_lint(p)):
+        if why := node.pinned_unread(ctx.root, folder, ctx.detection.files):
+            actions.append(Action("ci", NOTE, None, f"{folder}/ has no linter of its own, and {why}"))
+            plan.before_merge.append(f"lint {folder}/: {why}")
     return actions
 
 

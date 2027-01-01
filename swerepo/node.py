@@ -1108,6 +1108,27 @@ def biome_left(root: Path, folder: str, checks: Iterable[str], names: Iterable[s
     return settings, [entry.lstrip("!") for entry in left] if old else left
 
 
+def pinned_unread(root: Path, folder: str, files: Iterable[str]) -> str | None:
+    """Why the biome SWERepo pins for a project with no linter finds nothing to lint in `folder`, or won't start: the
+    nearest settings are those of a folder above, which leave it out or are biome 1's (found by the trial on GitHub).
+    None when it reads the project's code, or there is none."""
+    place, name, old = _biome_settings(root, folder)
+    settings = _join(place, name)
+    sources = own_sources(files, folder)
+    if place == folder or not sources:
+        return None
+    read = read_jsonc(_text(root / settings))
+    above = _table(read, "files") if isinstance(read, dict) else {}
+    prefix = "" if place == "." else f"{place}/"
+    if old:
+        why = f"{settings} is biome 1's, and CI's biome {BIOME_PIN} refuses it"
+    elif not any(_biome_reads(above, source.removeprefix(prefix)) for source in sources):
+        why = f"{settings} leaves it out, so its lint job checks nothing"
+    else:
+        return None
+    return f"{why}: add {folder}/biome.json with {{}} in it"
+
+
 def biome_add(settings: str, left: list[str]) -> str:
     """What to add to the settings, from what `biome_left` gives: only biome 2's entries start with "!"."""
     key = "files.includes" if left[0].startswith("!") else "files.ignore"

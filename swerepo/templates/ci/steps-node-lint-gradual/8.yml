@@ -6,7 +6,7 @@
           BASE_REF: ${{ github.base_ref }}
           BEFORE: ${{ github.event.before }}
         run: |
-          set -eu
+          set -euo pipefail
           if [ "$EVENT" = "pull_request" ]; then
             base=$(git merge-base "origin/$BASE_REF" HEAD)
           elif [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] \
@@ -26,4 +26,9 @@
             echo "No JavaScript or TypeScript files changed."  # with no file named, biome would lint them all
             exit 0
           fi
-          xargs -0 npx --yes @biomejs/biome@2.6.12 lint --no-errors-on-unmatched -- < "$RUNNER_TEMP/changed"
+          xargs -0 npx --yes @biomejs/biome@2.6.12 lint --no-errors-on-unmatched -- < "$RUNNER_TEMP/changed" 2>&1 \
+            | tee "$RUNNER_TEMP/biome"
+          if ! grep -q "Checked [1-9]" "$RUNNER_TEMP/biome"; then  # a biome.json above this folder can leave it out
+            echo "::warning::biome's settings leave out every file changed here, so none was linted. If that isn't meant," \
+              "give this project a biome.json of its own, with {} in it."
+          fi

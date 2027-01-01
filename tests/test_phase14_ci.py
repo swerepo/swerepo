@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from repo_helpers import commit, git_init, make
 
 from swerepo import ci, node, rebuild
 from swerepo.render import TemplateError, TemplateStore
@@ -195,6 +196,31 @@ def test_the_gradual_lint_names_only_the_changed_files_and_never_seamspecs(tmp_p
     assert run(["README.md", ".seamspec/tests/a.test.ts", "tests/seamspec/b.test.ts"]) is None  # never the whole folder
     called = run(["src/new file.tsx", "tests/seamspec/c.ts"])
     assert called[-1] == "src/new file.tsx" and "old.ts" not in called and "tests/seamspec/c.ts" not in called
+
+
+@pytest.mark.parametrize(("says", "code", "warned"), [
+    ("Checked 0 files in 4ms. No fixes applied.", 0, True),
+    ("Checked 1 file in 4ms. No fixes applied.", 0, False),
+    ("Checked 12 files in 4ms. No fixes applied.\\nFound 2 errors.", 1, False),
+])  # fmt: skip
+def test_the_gradual_lint_says_when_biome_read_nothing(tmp_path, says, code, warned):
+    """The trial on GitHub: settings above the folder left it out, and the job passed having checked 0 files. What
+    biome finds still fails it."""
+    git_init(tmp_path)
+    script = _script(_job(_render(_node(lint="gradual", checks=["script:test", node.PINNED_BIOME])), "lint-web"),
+                     "biome lint on the changed files")  # fmt: skip
+    _stub(tmp_path / "bin", "npx", f'printf "{says}\\n"; exit {code}')
+    make(tmp_path, {"a.ts": "1\n", ".gitignore": "bin/\nrunner/\n", "runner/x": ""})
+    commit(tmp_path)
+    make(tmp_path, {"a.ts": "2\n"})
+    commit(tmp_path, "two")
+    env = {**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "EVENT": "push", "BEFORE": "",
+           "BASE_REF": "", "RUNNER_TEMP": str(tmp_path / "runner")}  # fmt: skip
+    ran = subprocess.run(
+        ["bash", "-e", "-c", script], cwd=tmp_path, env=env, capture_output=True, text=True, check=False
+    )
+    assert (ran.returncode != 0) == bool(code) and says.partition("\\n")[0] in ran.stdout
+    assert ("::warning::biome's settings leave out every file changed here" in ran.stdout) == warned
 
 
 # --- records -----------------------------------------------------------------------------------------------------

@@ -1886,6 +1886,11 @@ def node_steps(project: Project) -> dict[str, list[tuple[str, str]]]:
     }
 
 
+def pinned_lint(project: Project) -> list[str]:
+    """The folders of a Node project, or of the members its jobs check, that SWERepo's pinned biome lints."""
+    return [folder for folder, check in node_steps(project)["lint"] if check == node.PINNED_BIOME]
+
+
 def from_root(folder: str, command: str) -> str:
     """A command as it is run from the repository's root: in a subshell that enters its folder."""
     return command if folder == "." else f"(cd {folder} && {command})"

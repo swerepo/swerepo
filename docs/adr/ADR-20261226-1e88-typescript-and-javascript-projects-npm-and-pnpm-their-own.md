@@ -95,5 +95,7 @@ What the build added to the design, or does differently:
   job builds the workspace packages that others use, as the packages' own jobs do: a rule about one failed without. And
   where a workspace's listed packages have the jobs, the root's own lint script counts for what formatters leave alone.
   SeamSpec keeps rules written in TypeScript in the root's `tests/seamspec/`, so the boundaries pass over them: a rule
-  about a listed package isn't the root using it.
+  about a listed package isn't the root using it. And the pinned biome keeps to the nearest `biome.json`, which holds
+  the team's choices, rather than to settings of SWERepo's own: where that file leaves a service out, the job, the plan
+  and `check` say nothing is linted, with the way out.
 - `tools/released_snapshot.py` covers `ci/workflow@8` and `github/dependabot@5`, for the snapshot of 0.7.0.

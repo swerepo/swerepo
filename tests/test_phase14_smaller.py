@@ -213,6 +213,35 @@ def test_a_workspaces_own_script_is_run_by_hand_once_its_packages_are_listed(tmp
     assert bool(block) == bool(steps) == script.startswith("prettier")
 
 
+@pytest.mark.parametrize(("settings", "own", "said"), [
+    ({"files": {"includes": ["**", "!services"]}}, None, "biome.json leaves it out, so its lint job checks nothing"),
+    ({"files": {"includes": ["apps/**"]}}, None, "biome.json leaves it out, so its lint job checks nothing"),
+    ({"files": {"ignore": ["dist"]}}, None, "biome.json is biome 1's, and CI's biome 2.6.12 refuses it"),
+    ({"files": {"includes": ["**", "!services"]}}, "{}", None),
+    ({"files": {"includes": ["**", "!**/dist"]}}, None, None),
+    ({"linter": {"enabled": True}}, None, None),
+    (None, None, None),
+])  # fmt: skip
+def test_a_service_the_settings_above_leave_out_isnt_linted_in_silence(tmp_path, settings, own, said):
+    """The trial on GitHub: the service's job took the root's `biome.json`, checked 0 files and passed."""
+    files = {f"services/mail/{name}": text for name, text in _app().items()} | {"services/mail/src/a.ts": "1\n"}
+    files |= {"biome.json": json.dumps(settings)} if settings is not None else {}
+    files |= {"services/mail/biome.json": own} if own else {}
+    root = make(git_init(tmp_path), files)
+    commit(root)
+    plan = _init(root, projects=["services/mail"])
+    fix = f"{said}: add services/mail/biome.json with {{}} in it"
+    assert [step for step in plan.before_merge if "lint services/mail" in step] == (
+        [f"lint services/mail/: {fix}"] if said else [])  # fmt: skip
+    finding = _findings(root).get("ci.node-lint:services/mail")
+    assert (finding is not None) == bool(said)
+    if finding:
+        assert finding.message == f"services/mail/: {fix}" and finding.status == MISSING and not finding.blocking
+        make(root, {"services/mail/biome.json": "{}"})
+        commit(root)
+        assert "ci.node-lint:services/mail" not in _findings(root)
+
+
 # --- check -------------------------------------------------------------------------------------------------------
 
 
