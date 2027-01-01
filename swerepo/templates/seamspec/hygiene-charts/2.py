@@ -23,7 +23,7 @@ import os
 import re
 import subprocess
 import tomllib
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -85,7 +85,7 @@ GUARDED = re.compile(rf"^(?P<tool>{_ALONE})(?:\|\| (?:report\b|valid=0$)|; then$
 LEFT_OUT = ('if [ ! -f "$chart/Chart.yaml" ]; then', "if ! dependencies; then")
 AT_START = r"(?:^|[;&|({]\s*|\b(?:then|else|do)\s+)"
 CUT_SHORT = re.compile(rf"{AT_START}(?:return|continue|break|exit|exec)\b")
-A_LOOP = re.compile(r"\b(?:while|until|for|select)\b.*?\bdo\b")
+LOOPS = ("while", "until", "for", "select")
 REPLACED = re.compile(rf"{AT_START}(?:alias|trap|eval)\b")
 # a command's first word, after `if`, `while`, `!` and the like
 FIRST = rf"(?:{AT_START}|\)\s*)(?:(?:while|until|if|elif|time|command|builtin|!)\s+)*"
@@ -295,6 +295,24 @@ def _outside_text(line: str, text: list[str]) -> tuple[str, int]:
     return found.strip(), len(line)
 
 
+def _words(bare: str, first: bool = True) -> Iterator[tuple[str, bool]]:
+    """Each word of a line outside its text, and whether it is a command's first, where bash reads `for` or `done` as
+    its own: in `echo nothing for x to do` they are only words (review P14-F01)."""
+    for word in re.findall(r"[;&|]+|[^\s;&|]+", bare):
+        yield word, first
+        opens = first and word in ("then", "do", "else", "elif", "if", "while", "until", "{", "!", "time")
+        first = word[0] in ";&|" or opens or (word.endswith(")") and not re.search(r"[$<>]\(", word))
+
+
+def _in_loop(bare: str) -> bool:
+    """Whether a loop that starts in the line is still open at its end."""
+    depth = 0
+    for word, first in _words(bare):
+        if first:
+            depth = max(depth + (word in LOOPS) - (word == "done"), 0)
+    return depth > 0
+
+
 def _places(commands: list[str]) -> list[tuple[str, tuple[str, ...]]]:
     """Each command outside quoted text, with what is open around it: the lines that start the loops, conditions and
     functions it is in, and any text (its open quotes and parentheses), here-document or `&&` that takes it in."""
@@ -308,19 +326,17 @@ def _places(commands: list[str]) -> list[tuple[str, tuple[str, ...]]]:
             ending = "" if line == ending else ending
             continue
         around = [*(["".join(text)] if text else []), *([waiting] if waiting else [])]
-        first = not text  # whether the next word is a command's first
+        starts = not text  # whether its first word is a command's
         bare, _ = _outside_text(line, text)
         place = None
-        for word in re.findall(r"[;&|]+|[^\s;&|]+", bare):
+        for word, first in _words(bare, starts):
             closes = first and word in ("fi", "done", "esac", "}", "elif", "else")
             if closes and blocks:
                 blocks.pop()
             if place is None and (not closes or word in ("elif", "else")):
                 place = (*blocks, *around)
-            if first and word in ("if", "while", "until", "for", "case", "select", "{", "elif", "else"):
+            if first and word in (*LOOPS, "if", "case", "{", "elif", "else"):
                 blocks.append(line)
-            first = word[0] in ";&|" or word in ("then", "do", "else", "elif", "if", "while", "until", "{", "!") or (
-                word.endswith(")"))  # fmt: skip
         found.append((bare, (*blocks, *around) if place is None else place))
         waiting = bare[-2:].strip() if not text and bare.endswith(("&&", "|")) else ""
         ending = _here_document(line, bare)
@@ -404,10 +420,8 @@ def _cut_short(bare: str, place: tuple[str, ...]) -> bool:
         if word == "return" and FUNCTION.match(bare):
             continue
         if word in ("break", "continue") and not re.match(r"\s+[^\s;&|}]", bare[match.end() :]):
-            loops = [block for block in place if A_LOOP.search(_outside_text(block, [])[0])]
-            if len(A_LOOP.findall(before)) > len(re.findall(r"\bdone\b", before)) or (
-                loops and loops[-1] not in (LOOP, FILES)
-            ):
+            loops = [block for block in place if _in_loop(_outside_text(block, [])[0])]
+            if _in_loop(before) or (loops and loops[-1] not in (LOOP, FILES)):
                 continue
         return True
     return False

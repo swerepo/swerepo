@@ -839,11 +839,12 @@ def _node_tests(
 ) -> list[tuple[str, bool]]:
     """The folders a Node project's job must run tests in, each with whether its workspace members' own scripts may
     stand for it. With a member listed, the job is the others': each one that has a test, or, while none has, the
-    first, whose `npm test` fails until one does."""
+    first, whose `npm test` fails until one does. With nothing left to test it is its own folder's, so that a job that
+    checks nothing never passes (review P14-F03)."""
     members = workspace_members(root, folder, files)
     if set(members) & set(listed):
         left = _left(root, folder, listed, files, skipped)
-        return [(member, False) for member in [m for m in left if can_test(root, m, files)] or left[:1]]
+        return [(member, False) for member in [m for m in left if can_test(root, m, files)] or left[:1] or [folder]]
     return [(folder, any(own_test_script(manifest(root, member)) for member in members))]
 
 

@@ -38,8 +38,13 @@
   - The spec, the README and the changelog cover the whole phase.
   - 51 deliberate breakages of this step's code were each caught by its tests.
 - Found while preparing the code review: `tools/released_snapshot.py` had no Node input, so the snapshot of 0.7.0 would have held no TypeScript workflow, and a later change to one would have gone unnoticed. It now covers `ci/workflow@8` and `github/dependabot@5`, with a test.
+- Gemini's code review, round 1 (P14-F): eight findings, two of them blockers, all reproduced and all fixed.
+  - pnpm's install step failed in CI on `package.json` files that `init` accepts (a byte-order mark, a pnpm version of `*`).
+  - A workspace whose other packages are not covered got jobs that only installed and passed. It gets none now, and the locked rule refuses such a job.
+  - Also: new registry packages missed in a pnpm workspace, scripts run through pnpm's short form, service boundaries towards a project at the root, `docs/EARNED_SPEC.md` and Prettier, Biome 1's own settings, and the charts rule's reading of loops.
+  - 59 new tests and 12 more edits for the charts rule. 52 deliberate breakages: the six that got past at first led to three new tests and one needless condition removed.
 
 ## Next
 
-- Gemini's code review of the whole phase (P14-F), which the owner chose to have first.
+- Gemini's round 2 (P14-F), on the eight fixes.
 - The trial on a real GitHub repository, with the owner's yes: SeamSpec running rules in vitest and pytest together, jest, and GitHub reading the new Dependabot file. Then the pull request.

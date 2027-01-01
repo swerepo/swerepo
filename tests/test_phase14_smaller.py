@@ -25,7 +25,7 @@ def _package(**fields) -> str:
 
 
 def _app(tools=("vitest",), scripts=None, lock="package-lock.json", **more: str) -> dict[str, str]:
-    package = _package(engines={"node": ">=22 <25"}, scripts=scripts or {}, devDependencies=dict.fromkeys(tools, "1"))
+    package = _package(engines={"node": ">=22 <25"}, scripts=scripts or {}, devDependencies=dict.fromkeys(tools, "2"))
     files = {"package.json": package, "src/app.ts": "export const one = 1;\n", "src/app.test.ts": ""}
     return {**files, **({lock: "{}\n"} if lock else {}), **more}
 
@@ -145,7 +145,7 @@ def test_what_biome_still_has_to_leave_out(tmp_path, includes, left):
 def test_biome_1_names_what_it_ignores_and_reads_no_markdown(tmp_path):
     settings = {"files": {"ignore": [".seamspec", ".github/swerepo/**"]}}
     make(tmp_path, {"package.json": _package(), "biome.json": json.dumps(settings)})
-    assert node.biome_left(tmp_path, ".", ["tool:biome-format"], WRITTEN)[1] == ["!!tests/seamspec"]
+    assert node.biome_left(tmp_path, ".", ["tool:biome-format"], WRITTEN)[1] == ["tests/seamspec"]  # in its own words
 
 
 @pytest.mark.parametrize("name", ["README.md", "docs/adr/"])

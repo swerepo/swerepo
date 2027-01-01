@@ -282,6 +282,13 @@ HARMLESS = [
     before(DEFAULTS, "if ! ./ours.sh; then", "failed=1", "fi"),
     around_the_loop("ours() { [ -d x ] || return 0; ls x; }", "ours"),
     before(DEFAULTS, 'for crd in "$chart"/crds/*; do', '[ -f "$crd" ] || continue', 'ls "$crd"', "done"),
+    # a loop over several lines, its `do` on one of its own, and words of a command that look like one (review P14-F01)
+    before(DEFAULTS, 'for crd in "$chart"/crds/*', "do", '[ -f "$crd" ] || continue', 'ls "$crd"', "done"),
+    before(DEFAULTS, "while read -r one", "do", "[ -f x ] || break", "done < x"),
+    before(DEFAULTS, 'for name in a b; do echo done; [ -f "$name" ] || continue; ls; done'),
+    before(DEFAULTS, 'for a in b; do ls; done; for name in a b; do [ -f "$name" ] || continue; ls; done'),
+    before(DEFAULTS, 'if [ -f x ]; then for name in a b; do [ -f "$name" ] || continue; ls; done; fi'),
+    before(DEFAULTS, "echo nothing to do if x is empty", 'echo while we wait for "$chart" to do it'),
     before(LINT, 'for name in a b; do [ -f "$name" ] || break; ls "$name"; done'),
     before(DEFAULTS, "./ours.sh || failed=1", './ours.sh "$chart" || report "ours fails"'),
     before(LINT, 'conftest test "$work/objects.yaml" || report "conftest fails" 2>&1', '[ -s x ] || report "no" >&2'),
@@ -349,6 +356,12 @@ WEAKER = [
     # a chart or a check left out from inside a loop of the team's own
     (before(DEFAULTS, "for name in a b; do", "continue 2", "done"), "leaves something unchecked"),
     (before(DEFAULTS, "for name in a b; do ls; done; continue"), "leaves something unchecked"),
+    (before(DEFAULTS, 'echo nothing for "$chart" to do; continue'), "leaves something unchecked"),  # no loop (P14-F01)
+    (before(DEFAULTS, 'echo nothing to do for "$chart"; continue'), "leaves something unchecked"),
+    (before(DEFAULTS, 'echo "$(date)" for x; continue'), "leaves something unchecked"),
+    (before(DEFAULTS, "echo $(date) for x to do; continue"), "leaves something unchecked"),
+    (before(DEFAULTS, "for name in a b", "do", "ls", "done", "continue"), "leaves something unchecked"),
+    (before(DEFAULTS, "for a in b; do ls; done; if [ -f x ]; then", "continue", "fi"), "leaves something unchecked"),
     (before(LINT, "for name in a b; do", "return 0", "done"), "leaves something unchecked"),
     (before(LINT, "for name in a b; do exit 0; done"), "leaves something unchecked"),
     # other ways to give the loop or its result another value

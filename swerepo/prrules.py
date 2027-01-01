@@ -377,6 +377,7 @@ class _Base:
                 held = name.rpartition("/")[2] in (
                     node.MANIFEST,
                     node.PNPM_WORKSPACE,
+                    node.NPMRC,
                 )  # of a lock, only that it's there
                 (root / name).write_text((self.read(name) or "") if held else "", encoding="utf-8")
             return {folder: node.runtime(root, folder, names, self.listed) for folder in [".", *self.listed]}
@@ -444,7 +445,7 @@ def _new_dependencies(
     if ctx.exists(where := _join(project, node.MANIFEST)):
         now = node.runtime(ctx.root, project or ".", ctx.detection.files, listed)
         found += [Finding(c, item, UNKNOWN, f"can't read dependencies: {e}", where) for e in now.bad]
-        if new := now.added_since(base.runtimes.get(project or ".", node.Runtime())):
+        if new := set(now.outside - base.runtimes.get(project or ".", node.Runtime()).outside):
             path = path or where
             added |= new
     if added:

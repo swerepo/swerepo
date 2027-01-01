@@ -1340,13 +1340,16 @@ def workspace_member(root: Path, project: ProjectRoot) -> bool:
     return KIND_STACKS.get(project.kind) == "node" and node.workspace_of(root, project.path) is not None
 
 
-def workspace_kind(root: Path, folder: str, listed: list[str], files: Iterable[str]) -> str | None:
+def workspace_kind(
+    root: Path, folder: str, listed: list[str], files: Iterable[str], skipped: Iterable[str] = ()
+) -> str | None:
     """ "Cargo", "npm" or "pnpm" when `folder` holds a workspace with no work left beside its listed members, so they
-    cover it (review P12-D24, P14-D12); None otherwise."""
+    cover it (review P12-D24, P14-D12); None otherwise. `skipped`: the folders recorded as not covered, which an npm or
+    pnpm workspace's jobs leave out too (review P14-F03)."""
     files, stack = tuple(files), stack_of(root, folder)
     if stack == "rust" and cargo_members(root, folder, files) and not cargo_has_own_work(root, folder, listed, files):
         return "Cargo"
-    if stack == "node" and not node.has_own_work(root, folder, listed, files):
+    if stack == "node" and not node.has_own_work(root, folder, listed, files, skipped):
         return node.manager(root, folder, files)[0] or "npm"
     return None
 

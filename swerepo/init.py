@@ -1647,10 +1647,11 @@ def _listed_projects(ctx: _Context, projects: list[str] | None) -> list[str]:
         if folder not in checked:
             checked.append(folder)
     for folder in checked:  # review P12-D24 point 2, P14-D12: with its members all listed, a workspace has no work
-        kind = ci.workspace_kind(ctx.root, folder, checked, ctx.detection.files)
+        kind = ci.workspace_kind(ctx.root, folder, checked, ctx.detection.files, ctx.not_covered)
         if kind is not None:
-            raise UsageError(f"--projects: {folder} is a {kind} workspace whose members are all listed, so they "
-                             f"cover it: leave {folder} out")  # fmt: skip
+            which = "members are all listed" + ("" if kind == "Cargo" else " or not covered")
+            raise UsageError(f"--projects: {folder} is a {kind} workspace whose {which}, so it has no jobs of its "
+                             f"own: leave {folder} out")  # fmt: skip
     jobs = [ci.Project(f, "", []).job for f in checked]
     if len(set(jobs)) != len(jobs):
         raise UsageError("--projects: two folders would give jobs the same name")
@@ -1671,8 +1672,8 @@ def _coverage_notes(ctx: _Context, listed: list[str]) -> list[Action]:
             continue
         if ci.workspace_member(ctx.root, project):  # its workspace's jobs (P12-D10)
             continue
-        if ci.workspace_kind(ctx.root, project.path, listed, ctx.detection.files) not in (None, "Cargo"):
-            continue  # its members are all listed (review P14-D12)
+        if ci.workspace_kind(ctx.root, project.path, listed, ctx.detection.files, skipped) not in (None, "Cargo"):
+            continue  # its members are all listed, or not covered (review P14-D12, P14-F03)
         if ci.KIND_STACKS.get(project.kind) == "node" and not ci.coverable(ctx.root, project, ctx.detection.files):
             notes.append(Action("ci", NOTE, None, node.manager(ctx.root, project.path, ctx.detection.files)[1]))
             continue
@@ -1753,11 +1754,12 @@ def _stack_projects(ctx: _Context) -> dict[str, ci.Project]:
     """The Go, Rust and Node projects, the root's (".") and each listed one, as `_ci` gives them jobs: the commands
     AGENTS.md lists are the ones CI runs (ADR-20261208-4d3b, change E)."""
     found: dict[str, ci.Project] = {}
-    root, _ = _root_other(ctx, ci.install_command(ctx.root)[0], ctx.listed)
+    install = ci.install_command(ctx.root)[0]
+    root, _ = _root_other(ctx, install, ctx.listed)
     if root is not None:
         found["."] = root
     recorded = ctx.state.project_inputs if ctx.state else {}
-    folders = (ctx.listed or _found_stack_folders(ctx)) if root is None else ctx.listed
+    folders = ctx.listed or (_found_stack_folders(ctx) if root is None and install is None else [])
     for folder in folders:
         stack = ci.stack_of(ctx.root, folder)
         if stack in _STACKS:
@@ -4181,9 +4183,10 @@ def _laid_out(ctx: _Context, plan: Plan) -> list[str]:
         folders |= {ctx.values["progress_dir"]} if own else set()
         if _service_docs_on(ctx, plan):
             folders |= {f"{p}/{standard.PROGRESS_DIR}" for p in ctx.listed if p not in ctx.shared}
-    folders |= {".seamspec", "tests/seamspec", posixpath.dirname(github.RULESET_FILE)}
+    folders |= {*node.LOCKED, posixpath.dirname(github.RULESET_FILE)}
     folders |= {f"{chart.path}/templates" for chart in (ctx.charts or {}).values()}
     files = {p for p in written if p.endswith(PRETTIER_READS) and not any(p.startswith(f"{f}/") for f in folders)}
+    files.add(ssc.EARNED_SPEC)  # written later, and CI compares it byte for byte (review P14-F07)
     return sorted(files | {f"{folder}/" for folder in folders})
 
 
@@ -4204,11 +4207,10 @@ def _biome_notes(ctx: _Context, plan: Plan) -> list[Action]:
     actions = []
     for settings, left in wanted.items():
         if left:
-            entries = ", ".join(f'"{entry}"' for entry in left)
-            note = "leave the files SWERepo and SeamSpec write out of biome: "
-            note += f"add {entries} to files.includes in {settings}"
+            note = f"leave the files SWERepo and SeamSpec write out of biome: {node.biome_add(settings, left)}"
             actions.append(Action("ci", NOTE, None, f"{note}, or CI's format check fails on them"))
-            plan.before_merge.append(f'{note} (with "**" first, if it has no files.includes)')
+            new = ' (with "**" first, if it has no files.includes)' if "files.includes" in note else ""
+            plan.before_merge.append(note + new)
     return actions
 
 
@@ -4235,6 +4237,15 @@ def _prettier_ignores(ctx: _Context, plan: Plan) -> list[Action]:
         if block.verb == REWRITE:
             block.note = "SWERepo block unchanged since it was written: names the files SWERepo writes now"
         actions.append(block)
+        # the files it starts for the team are the team's to lay out (review P14-F07)
+        started = [a.path.removeprefix(prefix) for a in plan.actions
+                   if a.verb == CREATE and a.path and a.path.startswith(prefix)
+                   and a.path.endswith(PRETTIER_READS)
+                   and not any(a.path.startswith(prefix + name) for name in inside_it)]  # fmt: skip
+        if started:
+            tool = "pnpm exec" if project.manager == "pnpm" else "npx --no-install"
+            command = ci.from_root(project.folder, f"{tool} prettier --write {' '.join(started)}")
+            plan.before_merge.append(f"format the new files SWERepo leaves to you, as CI checks them too: {command}")
     return actions
 
 

@@ -84,4 +84,10 @@ What the build added to the design, or does differently:
 - Settings kept in a folder around a project (a `tsconfig.json` every package extends) aren't a use of another's code.
 - `agents/prepare-pr@8` and `github/copilot-instructions@4` came with step 7, the second with the owner's line on
   needless complexity.
+- A dependency on a workspace's package by a plain version is the repository's own in npm, and in pnpm only where its
+  settings link members or `packageManager` names a pnpm before 9 (P14-F04).
+- A workspace whose members are all listed or not covered has no jobs, and the locked rule refuses a job that tests
+  nothing (P14-F03).
+- Files SWERepo starts and leaves to the team aren't in `.prettierignore`: the plan gives the command that formats them
+  (P14-F07).
 - `tools/released_snapshot.py` covers `ci/workflow@8` and `github/dependabot@5`, for the snapshot of 0.7.0.

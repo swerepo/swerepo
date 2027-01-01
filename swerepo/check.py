@@ -1054,9 +1054,11 @@ def _node_projects(ctx: Context) -> list[Finding]:
                                files=ctx.detection.files, skipped=skipped)  # fmt: skip
         found.extend(_node_jobs(ctx, project, now))
         if project.folder == "." and ctx.detection.seamspec:
-            for tool, line in node.reads_locked(ctx.root, project.checks, ctx.detection.files):
-                message = f"{tool} would touch locked SeamSpec rules when run locally: add {line}"
-                found.append(_missing("ci", f"ci.seamspec-excluded:{tool}", message, blocking=False, fix=f"add {line}"))
+            # with a member listed its jobs check the others in their folders, but its tools still run at the root
+            checks = project.checks or node.choose_checks(ctx.root, ".")[0]
+            for tool, line in node.reads_locked(ctx.root, checks, ctx.detection.files):
+                message = f"{tool} would touch locked SeamSpec rules when run locally: {line}"
+                found.append(_missing("ci", f"ci.seamspec-excluded:{tool}", message, blocking=False, fix=line))
         if not any((project.workspace, project.builds, project.members, now.workspace, now.builds, now.members)):
             continue
         item = "ci.node-workspace" if project.folder == "." else f"ci.node-workspace:{project.folder}"
@@ -1164,9 +1166,16 @@ def _projects_covered(ctx: Context, text: str, waiting: bool = False) -> list[Fi
     kinds = {p.path: p.kind for p in ctx.detection.projects}
     for folder in folders:
         item = f"ci.projects:{folder}"
-        kind = None if folder in listed else ci.workspace_kind(ctx.root, folder, listed, ctx.detection.files)
+        kind = ci.workspace_kind(ctx.root, folder, listed, ctx.detection.files, skipped)
+        if kind is not None and folder in listed:  # its last other member went, or isn't covered now (review P14-F03)
+            command = f"swerepo init --projects {','.join(one for one in listed if one != folder)}"
+            message = f"{folder}/ is listed, but its {kind} workspace has nothing left to check: {command}"
+            found.append(_missing(c, item, message, folder, blocking=False, fix=command))
+            continue
         if kind is not None:  # a workspace whose members are all listed (review P12-D24, P14-D12)
-            found.append(_ok(c, item, f"{folder}/: each member of its {kind} workspace has jobs of its own", folder))
+            others = " or is recorded as not covered" if kind != "Cargo" and skipped else ""
+            message = f"{folder}/: each member of its {kind} workspace has jobs of its own{others}"
+            found.append(_ok(c, item, message, folder))
             continue
         job = ci.Project(folder, "", []).job
         if folder in listed and f"lint-{job}" in jobs and f"test-{job}" in jobs:

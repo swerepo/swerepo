@@ -61,6 +61,7 @@ NON_PROJECT_DIRS = frozenset(
 )
 MANIFEST = "package.json"
 PNPM_WORKSPACE = "pnpm-workspace.yaml"
+NPMRC = ".npmrc"
 MANAGERS = ("npm", "pnpm")
 UNSUPPORTED_MANAGERS = ("yarn", "bun")
 LOCKS = {
@@ -212,7 +213,7 @@ _TRAILING_COMMA = re.compile(r'("(?:\\.|[^"\\])*")|,(?=\s*[}\]])', re.DOTALL)
 def read_jsonc(text: str) -> Any:
     """JSON with comments and trailing commas, as `tsconfig.json` allows; None when it still isn't JSON. Strings are
     taken whole first: `"@orders/*"` holds what looks like the start of a comment (review P14-D04)."""
-    bare = _JSONC.sub(lambda m: m[0] if m[0].startswith('"') else " ", text)
+    bare = _JSONC.sub(lambda m: m[0] if m[0].startswith('"') else " ", text.removeprefix("\ufeff"))
     try:
         return json.loads(_TRAILING_COMMA.sub(lambda m: m[1] or "", bare))
     except ValueError:
@@ -348,6 +349,22 @@ def _uses_pnpm(root: Path, folder: str) -> bool:
     if (base / "pnpm-lock.yaml").is_file():
         return True
     return (base / PNPM_WORKSPACE).is_file() and not any((base / name).is_file() for name in LOCKS)
+
+
+_LINKS = re.compile(r"^\s*(?:link-workspace-packages\s*=|linkWorkspacePackages:)\s*['\"]?(\w+)", re.MULTILINE)
+
+
+def links_members(root: Path, workspace: str) -> bool:
+    """Whether a member's name with a plain version is the workspace's own package: always with npm; with pnpm only when
+    its settings say so, or before pnpm 9. Else it comes from the registry (review P14-F04)."""
+    if not _uses_pnpm(root, workspace):
+        return True
+    for name in (PNPM_WORKSPACE, NPMRC):
+        if said := _LINKS.findall(_text(root / workspace / name)):
+            return said[-1] in ("true", "deep")
+    named = manifest(root, workspace).get("packageManager")
+    version = re.match(r"\s*pnpm@(\d+)", named) if isinstance(named, str) else None
+    return version is not None and int(version[1]) < 9
 
 
 def _braces(pattern: str) -> list[str]:
@@ -819,13 +836,13 @@ class Uses(Repository):
                 known = manifest(self.root, folder or ".").get("name")
                 if isinstance(known, str):
                     names.setdefault(home, {}).setdefault(known, folder or ".")
-        pnpm = {home for home in {*homes.values()} if manager(self.root, home, self.files)[0] == "pnpm"}
+        linked = {home for home in {*homes.values()} if links_members(self.root, home)}
         for path in kept:
             folder, _, name = path.rpartition("/")
             folder = folder or "."
             if name == "package.json":
                 home, data = homes[folder], manifest(self.root, folder)
-                paths = _node_dependencies(data, folder, names.get(home, {}), home in pnpm)
+                paths = _node_dependencies(data, folder, names.get(home, {}), home in linked)
                 read = (self.leads_to(where, target) for where, target in paths)
             elif re.fullmatch(r"tsconfig.*\.json", name):
                 read = self._tsconfig(folder, read_jsonc(self.text(path)))
@@ -840,7 +857,8 @@ class Uses(Repository):
 
     def _tsconfig(self, folder: str, data: Any) -> Iterator[str | None]:
         """Where a tsconfig's `extends`, `references` and `paths` lead. The settings of a folder around this one are
-        for all it holds, and a workspace's own tsconfig, or one with no files but references, only lists projects."""
+        for all it holds; a workspace's own tsconfig, or one with no files but references into its folder, only lists
+        projects; and a member may use its workspace's root (review P14-F06)."""
         extends = data.get("extends") if isinstance(data, dict) else None
         for target in extends if isinstance(extends, list) else [extends]:
             if isinstance(target, str) and target.startswith((".", "/")):
@@ -851,15 +869,19 @@ class Uses(Repository):
         base = options.get("baseUrl") if isinstance(options.get("baseUrl"), str) else "."
         targets = [os.path.join(base, target.partition("*")[0]) for listed in _table(options, "paths").values()
                    for target in (listed if isinstance(listed, list) else []) if isinstance(target, str)]  # fmt: skip
-        references = data.get("references") if isinstance(data, dict) and data.get("files") != [] else None
+        references = data.get("references") if isinstance(data, dict) else None
+        lists = isinstance(data, dict) and data.get("files") == [] and not data.get("include")
         for entry in references if isinstance(references, list) else []:
-            if isinstance(entry, dict) and isinstance(entry.get("path"), str):
-                targets.append(entry["path"])
+            target = entry.get("path") if isinstance(entry, dict) else None
+            if isinstance(target, str) and not (lists and _around(folder, self.resolve(folder, target) or "..")):
+                targets.append(target)
         for target in targets:
             path = self.resolve(folder, target)
-            if path is None or _around(path, folder) or folder in self.workspaces.get(self.package(path), ()):
+            if path is None or folder in self.workspaces.get(self.package(path), ()):
                 continue
-            yield self.leads_to(folder, target)
+            above = path not in self.projects or path in self.workspaces.get(self.package(folder), ())
+            if not (_around(path, folder) and above):
+                yield self.leads_to(folder, target)
 
     def _imports(self, path: str, folder: str) -> Iterator[str | None]:
         """Where a source file's imports by path lead, the file read in pieces only when a string in it leads into
@@ -869,7 +891,8 @@ class Uses(Repository):
             found = self.leads_to(folder, target)
             if found is None or found == self.owner(folder):
                 return None
-            return None if _around(found, folder) and _SETTINGS.search(target.rpartition("/")[2]) else found
+            kept, _, name = (self.resolve(folder, target) or "").rpartition("/")
+            return None if _around(kept or ".", folder) and _SETTINGS.search(name) else found
 
         text = self.text(path)
         if any(other(target) for target in _RELATIVE.findall(text)):
@@ -959,10 +982,11 @@ def _around(outer: str, folder: str) -> bool:
 
 
 def _node_dependencies(
-    data: dict[str, Any], folder: str, names: dict[str, str], pnpm: bool
+    data: dict[str, Any], folder: str, names: dict[str, str], linked: bool
 ) -> Iterator[tuple[str, str]]:
     """(the folder it's relative to, the path) of each dependency of a `package.json`, in any of its lists, on a
-    package of its workspace (`names`) or by a path. pnpm takes a plain version from the registry, never from there."""
+    package of its workspace (`names`) or by a path. A plain version is one of them only where the workspace's members
+    are `linked`: pnpm takes it from the registry, unless told otherwise."""
     for key in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies"):
         for name, spec in _table(data, key).items():
             if not isinstance(spec, str):
@@ -972,7 +996,7 @@ def _node_dependencies(
                 yield folder, path[1] or path[2]
             elif alias and alias[1] in names:
                 yield ".", names[alias[1]]
-            elif name in names and (spec.startswith("workspace:") or not (pnpm or re.search(r"[:/]", spec))):
+            elif name in names and (spec.startswith("workspace:") or (linked and not re.search(r"[:/]", spec))):
                 yield ".", names[name]
 
 

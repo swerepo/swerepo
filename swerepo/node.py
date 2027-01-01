@@ -20,6 +20,7 @@ from swerepo.globs import Glob
 
 MANIFEST = "package.json"
 PNPM_WORKSPACE = "pnpm-workspace.yaml"
+NPMRC = ".npmrc"
 MANAGERS = ("npm", "pnpm")
 UNSUPPORTED_MANAGERS = ("yarn", "bun")
 LOCKS = {
@@ -114,7 +115,7 @@ _TRAILING_COMMA = re.compile(r'("(?:\\.|[^"\\])*")|,(?=\s*[}\]])', re.DOTALL)
 def read_jsonc(text: str) -> Any:
     """JSON with comments and trailing commas, as `tsconfig.json` allows; None when it still isn't JSON. Strings are
     taken whole first: `"@orders/*"` holds what looks like the start of a comment (review P14-D04)."""
-    bare = _JSONC.sub(lambda m: m[0] if m[0].startswith('"') else " ", text)
+    bare = _JSONC.sub(lambda m: m[0] if m[0].startswith('"') else " ", text.removeprefix("\ufeff"))
     try:
         return json.loads(_TRAILING_COMMA.sub(lambda m: m[1] or "", bare))
     except ValueError:
@@ -274,6 +275,22 @@ def _uses_pnpm(root: Path, folder: str) -> bool:
     if (base / "pnpm-lock.yaml").is_file():
         return True
     return (base / PNPM_WORKSPACE).is_file() and not any((base / name).is_file() for name in LOCKS)
+
+
+_LINKS = re.compile(r"^\s*(?:link-workspace-packages\s*=|linkWorkspacePackages:)\s*['\"]?(\w+)", re.MULTILINE)
+
+
+def links_members(root: Path, workspace: str) -> bool:
+    """Whether a member's name with a plain version is the workspace's own package: always with npm; with pnpm only when
+    its settings say so, or before pnpm 9. Else it comes from the registry (review P14-F04)."""
+    if not _uses_pnpm(root, workspace):
+        return True
+    for name in (PNPM_WORKSPACE, NPMRC):
+        if said := _LINKS.findall(_text(root / workspace / name)):
+            return said[-1] in ("true", "deep")
+    named = manifest(root, workspace).get("packageManager")
+    version = re.match(r"\s*pnpm@(\d+)", named) if isinstance(named, str) else None
+    return version is not None and int(version[1]) < 9
 
 
 def _braces(pattern: str) -> list[str]:
@@ -602,7 +619,10 @@ def _versions(
 
 # --- the checks CI runs (change B.2) ---------------------------------------------------------------------------
 
-_RUNS = re.compile(r"\b(?:npm|pnpm)\s+(?:run|run-script)\s+([\w:.-]+)")
+# what runs another script: `npm run`, and pnpm also without the word `run` (review P14-F05)
+_QUIET = r"(?:\s+(?:-s|--silent))*"
+_RUN = r"\s+run(?:-script)?"
+_RUNS = re.compile(rf"(?<![\w./-])(?:npm{_QUIET}{_RUN}|pnpm{_QUIET}(?:{_RUN})?){_QUIET}\s+([\w:.-]+)")
 
 
 def own_test_script(data: dict[str, Any]) -> str:
@@ -612,7 +632,7 @@ def own_test_script(data: dict[str, Any]) -> str:
 
 
 def _expanded(data: dict[str, Any], name: str) -> str:
-    """A script's text, followed by those of the scripts it runs with `npm run`."""
+    """A script's text, followed by those of the scripts it runs with npm or pnpm."""
     known, found = scripts(data), []
     seen: set[str] = set()
     waiting = [name]
@@ -888,25 +908,15 @@ def strict_already(checks: Iterable[str]) -> bool:
 
 _RUNTIME = ("dependencies", "optionalDependencies", "peerDependencies")
 _PACKAGE = re.compile(r"(?:@[A-Za-z0-9~_-][A-Za-z0-9._~-]*/)?[A-Za-z0-9~_-][A-Za-z0-9._~-]*")
-READ_FOR_RUNTIME = (MANIFEST, PNPM_WORKSPACE, *LOCKS)  # the files `runtime` reads, by name
+READ_FOR_RUNTIME = (MANIFEST, PNPM_WORKSPACE, NPMRC, *LOCKS)  # the files `runtime` reads, by name
 
 
 @dataclass(frozen=True)
 class Runtime:
-    """A project's runtime dependencies: those from outside the repository, and each manifest's own of its workspace:
-    `tied` for good (`workspace:`, a path inside the repository), or `ranged`, a member's name with a version."""
+    """A project's runtime dependencies from outside the repository, and what of its manifests can't be read."""
 
     outside: frozenset[str] = frozenset()
-    tied: frozenset[tuple[str, str]] = frozenset()
-    ranged: frozenset[tuple[str, str]] = frozenset()
-    pnpm: bool = False
     bad: tuple[str, ...] = ()
-
-    def added_since(self, before: Runtime) -> set[str]:
-        """The dependencies from outside that weren't there before. pnpm takes a member's name with a version from the
-        registry, unless told otherwise, so one that was tied to the repository's own counts as new then."""
-        moved = {name for _, name in before.tied & self.ranged} if self.pnpm else set()
-        return set(self.outside - before.outside) | moved
 
 
 def _inside(folder: str, path: str) -> bool:
@@ -916,14 +926,11 @@ def _inside(folder: str, path: str) -> bool:
     return posixpath.normpath(posixpath.join(folder, path)).split("/")[0] != ".."
 
 
-def _entries(
-    data: dict[str, Any], folder: str, members: set[str], bad: list[str]
-) -> tuple[set[str], set[str], set[str]]:
-    """(outside, tied, ranged) of one manifest's runtime lists. An alias (`"x": "npm:real@^1"`) counts by its real
-    name. What can't be read is named by its place, never its text (`inv_ab57c6ff`)."""
+def _from_outside(data: dict[str, Any], folder: str, linked: set[str], bad: list[str]) -> set[str]:
+    """What one manifest's runtime lists take from outside the repository. An alias (`"x": "npm:real@^1"`) counts by
+    its real name; a name of `linked`, the workspace's packages, is the repository's own with a plain version too. What
+    can't be read is named by its place, never its text (`inv_ab57c6ff`)."""
     outside: set[str] = set()
-    tied: set[str] = set()
-    ranged: set[str] = set()
     where = _join(folder, MANIFEST)
     for key in _RUNTIME:
         if key in data and not isinstance(data[key], dict):
@@ -936,14 +943,12 @@ def _entries(
             elif alias:
                 outside.add(real)
             elif spec.startswith("workspace:"):
-                tied.add(name)
+                continue
             elif path := re.fullmatch(r"(?:(?:file|link):)?((?:\.{1,2}(?:/.*)?|~?/.*))|(?:file|link):(.+)", spec):
-                (tied if _inside(folder, path[1] or path[2]) else outside).add(name)
-            elif name in members and ":" not in spec.removeprefix("catalog:") and "/" not in spec:
-                ranged.add(name)
-            else:
+                outside |= set() if _inside(folder, path[1] or path[2]) else {name}
+            elif name not in linked or ":" in spec.removeprefix("catalog:") or "/" in spec:
                 outside.add(name)
-    return outside, tied, ranged
+    return outside
 
 
 def runtime(root: Path, folder: str, files: Iterable[str], listed: Iterable[str]) -> Runtime:
@@ -952,10 +957,9 @@ def runtime(root: Path, folder: str, files: Iterable[str], listed: Iterable[str]
     files, listed = list(files), set(listed)
     workspace = workspace_of(root, folder) or folder
     inside = workspace_members(root, workspace, files)
-    names = {name for one in inside if isinstance(name := manifest(root, one).get("name"), str)}
+    links = links_members(root, workspace)
+    names = {name for one in inside if links and isinstance(name := manifest(root, one).get("name"), str)}
     outside: set[str] = set()
-    tied: set[tuple[str, str]] = set()
-    ranged: set[tuple[str, str]] = set()
     bad: list[str] = []
     for one in [folder, *(inside if workspace == folder else [])]:
         if one != folder and one in listed:
@@ -964,13 +968,8 @@ def runtime(root: Path, folder: str, files: Iterable[str], listed: Iterable[str]
         data = manifest(root, one)
         if not data and text.strip() and re.sub(r"\s", "", text) != "{}":
             bad.append(f"{_join(one, MANIFEST)} isn't a valid package.json")
-        found = _entries(data, one, names, bad)
-        outside |= found[0]
-        tied |= {(one, name) for name in found[1]}
-        ranged |= {(one, name) for name in found[2]}
-    return Runtime(
-        frozenset(outside), frozenset(tied), frozenset(ranged), _uses_pnpm(root, workspace), tuple(bad)
-    )  # fmt: skip
+        outside |= _from_outside(data, one, names, bad)
+    return Runtime(frozenset(outside), tuple(bad))
 
 
 # --- tests and tools --------------------------------------------------------------------------------------------
@@ -1028,18 +1027,38 @@ def biome_formats(root: Path, folder: str, checks: Iterable[str]) -> bool:
     return "tool:biome-format" in checks or any(re.search(r"\bbiome\s+(?:check|ci|format)\b", t) for t in texts)
 
 
-def _biome_settings(root: Path, folder: str) -> tuple[str, str]:
-    """The biome settings a run in `folder` uses, its own or the nearest above it: (their folder, the file's name)."""
-    for place in (folder, *(str(p) for p in PurePosixPath(folder).parents)):
-        for name in CONFIGS["biome"]:
-            if (root / place / name).is_file():
-                return place, name
-    return folder, CONFIGS["biome"][0]
+def _biome_settings(root: Path, folder: str) -> tuple[str, str, bool]:
+    """The biome settings a run in `folder` uses, its own or the nearest above it: (their folder, the file's name,
+    whether they are biome 1's, which has `files.include` and `files.ignore` for biome 2's `files.includes`)."""
+    places = [folder, *(str(p) for p in PurePosixPath(folder).parents)]
+    found = [(place, name) for place in places for name in CONFIGS["biome"] if (root / place / name).is_file()]
+    place, name = found[0] if found else (folder, CONFIGS["biome"][0])
+    read = read_jsonc(_text(root / place / name))
+    read = read if isinstance(read, dict) else {}
+    files = _table(read, "files")
+    if {"includes", "include", "ignore"} & set(files):  # each version refuses the other's words
+        return place, name, "includes" not in files
+    version = re.search(r"/schemas/(\d+)\.", str(read.get("$schema")))
+    listed = [_table(manifest(root, where), key).get(BIOME_PACKAGE) for where in places for key in _LISTS]
+    named = (re.match(r"[\^~>=\s]*(\d+)", spec) for spec in listed if isinstance(spec, str))
+    version = version or next((match for match in named if match), None)
+    return place, name, version is not None and version[1] == "1"
 
 
-def _biome_reads(includes: Any, path: str) -> bool:
+def _biome_1_reads(files: dict[str, Any], path: str) -> bool:
+    """Whether biome 1's `files.include` and `files.ignore` let it read `path`; its patterns match at any depth."""
+
+    def named(key: str) -> bool:
+        globs = [entry.removeprefix("./") for entry in files.get(key) or [] if isinstance(entry, str)]
+        return any(Glob(g).matches(path, contents=True) for one in globs for g in (one, f"**/{one}"))
+
+    return (not files.get("include") or named("include")) and not named("ignore")
+
+
+def _biome_reads(files: dict[str, Any], path: str) -> bool:
     """Whether biome 2's `files.includes` lets it read `path`: the last pattern that matches decides, and `!!` always
     leaves out. Without a list, it reads everything."""
+    includes = files.get("includes")
     if not isinstance(includes, list):
         return True
     reads = False
@@ -1052,46 +1071,58 @@ def _biome_reads(includes: Any, path: str) -> bool:
     return reads
 
 
+def _named(files: dict[str, Any], old: bool) -> set[str]:
+    """What the settings leave out by name, whatever its glob matches here."""
+    entries = [entry for entry in files.get("ignore" if old else "includes") or [] if isinstance(entry, str)]
+    return {entry.lstrip("!").removeprefix("./") for entry in entries if old or entry.startswith("!")}
+
+
 def biome_left(root: Path, folder: str, checks: Iterable[str], names: Iterable[str]) -> tuple[str, list[str]]:
-    """(the settings file, what it still has to leave out) so biome's format check passes over `names`, the files and
-    folders (ending in "/") in `folder` that SWERepo and SeamSpec write. Nothing where CI doesn't run that check, or
-    where the settings pass over them already."""
-    place, name = _biome_settings(root, folder)
+    """(the settings file, what it still has to leave out, in its version's words) so biome's format check passes over
+    `names`, the files and folders (ending in "/") in `folder` that SWERepo and SeamSpec write. Nothing where CI doesn't
+    run that check, or where the settings pass over them already."""
+    place, name, old = _biome_settings(root, folder)
     settings = _join(place, name)
     if not biome_formats(root, folder, checks):
         return settings, []
     text = _text(root / settings)
     read = read_jsonc(text)
-    files = read.get("files") if isinstance(read, dict) else None
-    includes = files.get("includes") if isinstance(files, dict) else None
-    old = isinstance(files, dict) and bool({"include", "ignore"} & set(files))  # biome 1 reads no Markdown or YAML
+    files = _table(read, "files") if isinstance(read, dict) else {}
+    reads = _biome_1_reads if old else _biome_reads
     below = "" if place == folder else f"{folder.removeprefix(f'{place}/')}/"
     left = []
     for one in names:
         entry = next((skip for skip in BIOME_SKIPS if one.rstrip("/") == skip.lstrip("!")), BIOME_CODE_ONLY)
         ending = "json" if entry in BIOME_SKIPS else "yaml" if one.endswith("/templates/") else "md"
         path = f"{below}{one}x.{ending}" if one.endswith("/") else below + one  # any file in the folder
-        if entry in left or entry.lstrip("!") in text or (old and entry == BIOME_CODE_ONLY):
+        if entry in left or (old and entry == BIOME_CODE_ONLY):  # biome 1 reads no Markdown or YAML
             continue
-        if _biome_reads(includes, path):
+        if entry.lstrip("!") not in _named(files, old) and reads(files, path):
             left.append(entry)
     order = (*BIOME_SKIPS, BIOME_CODE_ONLY)
-    return settings, sorted(left, key=order.index)
+    left.sort(key=order.index)
+    return settings, [entry.lstrip("!") for entry in left] if old else left
+
+
+def biome_add(settings: str, left: list[str]) -> str:
+    """What to add to the settings, from what `biome_left` gives: only biome 2's entries start with "!"."""
+    key = "files.includes" if left[0].startswith("!") else "files.ignore"
+    return f"add {', '.join(json.dumps(entry) for entry in left)} to {key} in {settings}"
 
 
 def reads_locked(root: Path, checks: Iterable[str], files: Iterable[str]) -> list[tuple[str, str]]:
-    """(tool, what to add) for each of the root's tools whose settings don't pass over the locked rules it can read:
+    """(tool, what to do) for each of the root's tools whose settings don't pass over the locked rules it can read:
     run by hand to fix files, it would rewrite them. Only for the tools CI's checks run."""
     checks, held = list(checks), [f for f in files if f.startswith(tuple(f"{folder}/" for folder in LOCKED))]
     found = []
     folders = [folder for folder in LOCKED if any(f.startswith(f"{folder}/") for f in held)]
     settings, left = biome_left(root, ".", checks, [f"{folder}/" for folder in folders])
     if left:
-        found.append(("biome", f"{', '.join(json.dumps(entry) for entry in left)} to files.includes in {settings}"))
+        found.append(("biome", biome_add(settings, left)))
     ignored = _text(root / ".prettierignore")
     missing = [f"{folder}/" for folder in folders if folder not in ignored]
     if missing and uses(root, ".", checks, "prettier"):
-        found.append(("prettier", f"{' and '.join(missing)} to .prettierignore"))
+        found.append(("prettier", f"add {' and '.join(missing)} to .prettierignore"))
     code = any(f.startswith("tests/seamspec/") and f.endswith(SOURCES) for f in held)
     if code and uses(root, ".", checks, "eslint"):
         names = [name for name in CONFIGS["eslint"] if (root / name).is_file()]
@@ -1100,7 +1131,7 @@ def reads_locked(root: Path, checks: Iterable[str], files: Iterable[str]) -> lis
         if not any("tests/seamspec" in text for text in texts):
             flat = bool(names) and names[0].startswith("eslint.config")
             what = '{ ignores: ["tests/seamspec/**"] }' if flat else '"ignorePatterns": ["tests/seamspec/"]'
-            found.append(("eslint", f"{what} to {names[0] if names else 'its settings'}"))
+            found.append(("eslint", f"add {what} to {names[0] if names else 'its settings'}"))
     return found
 
 

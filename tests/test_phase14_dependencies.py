@@ -223,4 +223,4 @@ def test_a_new_node_project_needs_an_adr_for_what_it_ships_with(tmp_path):
 def test_versions_are_never_taken_for_paths(tmp_path):
     root = make(git_init(tmp_path), _shop("npm", {"@shop/ui": "~1.2.0", "a": "~1.2.0", "b": "1.x || >=2", "c": ""}))
     found = node.runtime(root, ".", list(detect(root).files), [])
-    assert found.outside == {"a", "b", "c"} and found.ranged == {("packages/web", "@shop/ui")} and not found.bad
+    assert found.outside == {"a", "b", "c"} and not found.bad  # @shop/ui is the workspace's own

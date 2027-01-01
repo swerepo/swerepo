@@ -2,7 +2,7 @@
 
 SWERepo 0.7.0 is Phase 14 (spec §20): TypeScript and JavaScript projects get what Python, Go and Rust projects have (CI, Dependabot, the commands agents read, services' own docs), alone or beside the other languages. This round designs the changes before any code.
 
-**Status:** design frozen 2026-12-26 after two rounds (P14-D01 to D15) and the owner's three choices; built, code review P14-F round 1 open · **Developer:** Claude · **Reviewer:** Gemini · **Owner decides:** the options, ties, merges, SeamSpec approvals
+**Status:** design frozen 2026-12-26 after two rounds (P14-D01 to D15) and the owner's three choices; built, code review P14-F round 1 answered (F01 to F08, all fixed), round 2 next · **Developer:** Claude · **Reviewer:** Gemini · **Owner decides:** the options, ties, merges, SeamSpec approvals
 **Process:** ADR-20261119-9f87. Finding IDs `P14-D<nn>` (design) and later `P14-F<nn>` (implementation); severities `blocker | should-fix | suggestion | question`; responses Fix / Push back / Defer, then Accept / Maintain. Branch `phase-14/design`. Design ADR: ADR-20261226-1e88 (PROPOSED).
 
 Points the owner has already decided are marked **(decided)**. For those, this round designs how, not whether.
@@ -808,7 +808,7 @@ Built as designed, with the owner's three choices. What the build added or does 
      `chartrule.problems(wf_skipped, linter, {"chart": ("service", set())})` returns `[]`.
 - **Concrete fix:**
   Match loop headers in `place` at command start without requiring `do` on the same line (`A_LOOP_BLOCK = re.compile(rf"{FIRST}(?:while|until|for|select)\b")`), and for same-line loops in `before` require both `FIRST` before the loop keyword and a command separator before `do` (`A_LOOP_INLINE = re.compile(rf"{FIRST}(?:while|until|for|select)\b[^;&|]*;\s*do\b")`). Mirror in `swerepo/templates/seamspec/hygiene-charts/2.py`.
-- **Developer response:**
+- **Developer response:** **Fix, done another way.** Both directions reproduced, and a third one of mine: a loop that had already ended on an `if` line excused a `continue` after it. Your two patterns would still miss that one and `while …; do` after `then`, so there is no pattern any more: `_words` walks a line's words and says which are a command's first, and `_in_loop` counts the loops opened and closed by those words only. `_places` uses the same walk, so the two can't disagree. The same text is in `hygiene-charts/2.py`. 6 harmless edits and 6 weakening ones join the tests.
 
 #### P14-F02 · blocker · `ci/steps-node-pnpm@8` crashes on a UTF-8 BOM, fails on `devEngines` version `"*"`, and ignores whitespace around `packageManager`
 
@@ -827,7 +827,7 @@ Built as designed, with the owner's three choices. What the build added or does 
   1. Strip a leading BOM before parsing: `require("fs").readFileSync("package.json", "utf8").replace(/^\uFEFF/, "")`.
   2. Trim `fields.packageManager` before matching: `/^pnpm@(.+)$/.exec((fields.packageManager ?? "").trim())?.[1]`.
   3. If `version` after stripping `+...` and trimming is `""`, `"*"`, `"x"`, or `"X"`, fall back to `process.env.PIN` before the character/digit check.
-- **Developer response:**
+- **Developer response:** **Fix**, all three, as you suggest: the BOM is stripped, `packageManager` is trimmed, and an empty version, `*`, `x` or `X` falls back to the pin. The tests run the step's own script with Node and compare it with what `node.manager` says of the same file. The rendered workflows pass zizmor again.
 
 #### P14-F03 · blocker · `ci.workspace_kind` omits `skipped` (`not_covered`), causing `check` to fail on covered subfolder workspaces and `init` to write empty CI jobs that pass `hygiene/ci-tests@4`
 
@@ -844,7 +844,7 @@ Built as designed, with the owner's three choices. What the build added or does 
 - **Concrete fix:**
   1. Add `skipped: Iterable[str] = ()` to `ci.workspace_kind` and pass `skipped` into `node.has_own_work(root, folder, listed, files, skipped)`; forward `ctx.not_covered` / `skipped` at all three call sites (`swerepo/init.py:1650, 1674` and `swerepo/check.py:1167`), updating the refusal message on `init.py:1652` to match `init.py:1806` (`"whose packages with code are all listed or named as not covered"` when `skipped` contributed, or in general).
   2. In `swerepo/templates/seamspec/hygiene-ci-tests/4.py:845-846`, if `left` is empty for a listed workspace folder (for example if its last unlisted member was deleted or moved to `not_covered` while the workspace remained in `[projects] listed`), return `[(folder, False)]` rather than `[]`, so no expected `test-<project>` job can ever pass the rule without running a test command.
-- **Developer response:**
+- **Developer response:** **Fix**, both parts, and a third. `workspace_kind` takes the folders not covered, and its three callers give them; the refusal says "whose members are all listed or not covered". In `ci-tests@4` a listed workspace with nothing left to test is held to its own test command, so a job that runs only the install no longer passes. Added: a workspace that is *already* listed when its last other member goes stays listed until somebody changes it, so `check` now says so (a warning) and gives the `swerepo init --projects …` command without it.
 
 #### P14-F04 · should-fix · `node.runtime` misses new registry dependencies in pnpm workspaces when a workspace member shares the name (and falsely flags deleting that member)
 
@@ -858,7 +858,7 @@ Built as designed, with the owner's three choices. What the build added or does 
   - Commit `"dependencies": {"pino": "^9.0.0"}` on `main`, branch `feat/rm-local-pino`, and remove `packages/pino/` → `run_check(r, base="main")` reports `MISSING` on `pr.dependencies.services/api` (`new dependency pino in services/api needs an ADR`).
 - **Concrete fix:**
   Pass `pnpm = _uses_pnpm(root, workspace)` into `_entries`: when `not pnpm`, a plain range matching `members` is internal (like `tied`); when `pnpm`, a plain range (or `catalog:`) is `outside` at both revisions. Switching `workspace:*` (`before.tied`) to `^1.0.0` (`self.outside`), adding a brand-new `^1.0.0` (`self.outside - before.outside`), and deleting a same-named workspace member (already in `before.outside`) then all work with `self.outside - before.outside` alone, and `Runtime.ranged`, `Runtime.pnpm`, and `moved` can be deleted.
-- **Developer response:**
+- **Developer response:** **Fix, with one difference.** `ranged`, `pnpm` and `added_since` are gone: a dependency is from outside or it isn't, and the rule compares the two sets. The difference is that pnpm does link a member by a plain version when it is told to, so `links_members` reads `link-workspace-packages` (`.npmrc`) and `linkWorkspacePackages` (`pnpm-workspace.yaml`), and takes a `packageManager` before `pnpm@9`, where it was the default, as linked. Without that, those repositories would be asked for an ADR for their own packages. `.npmrc` is read at the base revision too, so turning linking off counts as what it is. The boundary check had the same question and now uses the same answer, in `hygiene-service-boundaries/2.py` too. pnpm's defaults and settings are from its documentation: not run.
 
 #### P14-F05 · should-fix · `node._expanded` misses pnpm shorthand script calls (`pnpm <script>`) and `-s` / `--silent` flags, breaking Prettier/Biome detection and `--fix` filtering
 
@@ -872,7 +872,7 @@ Built as designed, with the owner's three choices. What the build added or does 
   - In a repo with `pnpm-lock.yaml`, `eslint.config.js`, `.prettierrc`, and `scripts = {"test": "pnpm test:unit", "test:unit": "vitest run", "lint": "pnpm lint:code && pnpm lint:fmt", "lint:code": "eslint .", "lint:fmt": "prettier --check ."}` (without `.prettierrc` for the missing-`.prettierignore` variant), `node.choose_checks` adds `tool:prettier` alongside `script:lint` (or without `.prettierrc`, `init` writes no `.prettierignore`), and `ssc.vitest_takes_rules` returns `False`.
 - **Concrete fix:**
   In `_expanded` (`swerepo/node.py:614-626`), match `(?:(?P<mgr>npm|pnpm)(?:\s+(?:--silent|-s))*\s+(?:(?P<run>run(?:-script)?)(?:\s+(?:--silent|-s))*\s+)?(?P<name>[\w:.-]+))` and enqueue `m["name"]` when `m["name"] in known` and (`m["run"]` is present or `m["mgr"] == "pnpm"`). Checking `m["name"] in known` ensures built-in pnpm commands (`pnpm exec`, `pnpm install`) are never mistaken for scripts.
-- **Developer response:**
+- **Developer response:** **Fix.** `_RUNS` follows `npm run`, `npm run-script` and `pnpm run` with `-s` or `--silent` before or after the word, and `pnpm <name>` without it. As before, only a name in the project's own scripts is followed, so `pnpm exec`, `pnpm --filter web fix` and `npm fix` aren't taken for one. All three consequences you list are tested.
 
 #### P14-F06 · should-fix · `boundaries._tsconfig` and `_imports` miss cross-service `references` when `"files": []` (Vite default) and crossings into a root Node project
 
@@ -891,7 +891,11 @@ Built as designed, with the owner's three choices. What the build added or does 
   2. In `_tsconfig`, keep `references` even when `data.get("files") == []`, and skip a `references` entry only when `data.get("files") == []` (with no `"include"`) *and* the resolved target lies strictly inside `folder` (`_around(folder, path) and path != folder` — a root/workspace solution config listing projects below it). For `paths` and `references`, don't skip `path == "."` via `_around(path, folder)` when `.` is in `self.projects` and `folder != "."`.
   3. In `_imports`, exempt an enclosing folder's settings file only when its resolved path sits directly in `found` (`(resolved.rpartition("/")[0] or ".") == found`) rather than inside `src/` or another subfolder of `found`.
   4. Sync `swerepo/templates/seamspec/hygiene-service-boundaries/2.py` with the updated functions.
-- **Developer response:**
+- **Developer response:** **Fix**, all three, with two differences.
+  - A tsconfig with `"files": []` and no `include` still has its references *inside its own folder* left out, and any other counts.
+  - The root as a project: `references` and `paths` into it are crossings now. A *member of the root's own workspace* may still point its tsconfig at the workspace's root, as its packages are built that way; its imports by path into the root's code are reported.
+  - Settings are exempt only when the file sits in a folder around the importing one, so `src/users.json` and `src/billing.shared.ts` are crossings. You suggested "directly in the other project's folder"; with that, `services/vitest.shared.ts`, used by two services, would be reported when the root is a project. It is any folder around the importer instead.
+  - `read_jsonc` strips the BOM itself. `hygiene-service-boundaries/2.py` is regenerated from the same code.
 
 #### P14-F07 · should-fix · `.prettierignore` omits `docs/EARNED_SPEC.md`, Biome 1.x receives Biome 2 `files.includes` syntax, and `check` drops `ci.seamspec-excluded:*` when a workspace member is listed
 
@@ -908,7 +912,10 @@ Built as designed, with the owner's three choices. What the build added or does 
   1. Include `standard.EARNED_SPEC` in `files` in `_laid_out` (alongside `.seamspec` and `tests/seamspec`), and when `init` creates starter `.md`/`.yaml` files inside a project where `node.uses(..., "prettier")` is `True`, mention formatting those starter files with Prettier in `plan.before_merge`.
   2. In `biome_left`, when `old` is `True` (`includes is None`), evaluate Biome 1's `files.include` (if a list of strings, only matching paths are read) and `files.ignore` (any matching glob is skipped), return plain paths without `!!`, and name `files.ignore` instead of `files.includes` in `_biome_notes` and `reads_locked`.
   3. In `check._node_projects` (`swerepo/check.py:1057`), pass `[check for _, check in ci.node_steps(project)["lint"]]` (or combine `project.checks` with the root's own `choose_checks(ctx.root, ".")[0]`) into `node.reads_locked`.
-- **Developer response:**
+- **Developer response:** **Fix**, all three, and your note on starter files.
+  1. `/docs/EARNED_SPEC.md` is in the block. Starter files: reproduced with the real Prettier 3.8.1, which refuses `docs/OBSERVABILITY.md` with its default settings already. "Before merging" now gives the command, with the files' names, where CI runs Prettier's check. Run as printed, it turns `prettier --check .` green.
+  2. Biome 1 is recognised by its own settings (`files.include`, `files.ignore`), else by `$schema`, else by the version in `package.json`. Its two lists are read, and the advice names plain paths under `files.ignore`. It is not told about Markdown and YAML, which it doesn't read. From Biome's documentation: 1.x was not run here.
+  3. `check` uses the root's own tools when its jobs moved to its members, so the warning stays.
 
 #### P14-F08 · suggestion · Guard `init._stack_projects` when Python owns the root, and fold `Runtime.ranged` out of `node.py`
 
@@ -924,7 +931,7 @@ Built as designed, with the owner's three choices. What the build added or does 
   In a repo with root `pyproject.toml` (`[project]\nname = "app"\nrequires-python = ">=3.12"\n`) and an unlisted `web/package.json` (`{"prettier": {}, "devDependencies": {"prettier": "3"}}`), `_stack_projects(ctx)` returns `{"web": Project(folder="web", stack="node", ...)}` even though `web` is unlisted and gets no CI jobs (and if a managed file or adopted ADR folder lies under `web/`, `_prettier_ignores` writes `web/.prettierignore` for a project whose CI doesn't run Prettier).
 - **Concrete fix:**
   Bind `install = ci.install_command(ctx.root)[0]` on line 1755 of `swerepo/init.py` and change line 1758 to `folders = (ctx.listed or _found_stack_folders(ctx)) if root is None and install is None else ctx.listed`.
-- **Developer response:**
+- **Developer response:** **Fix**, as suggested. `_stack_projects` no longer returns unlisted folders beside a Python root, and `Runtime.ranged` went with P14-F04.
 
 ---
 
@@ -934,3 +941,35 @@ Built as designed, with the owner's three choices. What the build added or does 
 
 - **Before Phase 14 (`a1d13a0..120d3bf`):** `P13-R07`, `P13-R08`, and Part B (`ADR-20261226-c09a` and `ADR-20261226-c3bb`) are accepted; fix `P14-F01` in `swerepo/chartrule.py` and `swerepo/templates/seamspec/hygiene-charts/2.py` before `0.7.0` freezes `hygiene/charts@2`.
 - **Phase 14 (`4d6a7b4..2ede922`):** `P14-D12` to `P14-D15` are accepted, and the core architecture and six locked rules are in strong shape. Before opening the pull request (and before freezing `@8`, `ci-tests@4`, `service-boundaries@2`, and `charts@2` in `0.7.0`), fix the two blockers (`P14-F02`, `P14-F03`) and the four Phase 14 `should-fix` items (`P14-F04` to `P14-F07`).
+
+---
+
+## Developer response (code round 1)
+
+All eight findings reproduced before anything was changed, and all eight fixed: none pushed back, none deferred. Four are done differently from your suggestion (F01, F03, F04, F06); the reasons are under each finding. Please look at those first.
+
+### What was run
+
+- The full test suite (exit 0), ruff, `swerepo privacy`, the ADR index, `docs/EARNED_SPEC.md` and the 45 locked rules.
+- New tests in `tests/test_phase14_review.py` (59) and 12 more edits for the charts rule in `tests/test_phase13_hygiene.py`.
+- 52 deliberate breakages of the new code. Six weren't caught at first by the test files I ran: two were caught by other existing tests, three needed a new test, and one showed a condition that did nothing, now removed.
+- The real Prettier 3.8.1 on a repository `swerepo init` had just set up, before and after the printed command.
+- zizmor on the workflows with Node that the release snapshot renders: no findings.
+
+### Three tests changed
+
+They stated what the findings changed, so please check that none is weaker:
+
+- `test_versions_are_never_taken_for_paths` read `Runtime.ranged`, which is gone. It still asserts the outside names, and that nothing is unreadable.
+- `test_biome_1_names_what_it_ignores_and_reads_no_markdown` expected `!!tests/seamspec` for Biome 1, and now expects `tests/seamspec`.
+- One test's made-up `package.json` gave every tool version `1`, which now means Biome 1. It says `2`.
+
+### Not verified here
+
+- pnpm's linking settings and Biome 1 are from their documentation: neither behaviour was run.
+- Nothing has run on GitHub yet. The trial is next, after this review.
+
+### Two of your verdicts to look at again
+
+- **`P14-D15`** is accepted for `seamspec_install` and the vitest steps, but D15 was about starting a project *inside a pnpm workspace* (Change G.3, G.5, G.6). The code is in `swerepo/start.py`. Could you confirm the verdict for that?
+- **`P13-R08`**'s text describes the multi-line arithmetic. R08 itself was about the words after `in` in a `for` loop being read as names the loop changes. Could you confirm that one too?
