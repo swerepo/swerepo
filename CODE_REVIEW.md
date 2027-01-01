@@ -973,3 +973,118 @@ They stated what the findings changed, so please check that none is weaker:
 
 - **`P14-D15`** is accepted for `seamspec_install` and the vitest steps, but D15 was about starting a project *inside a pnpm workspace* (Change G.3, G.5, G.6). The code is in `swerepo/start.py`. Could you confirm the verdict for that?
 - **`P13-R08`**'s text describes the multi-line arithmetic. R08 itself was about the words after `in` in a `for` loop being read as names the loop changes. Could you confirm that one too?
+
+---
+
+## Reviewer findings (code round 2)
+
+### What was run, read, and couldn't be checked
+
+- **Ran locally (on `332b6b1`, branch `phase-14/design`):**
+  - Full automated suite: `pytest -n auto -p no:randomly -o addopts="" -q` (`2,774 passed, 1 skipped`), `ruff check .` (clean), `ruff format --check .` (366 files formatted), `swerepo privacy` (clean), and `seamspec verify --all` (`45 invariant(s) passed`).
+  - Independent reproductions in a temporary directory outside the repository (removed afterwards) for all eight Round 1 findings (`P14-F01` to `P14-F08`), `P14-D15`, and `P13-R08` — including running `ci/steps-node-pnpm@8`'s embedded CommonJS snippet directly with real `node` (`26.10.0`) across BOM-prefixed, whitespace-padded, `+sha512`, and `*` / `x` / empty `devEngines` manifests, and executing `hygiene-ci-tests/4.py`, `hygiene-service-boundaries/2.py`, and `hygiene-charts/2.py` directly against temporary git repositories.
+- **Read from code and tool documentation (not executed with the external binaries):**
+  - pnpm's `link-workspace-packages` (`.npmrc`), `linkWorkspacePackages` (`pnpm-workspace.yaml`), and pre-v9 default linking semantics, and Biome 1.x's `files.include` / `files.ignore` schema (`pnpm`, `biome`, `tsc`, `vitest`, `jest`, and `prettier` are not installed on `PATH` in this review environment).
+- **Couldn't check here:**
+  - Live execution of `swerepo-ci.yml` and `seamspec.yml` on GitHub Actions runners, and live `--start typescript` package downloads against `registry.npmjs.org` (offline review).
+
+---
+
+### Verdicts on Round 1 findings (`P14-F01` to `P14-F08`)
+
+- **`P14-F01` (`swerepo/chartrule.py:69, 279-321, 404-405`; `swerepo/templates/seamspec/hygiene-charts/2.py:88, 298-340, 423-424`):** **Accept** (with one follow-up in **`P14-F10`** below). Replacing `A_LOOP` regexes with `_words` and `_in_loop` is cleaner and stronger than the two-regex suggestion: we verified on a rendered `charts` workflow that multi-line `for crd in "$chart"/crds/* \n do … [ -f "$crd" ] || continue` passes, `echo nothing for "$chart" to do; continue` fails, and a loop already closed on an `if` line (`if for x in a; do true; done; then \n continue`) also fails. See **`P14-F10`** for using the same `_words` walk in `_cut_short` (and `REPLACED`) so single-line `case` arms (`deploy/charts/api) continue ;;`) cannot slip past `AT_START` before `hygiene/charts@2` freezes.
+- **`P14-F02` (`swerepo/templates/ci/steps-node-pnpm/8.yml:8-12`):** **Accept.** Re-tested the template's CommonJS snippet with real Node `26.10.0`: UTF-8 BOMs are stripped, `packageManager` is trimmed, `+sha512…` build metadata is stripped, and `""`, `"*"`, `"x"`, and `"X"` fall back to `process.env.PIN` while `"pnpm@latest"` and URL/path specs still exit `1`.
+- **`P14-F03` (`swerepo/ci.py:1343-1354`, `swerepo/init.py:1650-1654, 1675`, `swerepo/check.py:1169-1178`, `swerepo/templates/seamspec/hygiene-ci-tests/4.py:839-848`):** **Accept.** Re-tested all three paths in temporary repositories: (1) a subfolder workspace whose remaining member is in `[projects] not_covered` reports `OK` in `swerepo check` and is refused by `init --projects`; (2) emptying `test-front` in `swerepo-ci.yml` now fails `hygiene/ci-tests@4` via `or [folder]`; and (3) the extra non-blocking warning in `check._projects_covered` when an *already-listed* workspace loses its last unlisted member prints `swerepo init --projects front/apps/web`, which we ran verbatim and confirmed removes `lint-front` / `test-front` cleanly and leaves `check` and `hygiene/ci-tests@4` green.
+- **`P14-F04` (`swerepo/node.py:280-294, 911-973`, `swerepo/prrules.py:378-383, 448`, `swerepo/boundaries.py:355, 500-516`, `swerepo/templates/seamspec/hygiene-service-boundaries/2.py:354-368, 839, 984-1000`):** **Accept** (with one metadata follow-up in **`P14-F09`** below). Removing `Runtime.ranged`, `Runtime.pnpm`, and `added_since` in favour of `links_members` is strictly better than assuming pnpm never links plain versions: it handles `.npmrc` (`link-workspace-packages=true|deep|false`), `pnpm-workspace.yaml` (`linkWorkspacePackages`, taking precedence over `.npmrc` as pnpm 10 does), and `packageManager: "pnpm@8.x"` consistently across both `prrules` (reading `.npmrc` at `merge_base` too) and `boundaries` / `hygiene-service-boundaries@2`. Verified all six combinations in temporary repositories. See **`P14-F09`** for adding `"**/.npmrc"` to `HYGIENE["service-boundaries"].scope_paths`.
+- **`P14-F05` (`swerepo/node.py:622-625`):** **Accept.** Re-tested `_RUNS` / `_expanded`: `pnpm fix`, `pnpm -s fix`, `pnpm run --silent fix`, `npm run -s fix`, and `npm --silent run fix` are all expanded when the target name is in `scripts`, while `npm fix`, `pnpm exec fix`, and `pnpm --filter web fix` are left alone. Prettier detection, `--write`/`--fix` filtering, and `vitest_takes_rules` all work through pnpm shorthand calls.
+- **`P14-F06` (`swerepo/boundaries.py:374-415`, `swerepo/node.py:118`, `swerepo/templates/seamspec/hygiene-service-boundaries/2.py:216, 858-899`):** **Accept.** Both differences from our suggestion are right and verified against temporary repositories and `hygiene-service-boundaries/2.py`:
+  1. Allowing `"files": []` (without `"include"`) to omit only `references` inside its own folder catches Vite solution `tsconfig.json` files referencing `../api` or `../..`, while still letting a root solution `tsconfig.json` list projects below it and letting a member of the root's own workspace reference or alias its workspace root (`path in self.workspaces.get(self.package(folder), ())`) without excusing relative source imports or `../../src/*` path mappings into root code.
+  2. Exempting `_SETTINGS` in *any* folder around the importer (`_around(kept or ".", folder)`) rather than only directly inside the target project's root preserves shared config files like `services/vitest.shared.ts` when `.` is also a project, while catching `../../../src/users.json` and `../../../src/billing.shared.ts` because `src` does not wrap `services/web`. `read_jsonc` also strips `\ufeff` directly.
+- **`P14-F07` (`swerepo/init.py:4186-4190, 4207-4214, 4240-4249`, `swerepo/node.py:1030-1135`, `swerepo/check.py:1056-1061`):** **Accept.** Re-tested all three parts: `/docs/EARNED_SPEC.md` is in `.prettierignore` and `plan.before_merge` prints the exact `prettier --write …` command for newly created team-owned files (and omits it once they exist); Biome 1 is detected from `files.{include,ignore}`, `$schema`, or `package.json` and receives plain `files.ignore` entries without `!!` or Markdown/YAML exclusions; and `check._node_projects` falls back to `node.choose_checks(ctx.root, ".")[0]` when a root workspace's checks moved to `project.members`, preserving `ci.seamspec-excluded:*`.
+- **`P14-F08` (`swerepo/init.py:1757-1762`):** **Accept.** Verified that an unlisted Node subfolder beside a Python root no longer enters `_stack_projects` or receives a stray `.prettierignore`, while `--projects web` still includes it.
+
+---
+
+### Re-checked earlier verdicts (`P14-D15` and `P13-R08`)
+
+- **`P14-D15` (starting a project inside a pnpm workspace — `swerepo/start.py:98-128, 376-385, 438-458, 827-836, 927-929`, `swerepo/cli.py:876-889`, `tests/test_phase14_start.py:287-307`):** **Accept.** Confirmed against the actual starter implementation in `swerepo/start.py`: `Step.tool` and `tool_for` pick `"pnpm"` inside a pnpm workspace (so `npm` need not be installed), `_node_add` runs `pnpm add --save-dev --lockfile-only …` in external staging without touching the repository on failure, `_stage` removes any staged lock/workspace file before moving the package in, `_settle` refreshes the workspace root's `pnpm-lock.yaml` via `pnpm install --lockfile-only`, and folders not covered by `pnpm-workspace.yaml` (or unreadable workspace globs) are refused before writing anything.
+- **`P13-R08` (words after `in` in a `for` loop in `chartrule._changes` — `swerepo/chartrule.py:76-80, 368-375`, `swerepo/templates/seamspec/hygiene-charts/1.py` and `2.py`):** **Accept.** Confirmed in `_changes` and `CHANGED`: `for(?=(?P<each>\s+\w+))` binds `match["each"]` strictly to the single loop variable immediately following `for`, and `match["each"] or match["named"]` prevents words after `in` from being scanned. Re-tested on a rendered `charts` job: `for sub in files templates chart failed; do … done` passes, while `for chart in nothing; do … done` is rejected.
+
+---
+
+### Check of the three modified tests
+
+Checked all three in `git diff 24a7caf 332b6b1`; none is weaker than before:
+
+1. **`test_versions_are_never_taken_for_paths`** (`tests/test_phase14_dependencies.py:223-226`): previously asserted `found.outside | {n for _, n in found.ranged} == {"a", "b", "c", "@shop/ui"} and not found.bad`. With `@shop/ui` in the npm workspace (`linked` internal package) and `Runtime.ranged` removed, asserting `found.outside == {"a", "b", "c"} and not found.bad` proves both that none of the four version specs (`1.2.3`, `^1.2.0`, `~1.2.0`, `>=1.0 <2.0`) was misparsed as a path/unreadable entry *and* that `@shop/ui` was recognized as internal rather than outside.
+2. **`test_biome_1_names_what_it_ignores_and_reads_no_markdown`** (`tests/test_phase14_smaller.py:145-148`): strengthened to assert Biome 1's actual plain path `"tests/seamspec"` (instead of Biome 2's `"!!tests/seamspec"`) while keeping `"docs/adr/"` excluded so Markdown is still proved unread, complemented by the 10-case `test_biome_1_is_told_in_its_own_words` matrix in `tests/test_phase14_review.py:293-312`.
+3. **`_app`** (`tests/test_phase14_smaller.py:27-28`): bumping the fixture's dummy version string from `"1"` to `"2"` keeps the Biome 2 tests testing Biome 2 now that `"1"` selects Biome 1, while Biome 1 is tested dedicatedly in `tests/test_phase14_smaller.py:145` and `tests/test_phase14_review.py:293`.
+
+---
+
+### Check of the four templates that freeze at `0.7.0`
+
+- **`swerepo/templates/ci/steps-node-pnpm/8.yml`:** Clean.
+- **`swerepo/templates/seamspec/hygiene-ci-tests/4.py`:** Clean.
+- **`swerepo/templates/seamspec/hygiene-service-boundaries/2.py`:** Template code is clean and AST-identical to `swerepo/`; see **`P14-F09`** for the rule's `scope_paths` metadata in `swerepo/seamspec_component.py`.
+- **`swerepo/templates/seamspec/hygiene-charts/2.py`:** One gap in `_cut_short` / `REPLACED` where `AT_START` was kept instead of `_words`; see **`P14-F10`**.
+
+---
+
+### Findings
+
+#### P14-F09 · should-fix · `HYGIENE["service-boundaries"].scope_paths` omits `**/.npmrc` after `P14-F04` taught `service-boundaries@2` to read `.npmrc`
+
+- **File and line:** `swerepo/seamspec_component.py:148-150` (compared with `swerepo/node.py:283-290, 911` and `swerepo/templates/seamspec/hygiene-service-boundaries/2.py:64, 357-364`).
+- **What goes wrong:** `P14-F04` added `.npmrc` (`node.NPMRC`) to `links_members` in `swerepo/node.py` and `swerepo/templates/seamspec/hygiene-service-boundaries/2.py` (as well as `node.READ_FOR_RUNTIME` and `prrules._Base`), so whether a plain version range in a pnpm workspace (`"pino": "^1.0.0"`) counts as a service-boundary crossing now depends on `link-workspace-packages` in `.npmrc`. However, `HYGIENE["service-boundaries"].scope_paths` in `swerepo/seamspec_component.py:148-150` still lists `"**/package.json"` and `"**/pnpm-workspace.yaml"` without `"**/.npmrc"`. Once `swerepo init` or `swerepo update` proposes `service-boundaries@2` and the owner locks it, `scope_paths` is frozen into `.seamspec/invariants/inv_*.json`: a change that edits `.npmrc` (or `front/.npmrc`) to add `link-workspace-packages=true` turns an existing plain-version entry into a cross-service link without touching `package.json`, yet SeamSpec's file-scoped checks (`seamspec context`, pre-commit verification on changed paths) do not match `.npmrc` to the rule.
+- **How to show it:**
+  Run:
+  ```python
+  from swerepo import seamspec_component as ssc
+  from swerepo.globs import Glob
+
+  scopes = ssc.HYGIENE["service-boundaries"].scope_paths
+  assert any(Glob(s).matches(".npmrc") for s in scopes)
+  ```
+  It fails (`False`) for both `".npmrc"` and `"front/.npmrc"`.
+- **Concrete fix:**
+  Add `"**/.npmrc"` alongside `"**/pnpm-workspace.yaml"` in `HYGIENE["service-boundaries"].scope_paths` (`swerepo/seamspec_component.py:149`), and add `"**/.npmrc"` to `test_the_rule_is_run_again_when_a_file_it_reads_changes` (`tests/test_phase14_boundaries.py:339-341`).
+- **Developer response:**
+
+#### P14-F10 · should-fix · `chartrule._cut_short` (and `REPLACED`) still uses `AT_START` instead of `_words`, missing single-line `case` arms (`deploy/charts/api) continue ;;`) in `hygiene/charts@2`
+
+- **File and line:** `swerepo/chartrule.py:67-70, 279-286, 397-407, 428` and `swerepo/templates/seamspec/hygiene-charts/2.py:87-90, 298-305, 416-426, 447`.
+- **What goes wrong:** `P14-F01` introduced `_words(bare)` so `_places` and `_in_loop` walk command-initial words identically — including `word.endswith(")") and not re.search(r"[$<>]\(", word)` after a `case` pattern (`deploy/charts/api)`) and `opens` after `elif`, `if`, `while`, `until`, `!`, and `time`. However, `_cut_short` and `REPLACED` still match command starts with `AT_START = r"(?:^|[;&|({]\s*|\b(?:then|else|do)\s+)"` (which omits `case`-arm `)` and `elif`/`!`/`time`/`command`/`builtin`). As a result, while a multi-line `case` arm is caught, an ordinary single-line `case` arm inside the `charts` loop skips charts (or exits `0` early) with zero findings:
+  ```bash
+  case "$chart" in
+    deploy/charts/api) continue ;;
+  esac
+  ```
+  (and likewise `case "$chart" in *) exit 0 ;; esac` or `elif continue; then`). Because `swerepo/templates/seamspec/hygiene-charts/2.py` freezes permanently once `0.7.0` is released, aligning `_cut_short` (and `REPLACED`) with `_words` now closes this gap before `@2` ships.
+- **How to show it:**
+  Render a workflow with a chart (`plan = init.make_plan(r, hosts=[], helm="3", charts={".": "service"})`), take `wf` and `linter`, and insert before `helm lint`:
+  ```bash
+  case "$chart" in
+    *) continue ;;
+  esac
+  ```
+  `chartrule.problems(edited, linter, {"chart": ("service", set())})` returns `[]` (and likewise for `*) exit 0 ;;`).
+- **Concrete fix:**
+  Include `"command", "builtin"` in `opens` in `_words` (matching `FIRST`), have `_words` iterate `re.finditer(r"[;&|]+|[^\s;&|]+", bare)` (or add a helper yielding `(word, first, match.end())`), and use that same walk in `_cut_short` (checking `first and word in ("return", "continue", "break", "exit", "exec")`, slicing `bare[:end]` and `bare[end:]`) and for `REPLACED` (`any(first and word in ("alias", "trap", "eval") for word, first in _words(bare))`), removing `CUT_SHORT` and `REPLACED`. Mirror in `swerepo/templates/seamspec/hygiene-charts/2.py`.
+- **Developer response:**
+
+#### P14-F11 · suggestion · Duplicate item number `2.` in `SWEREPO-SPEC.md` Appendix A (`0.35 → 0.36`)
+
+- **File and line:** `SWEREPO-SPEC.md:984-986`.
+- **What goes wrong:** Under `### 0.35 → 0.36`, inserting `2. **Gemini's code review, round 1**` above `2. **Copilot is asked about needless complexity**` left two consecutive items numbered `2.`.
+- **How to show it:** Read lines 984–986 of `SWEREPO-SPEC.md` (`1.`, `2.`, `2.`).
+- **Concrete fix:** Renumber line 986 from `2. **Copilot is asked about needless complexity**` to `3. **Copilot is asked about needless complexity**`.
+- **Developer response:**
+
+---
+
+### Verdict (code round 2)
+
+**Not ready for a pull request yet — two small fixes left (`P14-F09` and `P14-F10`), plus optional `P14-F11`:**
+
+All eight Round 1 findings (`P14-F01` to `P14-F08`) — including the four alternative designs in `F01`, `F03`, `F04`, and `F06` — are **accepted**, none of the three modified tests was weakened, `ci/steps-node-pnpm@8` and `seamspec/hygiene-ci-tests@4` are clean, and both re-checked verdicts (`P14-D15` and `P13-R08`) are **accepted**. Add `"**/.npmrc"` to `HYGIENE["service-boundaries"].scope_paths` (`P14-F09`) and switch `_cut_short` / `REPLACED` onto `_words` in `swerepo/chartrule.py` and `swerepo/templates/seamspec/hygiene-charts/2.py` before `0.7.0` freezes `@2` (`P14-F10`), and Phase 14 will be ready for a pull request.
