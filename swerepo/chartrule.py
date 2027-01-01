@@ -70,9 +70,9 @@ _NAMED = r"(?:(?:\w+\+?=\S*|(?:command|builtin)(?:\s+-\S*)*)\s+)*({})(?![^\s;&|<
 CUT_SHORT = re.compile(_NAMED.format("return|continue|break|exit|exec"))
 LOOPS = ("while", "until", "for", "select")
 REPLACED = re.compile(_NAMED.format("alias|trap|eval"))
-# a command's first word, after `if`, `while`, `!` and the like
-FIRST = rf"(?:{AT_START}|\)\s*)(?:(?:while|until|if|elif|time|command|builtin|!)\s+)*"
-_VALUE = r"\w+\+?=[^\s;&|]*\s+"
+# a command's first word, after `if`, `while`, `!` and the like, or a `case` arm's `)` but not that of `$( )`
+FIRST = rf"(?:{AT_START}|(?<![$<>]\()\)\s*)(?:(?:while|until|if|elif|time|command|builtin|!)\s+)*"
+_VALUE = r"\w+\+?=(?:\$\{[^}]*\}|\$(?!\{)|[^\s;&|$])*\s+"  # `${x/a b/}` is one value, spaces and all
 FOR_ONE = re.compile(rf"({FIRST})(?:{_VALUE})+(?!\w+\+?=)(?=[^\s;&|<>])")  # `chart=x command`: only for that command
 READ = "CHARTS|chart|kind|enforce|files|failed|valid|probes"  # what the loop and its result are read from
 CHANGED = re.compile(
@@ -278,17 +278,22 @@ def _outside_text(line: str, text: list[str]) -> tuple[str, int]:
     return found.strip(), len(line)
 
 
+# a word, where what was in parentheses is gone; the one `)` left open ends a `case` arm's pattern, `a|b)` in one piece
+_WORD = r"(?:[^\s;&|()]|\(\))+"
+WORDS = re.compile(rf"[;&|]+|(?:{_WORD}(?:\s*\|(?!\|)\s*{_WORD})*\s*)?\)|{_WORD}")
+
+
 def _words(bare: str, first: bool = True) -> Iterator[tuple[str, bool, int]]:
     """Each word of a line outside its text, whether it is a command's first, and where it starts. Only there does bash
-    read `for` or `done` as its own: in `echo nothing for x to do` they are words (review P14-F01). A `case` arm's
-    pattern ends at its `)`, with or without a space after it (review P14-F10)."""
+    read `for` or `done` as its own: in `echo nothing for x to do` they are words (review P14-F01), and so they are in
+    a `case` arm's pattern (review P14-F13)."""
     names = False  # whether the word before it is `function`
-    for match in re.finditer(r"[;&|]+|[^\s;&|)]*\)|[^\s;&|)]+", bare):
+    for match in WORDS.finditer(bare):
         word = match[0]
         yield word, first, match.start()
         opens = first and word in ("then", "do", "else", "elif", "if", "while", "until", "{", "!", "time")
         names, opens = first and word == "function", opens or names
-        first = word[0] in ";&|" or opens or (word.endswith(")") and not re.search(r"[$<>]\(", word))
+        first = word[0] in ";&|" or opens or (word.endswith(")") and not re.search(r"[$<>]\(\)$", word))
 
 
 def _named(pattern: re.Pattern[str], bare: str) -> Iterator[re.Match[str]]:
@@ -408,9 +413,10 @@ def _reports_lost(commands: list[str], placed: list[tuple[str, tuple[str, ...]]]
 
 def _cut_short(bare: str, place: tuple[str, ...]) -> bool:
     """Whether the line leaves the script, a function or a loop, other than one of the team's own that it is in."""
+    inside = [block for block in (*place, bare) if FUNCTION.match(block)]
     for match in _named(CUT_SHORT, bare):
         before, word = bare[: match.start()], match[1]
-        if word == "return" and FUNCTION.match(bare):
+        if word == "return" and inside and inside[-1] not in (REPORT, CHECK):
             continue
         if word in ("break", "continue") and not re.match(r"\s+[^\s;&|}]", bare[match.end() :]):
             loops = [block for block in place if _in_loop(_outside_text(block, [])[0])]
@@ -443,7 +449,7 @@ def _never_reached(commands: list[str]) -> list[str]:
             problems.append(f"`{line}` reports nothing")
         if any(_named(REPLACED, bare)):
             problems.append(f"the script has `{line}`")
-        if _cut_short(bare, place) and (not place or place[0] in (REPORT, CHECK, LOOP)):
+        if _cut_short(bare, place):
             rendered = place[:1] == (CHECK,) and len(place) == 2 and RENDER.match(place[1]) and line == "return 0"
             skipped = line == "continue" and place in [(LOOP, left_out) for left_out in LEFT_OUT]
             blank = line == '[ -n "$chart" ] || continue' and place == (LOOP,)

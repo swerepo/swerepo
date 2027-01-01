@@ -288,6 +288,14 @@ HARMLESS = [
     before(DEFAULTS, 'for name in a b; do echo done; [ -f "$name" ] || continue; ls; done'),
     before(DEFAULTS, 'for a in b; do ls; done; for name in a b; do [ -f "$name" ] || continue; ls; done'),
     before(DEFAULTS, 'if [ -f x ]; then for name in a b; do [ -f "$name" ] || continue; ls; done; fi'),
+    # a pattern with `|`, what follows `$( )`, and a function of the team's own in the loop (review P14-F12, F13)
+    before(DEFAULTS, 'case "$kind" in', "cron|service) ls ;;", "done | x ) ls ;;", "( fi | for ) ls ;;", "esac"),
+    before(DEFAULTS, 'case "$kind" in', "cron|*)", "for a in x; do [ -f $a ] || continue; ls; done", ";;", "esac"),
+    before(DEFAULTS, "echo $(date) chart=$chart", "echo $(date +%T) kind=$kind"),
+    before(DEFAULTS, "one() {", '[ -d "$1" ] || return 0', 'ls "$1"', "}", 'one "$chart"'),
+    before(DEFAULTS, "function one {", 'if [ -z "$1" ]; then', "return", "fi", "}", 'one "$chart"'),
+    before(LINT, "one() {", "[ -d x ] || return 0", "ls", "}"),
+    before(DEFAULTS, "name=${chart/a b/c} ls", "name=${chart#* } && ls", "chart=$kind ls"),
     # words that are no command of their own, and a `case` inside the team's own loop (review P14-F10)
     before(DEFAULTS, "echo nothing to do if exit fails", "echo $(date) exit", "echo skip or eval later", "exit-note x"),
     before(DEFAULTS, "echo function check exit"),
@@ -364,6 +372,19 @@ WEAKER = [
     # a chart or a check left out from inside a loop of the team's own
     (before(DEFAULTS, "for name in a b; do", "continue 2", "done"), "leaves something unchecked"),
     (before(DEFAULTS, "for name in a b; do ls; done; continue"), "leaves something unchecked"),
+    # a way out before the loop, or from a function called in it (review P14-F12)
+    *(
+        (around_the_loop("\n          ".join(lines), ""), "leaves something unchecked")
+        for lines in [
+            ('case "${GITHUB_REF:-}" in', "refs/pull/*) exit 0 ;;", "esac"),
+            ('if [ -n "$CHARTS" ]; then', '[ -n "$CHARTS" ] && exit 0', "fi"),
+            ('if [ -n "$CHARTS" ]; then', "exec true", "fi"),
+            ("skip() {", "command exit 0", "}", "skip"),
+            ("skip() {", "continue", "}"),
+        ]
+    ),
+    (before(DEFAULTS, 'case "$chart" in', "done|for|*) continue ;;", "esac"), "leaves something unchecked"),  # F13
+    (around_the_loop("CHARTS=${CHARTS/a service enforce/}", ""), "changes what the loop checks"),
     # a command that isn't the line's first word (review P14-F10)
     *(
         (before(DEFAULTS, *lines), "leaves something unchecked")

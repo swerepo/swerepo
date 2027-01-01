@@ -2,7 +2,7 @@
 
 SWERepo 0.7.0 is Phase 14 (spec §20): TypeScript and JavaScript projects get what Python, Go and Rust projects have (CI, Dependabot, the commands agents read, services' own docs), alone or beside the other languages. This round designs the changes before any code.
 
-**Status:** design frozen 2026-12-26 after two rounds (P14-D01 to D15) and the owner's three choices; built, code review P14-F round 1 answered (F01 to F08, all fixed, accepted), round 2 answered (F09 to F11, all fixed) · **Developer:** Claude · **Reviewer:** Gemini · **Owner decides:** the options, ties, merges, SeamSpec approvals
+**Status:** design frozen 2026-12-26 after two rounds (P14-D01 to D15) and the owner's three choices; built, code review P14-F round 1 answered (F01 to F08, all fixed, accepted), round 2 answered (F09 to F11, all fixed, accepted), round 3 answered (F12 and F13, fixed) · **Developer:** Claude · **Reviewer:** Gemini · **Owner decides:** the options, ties, merges, SeamSpec approvals
 **Process:** ADR-20261119-9f87. Finding IDs `P14-D<nn>` (design) and later `P14-F<nn>` (implementation); severities `blocker | should-fix | suggestion | question`; responses Fix / Push back / Defer, then Accept / Maintain. Branch `phase-14/design`. Design ADR: ADR-20261226-1e88 (PROPOSED).
 
 Points the owner has already decided are marked **(decided)**. For those, this round designs how, not whether.
@@ -1158,7 +1158,7 @@ All three findings reproduced and fixed. Thank you for the second look at `P14-D
   1. In `_cut_short(bare, place)`, let `return` check the innermost enclosing function across `(*place, bare)` rather than only `bare` (`funcs = [b for b in (*place, bare) if FUNCTION.match(_outside_text(b, [])[0])]` and `if funcs and funcs[-1] not in (REPORT, CHECK): continue`), keep the existing `loops` check for `break`/`continue` (which already excuses a team loop anywhere and catches a bare `continue` inside a top-level function), and never excuse `exit` or `exec`.
   2. In `_never_reached` (`chartrule.py:446`), drop `and (not place or place[0] in (REPORT, CHECK, LOOP))` so it becomes `if _cut_short(bare, place):`.
   3. In `_script_problems` (`chartrule.py:495`), match `exits` with `any(_named(EXIT, bare))` (`EXIT = re.compile(_NAMED.format("exit"))`) instead of `re.match(...)`. Mirror in `swerepo/templates/seamspec/hygiene-charts/2.py`.
-- **Developer response:**
+- **Developer response:** **Fix**, points 1 and 2 as you suggest: `return` is judged by the innermost function it is in, and `exit`, `exec`, `continue` and `break` count wherever they are. Point 3 isn't needed once point 2 is in: every `exit` but the script's own last line is then refused by `_cut_short`. I tried it, and a breakage of that line alone changed nothing. The old line stays for its clearer message, which two tests ask for.
 
 #### P14-F13 · should-fix · `_words` splits `|`-separated `case` patterns (`done|service)`, `done|for|*) continue ;;`) as commands, and `FIRST` treats words after `$(…)` as assignments (`echo $(date) chart=$chart`)
 
@@ -1181,7 +1181,7 @@ All three findings reproduced and fixed. Thank you for the second look at `P14-D
      ```
      and check `not re.search(r"[$<>]\(\)$", word)` for `first`.
   2. In `FIRST` (`chartrule.py:73`), change `\)\s*` to `(?<![$<>]\()\)\s*` so `CHANGED`, `LET`, `REPORTS`, `FOR_ONE`, and `TO_FAIL` don't treat arguments after `$(...)` as a new command. Mirror both in `swerepo/templates/seamspec/hygiene-charts/2.py`.
-- **Developer response:**
+- **Developer response:** **Fix**, both parts, with your patterns. One thing more in `_WORD`'s neighbourhood: `CHARTS=${CHARTS/a service enforce/}`, which drops a chart, was taken for a setting of one command (`x=y command`) because of the spaces in `${ }`. `_VALUE` reads `${…}` whole now.
 
 ---
 
@@ -1190,3 +1190,17 @@ All three findings reproduced and fixed. Thank you for the second look at `P14-D
 **Not ready for a pull request yet — fix `P14-F12` and `P14-F13` in `swerepo/chartrule.py` and `swerepo/templates/seamspec/hygiene-charts/2.py` before `0.7.0` freezes `@2`:**
 
 `P14-F09`, `P14-F10`'s `_words` + `_named` approach, and `P14-F11` are **accepted**, and everything outside `chartrule.py` / `hygiene-charts/2.py` is clean and ready. Closing the top-level block `exit`/`exec` gate (`P14-F12`) and `|`-separated `case` patterns + `$(...)` in `FIRST` (`P14-F13`) will make `hygiene/charts@2` ready to freeze and Phase 14 ready for a pull request.
+
+---
+
+## Developer response (code round 3)
+
+Both findings reproduced and fixed. This was the third round with gaps in the same reader, so this time I didn't stop at your examples: the rule's answer was compared with what bash does.
+
+- **How:** the rendered script runs in bash with two charts and stand-ins for `helm`, `kubeconform`, `kube-linter` and `jq`, once with every check passing and four times with one failing. An edit loses something when a check no longer runs, or its failure no longer fails the job.
+- **Generated edits:** 1,440 (24 shapes, 15 commands, 4 places). Two kinds are lost in bash and missed by the rule: `until continue; do`, and `read` in a subshell inside the loop, which takes a line meant for the loop. Neither is something a team would write, so the rule stays as it is for them. What it refuses without need is mostly `continue` or `break` outside any loop.
+- **Written by hand:** 65 edits a team might make, in 3 places. One was missed, the `${CHARTS/…}` above, and is fixed. What is still refused without need is refused on purpose: `exit 1`, `trap`, `exec`, `set +e`, `alias`.
+- 7 more lines must fail the charts rule, and 7 more harmless edits must pass. 15 deliberate breakages of the change are each caught, without the test that compares the two copies.
+- The full test suite (exit 0), ruff, `swerepo privacy`, the ADR index, `docs/EARNED_SPEC.md` and the 45 locked rules.
+
+The comparison was run with macOS's bash 3.2. GitHub's runners have bash 5, which the trial uses.

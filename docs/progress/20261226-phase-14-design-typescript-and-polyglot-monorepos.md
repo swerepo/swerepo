@@ -47,6 +47,9 @@
   - The charts rule missed a command that isn't a line's first word, such as `*) continue ;;` in a `case`.
   - A change to `.npmrc` now runs the service boundaries rule again, and a number in the spec was there twice.
   - Some of round 1's breakages had been caught only by the test that compares two copies of the code. Repeated without it, three got past; each has a test now.
+- Gemini's round 3: round 2's fixes accepted, two findings, both in the charts rule and both fixed.
+  - A way out of the script before its loop over the charts passed, and so did some `case` patterns with `|`.
+  - The rule's answer was compared with what bash does on 1,440 generated edits and 65 written by hand, with stand-ins for the chart tools. That found one more gap, a chart taken out of the list with `${CHARTS/…}`, now fixed.
 
 ## Next
 
