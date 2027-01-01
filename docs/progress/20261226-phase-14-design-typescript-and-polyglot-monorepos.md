@@ -61,7 +61,9 @@
   - `init --only seamspec` said "A proposed rule fails here" when all six passed and SeamSpec was only waiting for its new `pytest.ini` to be confirmed.
   - A service with no linter took the root's `biome.json`, which leaves `services` out: its lint job checked 0 files and passed (Copilot's review of the trial). The job, the plan and `check` now say so.
 - SeamSpec ran five rules in pytest and one in vitest together, on the owner's machine after the owner's approval and in CI.
+- On the trial's `main` (2027-01-01): CI passed, `test-macos` included. Dependabot read all three ecosystems; for npm it recognised pnpm and the workspace, and its update of a TypeScript dependency, `pnpm-lock.yaml` included, passed the jobs CI runs on a pull request.
+- Not tried on GitHub: npm 12's settings for install scripts, and Windows, which SWERepo's CI doesn't run.
 
 ## Next
 
-- The trial on a real GitHub repository, with the owner's yes: GitHub reading the new Dependabot file, and the macOS tests, both on the trial's `main`. Then the pull request.
+- The pull request for Phase 14, with the owner's yes; then 0.7.0.

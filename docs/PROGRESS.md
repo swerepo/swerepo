@@ -28,7 +28,7 @@ What is being built now and next. The log of what each change did is in [progres
 
 - **A gap found while releasing 0.6.0, for the owner to decide:** `copilot-review` passes when Copilot answers that it was unable to review, for example without quota, as on PR #68.
 - **Later, from the organisation trial:** a setting for enterprises that allow only GitHub's own actions (`astral-sh/setup-uv` and `golangci/golangci-lint-action` are refused there), and checking that a code-owner team exists.
-- **Dependabot:** [#56](https://github.com/swerepo/swerepo/pull/56) (`setup-uv`) and [#62](https://github.com/swerepo/swerepo/pull/62) (pytest-xdist, ruff and uv-build) are open. [#12](https://github.com/swerepo/swerepo/pull/12) was brought up to date with a merge commit that isn't Dependabot's, so its `governance` and `copilot-review` jobs no longer treat it as Dependabot's: it needs Dependabot to recreate it.
+- **Dependabot:** [#56](https://github.com/swerepo/swerepo/pull/56) (`setup-uv`) and [#72](https://github.com/swerepo/swerepo/pull/72) (four minor updates, typer, pytest-xdist and ruff among them; it replaced #62) are open. [#12](https://github.com/swerepo/swerepo/pull/12) was brought up to date with a merge commit that isn't Dependabot's, so its `governance` and `copilot-review` jobs no longer treat it as Dependabot's: it needs Dependabot to recreate it.
 - **v0.7: Phase 14,** TypeScript and polyglot monorepos (the owner's order, spec §20). SeamSpec's place in Phases 12 and 13 follows SeamSpec's own support for monorepos with services, which the owner is building. SeamSpec's OpenSpec importer is under Later, with no phase (ADR-20261206-d2d7).
 - **Owner:**
   - pin the repository on your profile;
@@ -59,6 +59,6 @@ What is being built now and next. The log of what each change did is in [progres
 | | **v0.6** (spec §20) | |
 | 13 | Production-ready services, observability and modular design (DDD) | done ([PR #64](https://github.com/swerepo/swerepo/pull/64), [review](reviews/phase-13.md)); fixes in [PR #66](https://github.com/swerepo/swerepo/pull/66) and [PR #67](https://github.com/swerepo/swerepo/pull/67) ([review](reviews/phase-13-release.md)); released as 0.6.0 ([PR #68](https://github.com/swerepo/swerepo/pull/68)) |
 | | **v0.7** (spec §20) | |
-| 14 | TypeScript and polyglot monorepos | in progress: all 7 build steps done, Gemini's code review (P14-F) closed after four rounds, the trial on GitHub next (review P14-D, ADR-20261226-1e88) |
+| 14 | TypeScript and polyglot monorepos | in progress: all 7 build steps done, Gemini's code review (P14-F) closed after four rounds, and the trial on GitHub passed, its eight findings fixed; the pull request is next (review P14-D, ADR-20261226-1e88) |
 | | **Later** (spec §20) | |
 | – | SeamSpec's OpenSpec importer, with no phase yet (ADR-20261206-d2d7) | |
