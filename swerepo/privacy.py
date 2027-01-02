@@ -43,9 +43,12 @@ SECRETS = (
     ("Hugging Face token", re.compile(r"\bhf_[A-Za-z0-9]{34,}\b")),
 )
 # npm's and pnpm's own settings for signing in, for one registry (`//host/:_authToken`) or all. ini reads a value to the
-# first unescaped `;` or `#`. `${NPM_TOKEN}` names a variable; a default in it (`${NPM_TOKEN:-...}`) is a real value.
-NPM_LOGIN = re.compile(r"^\s*[\"']?(?://[^=]*:)?(_authToken|_auth|_password)[\"']?\s*=\s*((?:\\.|[^;#\\])*)")
-NPM_VARIABLE = re.compile(r"\$\{[^}:?]+(?:\?|:-)?\}")
+# first unescaped `;` or `#`, or whole when it is in quotes. `${NPM_TOKEN}` names a variable; a default in it
+# (`${NPM_TOKEN:-...}`, and pnpm's `${NPM_TOKEN-...}`) is a real value.
+NPM_LOGIN = re.compile(
+    r"^\s*[\"']?(?://[^=]*:)?(_authToken|_auth|_password)[\"']?\s*=\s*(\".*\"\s*$|'.*'\s*$|(?:\\.|[^;#\\])*)"
+)
+NPM_VARIABLE = re.compile(r"\$\{[^}:?-]+(?:\?|:?-)?\}")
 NPM_KINDS = {"_authToken": "npm token", "_auth": "npm password", "_password": "npm password"}
 # npm and pnpm copy a package's deprecation message into the lock file, its author's address included: nobody here wrote
 # it, and it can't be edited out (found by the trial on GitHub: jest brings glob's).

@@ -2019,7 +2019,7 @@ def _node_untested(ctx: _Context, project: ci.Project) -> bool:
     files = ctx.detection.files
     if project.members:
         return not any(node.can_test(ctx.root, ci.NodeMember.from_line(m).folder, files) for m in project.members)
-    return not node.passes_without_tests(node.manifest(ctx.root)) and not node.has_tests(files, ignore=ctx.listed)
+    return not node.passes_without_tests(ctx.root) and not node.has_tests(files, ignore=ctx.listed)
 
 
 def _ci_pin_only(ctx: _Context) -> _CiResult | None:
@@ -4201,15 +4201,16 @@ def _laid_out(ctx: _Context, plan: Plan) -> list[str]:
 
 def _formatted(ctx: _Context) -> list[tuple[str, list[str], str, str]]:
     """(folder, checks, manager, who runs them) for each Node project whose formatter may read SWERepo's files: the
-    checks CI runs, and the root's own scripts where its workspace's packages have the jobs instead, since the team
-    still runs those by hand (found by the trial on GitHub)."""
+    checks CI runs, and a workspace's own scripts where its packages have the jobs instead, since the team still runs
+    those by hand (found by the trial on GitHub), wherever the workspace is (Copilot on PR #73)."""
     found = [(p.folder, p.checks, p.manager, "CI") for p in _stack_projects(ctx).values() if p.stack == "node"]
-    files = ctx.detection.files
-    if set(ctx.listed) & set(node.workspace_members(ctx.root, ".", files)):
-        manager = node.manager(ctx.root, ".", set(files))[0]
-        own = [check for check in node.choose_checks(ctx.root, ".")[0] if check.startswith("script:")]
+    workspaces = {at for folder in ctx.listed if (at := node.workspace_of(ctx.root, folder)) is not None}
+    for at in sorted(workspaces, reverse=True):
+        manager = node.manager(ctx.root, at, set(ctx.detection.files))[0]
+        own = [check for check in node.choose_checks(ctx.root, at)[0] if check.startswith("script:")]
         if manager:
-            found = [(".", own, manager, "the root's own script"), *(one for one in found if one[0] != ".")]
+            who = f"{'the root' if at == '.' else at}'s own script"
+            found = [(at, own, manager, who), *(one for one in found if one[0] != at)]
     return found
 
 

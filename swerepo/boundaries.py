@@ -25,7 +25,7 @@ from typing import Any
 
 from swerepo.detect import cargo_member_folders
 from swerepo.globs import Glob
-from swerepo.node import SOURCES, links_members, manifest, read_jsonc, workspace_of
+from swerepo.node import SOURCES, manifest, own_package, own_path, read_jsonc, workspace_of
 
 MANIFESTS = ("pyproject.toml", "setup.py", "go.mod", "Cargo.toml", "package.json")
 PYTEST_FILES = (
@@ -353,13 +353,11 @@ class Uses(Repository):
                 known = manifest(self.root, folder or ".").get("name")
                 if isinstance(known, str):
                     names.setdefault(home, {}).setdefault(known, folder or ".")
-        linked = {home for home in {*homes.values()} if links_members(self.root, home)}
         for path in kept:
             folder, _, name = path.rpartition("/")
             folder = folder or "."
             if name == "package.json":
-                home, data = homes[folder], manifest(self.root, folder)
-                paths = _node_dependencies(data, folder, names.get(home, {}), home in linked)
+                paths = _node_dependencies(self.root, homes[folder], folder, names.get(homes[folder], {}))
                 read = (self.leads_to(where, target) for where, target in paths)
             elif re.fullmatch(r"tsconfig.*\.json", name):
                 read = self._tsconfig(folder, read_jsonc(self.text(path)))
@@ -498,23 +496,18 @@ def _around(outer: str, folder: str) -> bool:
     return outer == "." or folder == outer or folder.startswith(f"{outer}/")
 
 
-def _node_dependencies(
-    data: dict[str, Any], folder: str, names: dict[str, str], linked: bool
-) -> Iterator[tuple[str, str]]:
+def _node_dependencies(root: Path, home: str, folder: str, names: dict[str, str]) -> Iterator[tuple[str, str]]:
     """(the folder it's relative to, the path) of each dependency of a `package.json`, in any of its lists, on a
-    package of its workspace (`names`) or by a path. A plain version is one of them only where the workspace's members
-    are `linked`: pnpm takes it from the registry, unless told otherwise."""
+    package of its workspace (`home`, with its packages' `names`) or by a path."""
+    data = manifest(root, folder)
     for key in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies"):
         for name, spec in _table(data, key).items():
             if not isinstance(spec, str):
                 continue
-            alias = re.fullmatch(r"workspace:(@?[^@]+)@.*", spec)
-            if path := re.fullmatch(r"(?:(?:file|link|workspace):)?(\.{1,2}(?:/.*)?|/.*)|(?:file|link):(.+)", spec):
-                yield folder, path[1] or path[2]
-            elif alias and alias[1] in names:
-                yield ".", names[alias[1]]
-            elif name in names and (spec.startswith("workspace:") or (linked and not re.search(r"[:/]", spec))):
-                yield ".", names[name]
+            if path := own_path(spec):
+                yield folder, path
+            elif used := own_package(root, home, name, spec, names):
+                yield ".", used
 
 
 def _python_dependencies(data: dict[str, Any]) -> Iterator[tuple[str, str | None, bool]]:

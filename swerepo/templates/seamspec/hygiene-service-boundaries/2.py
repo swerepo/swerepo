@@ -245,8 +245,10 @@ def _is_source(name: str) -> bool:
     return path.suffix in SOURCES and not path.name.startswith(".") and not path.stem.endswith(".config")
 
 
-def own_sources(files: Iterable[str], folder: str = ".") -> list[str]:
-    """The folder's own source files: none of another project's below it, nor those of tests, scripts or examples."""
+def own_sources(files: Iterable[str], folder: str = ".", tests: bool = False) -> list[str]:
+    """The folder's own source files: none of another project's below it, nor those of scripts, examples or, unless
+    asked for, `tests`."""
+    beside = NON_PROJECT_DIRS - {"test", "tests"} if tests else NON_PROJECT_DIRS
     files = list(files)
     prefix = "" if folder == "." else f"{folder}/"
     others = {
@@ -258,7 +260,7 @@ def own_sources(files: Iterable[str], folder: str = ".") -> list[str]:
     for name in files:
         if not name.startswith(prefix) or not _is_source(name):
             continue
-        if NON_PROJECT_DIRS.intersection(PurePosixPath(name[len(prefix) :]).parts[:-1]):
+        if beside.intersection(PurePosixPath(name[len(prefix) :]).parts[:-1]):
             continue
         if not any(parent.as_posix() in others for parent in PurePosixPath(name).parents):
             found.append(name)
@@ -354,17 +356,117 @@ def _uses_pnpm(root: Path, folder: str) -> bool:
 _LINKS = re.compile(r"^\s*(?:link-workspace-packages\s*=|linkWorkspacePackages:)\s*['\"]?(\w+)", re.MULTILINE)
 
 
-def links_members(root: Path, workspace: str) -> bool:
-    """Whether a member's name with a plain version is the workspace's own package: always with npm; with pnpm only when
-    its settings say so, or before pnpm 9. Else it comes from the registry (review P14-F04)."""
-    if not _uses_pnpm(root, workspace):
-        return True
-    for name in (PNPM_WORKSPACE, NPMRC):
-        if said := _LINKS.findall(_text(root / workspace / name)):
-            return said[-1] in ("true", "deep")
+_Version = tuple[int, int, int]
+_END: _Version = (10**6, 0, 0)
+_PART = r"(\d+|[xX*])"
+_PARTIAL = rf"[vV=]?\s*{_PART}(?:\.{_PART})?(?:\.{_PART})?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?"
+_COMPARATOR = re.compile(rf"(\^|~>?|>=|<=|>|<|)\s*{_PARTIAL}(?=\s|$)")
+_HYPHEN = re.compile(rf"{_PARTIAL}\s+-\s+{_PARTIAL}")
+
+
+def _bounds(parts: Iterable[str | None]) -> tuple[_Version, _Version]:
+    """The first version a partial one covers, and the first after it: `22.4` is 22.4.0 up to 22.5.0."""
+    numbers: list[int] = []
+    for part in parts:
+        if part is None or not part.isdigit():
+            break
+        numbers.append(int(part))
+    if not numbers:
+        return (0, 0, 0), _END
+    low = [*numbers, 0, 0]
+    high = [*numbers[:-1], numbers[-1] + 1, 0, 0]
+    return (low[0], low[1], low[2]), (high[0], high[1], high[2])
+
+
+def _comparator(op: str, parts: tuple[str | None, ...]) -> tuple[_Version, _Version]:
+    low, high = _bounds(parts)
+    if op == ">=":
+        return low, _END
+    if op == ">":
+        return high, _END
+    if op == "<":
+        return (0, 0, 0), low
+    if op == "<=":
+        return (0, 0, 0), high
+    if op == "^" and high != _END:  # up to the next of its first part above 0, or of the last one given
+        first = next((i for i, number in enumerate(low) if number), None)
+        return low, high if first is None else _bounds([str(number) for number in low[: first + 1]])[1]
+    if op.startswith("~") and high != _END:
+        return low, _bounds(parts[:2])[1]
+    return low, high
+
+
+def _allows(alternative: str) -> tuple[_Version, _Version] | None:
+    """What one side of `||` allows, as [first, end); None when it can't be read."""
+    text = alternative.strip()
+    if hyphen := _HYPHEN.fullmatch(text):
+        return _bounds(hyphen.groups()[:3])[0], _bounds(hyphen.groups()[3:])[1]
+    low, high, at = (0, 0, 0), _END, 0
+    while at < len(text):
+        match = _COMPARATOR.match(text, at)
+        if match is None:
+            return None
+        one = _comparator(match[1], match.groups()[1:])
+        low, high = max(low, one[0]), min(high, one[1])
+        at = match.end()
+        while at < len(text) and text[at].isspace():
+            at += 1
+    return low, high
+
+
+def _pnpm_major(root: Path, workspace: str) -> int | None:
+    """The major version of the pnpm `packageManager` names, or None."""
     named = manifest(root, workspace).get("packageManager")
     version = re.match(r"\s*pnpm@(\d+)", named) if isinstance(named, str) else None
-    return version is not None and int(version[1]) < 9
+    return int(version[1]) if version else None
+
+
+def _meets(version: Any, wanted: str, pnpm: bool) -> bool:
+    """Whether a workspace's package at `version` is one a plain `wanted` asks for, as npm and pnpm decide it (tried
+    with npm 11 and pnpm 12): any for none or `*`; for a tag such as `latest`, pnpm's own and never npm's; else one in
+    the range, a pre-release only where the range names one of the same version."""
+    wanted = wanted.strip()
+    if wanted in ("", "*") or wanted.startswith("catalog:"):
+        return True
+    ranges = [_allows(part) for part in wanted.split("||")]
+    if None in ranges:
+        return pnpm
+    own = re.fullmatch(r"[v=\s]*(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(?:\+\S*)?\s*", str(version))
+    if own is None or (own[4] and f"{own[1]}.{own[2]}.{own[3]}-" not in wanted):
+        return False
+    number = (int(own[1]), int(own[2]), int(own[3]))
+    return any(low <= number < high for low, high in filter(None, ranges))
+
+
+def own_package(root: Path, workspace: str, name: str, spec: str, names: dict[str, str]) -> str | None:
+    """The folder of the workspace's package (`names`: each one's folder, by name) that a dependency without a path is
+    on, or None for one from elsewhere. One function for the builds, the new-dependency rule and the boundaries."""
+    alias = re.fullmatch(r"workspace:(@?[^@]+)@.*", spec)
+    folder = names.get(alias[1] if alias else name)
+    if folder is None or spec.startswith("workspace:"):
+        return folder
+    if re.search(r"[:/]", spec.removeprefix("catalog:")) or not links_members(root, workspace):
+        return None
+    return folder if _meets(manifest(root, folder).get("version"), spec, _uses_pnpm(root, workspace)) else None
+
+
+def own_path(spec: str) -> str | None:
+    """The path a dependency is on, relative to its package, or None: `../ui` is one without `file:` too."""
+    path = re.fullmatch(r"(?:(?:file|link|workspace):)?(\.{1,2}(?:/.*)?|/.*)|(?:file|link):(.+)", spec)
+    return (path[1] or path[2]) if path else None
+
+
+def links_members(root: Path, workspace: str) -> bool:
+    """Whether a member's name with a plain version is the workspace's own package: always with npm; with pnpm only when
+    its settings say so, or before pnpm 9. Else it comes from the registry (review P14-F04). From pnpm 11 on, `.npmrc`
+    only holds what signs in."""
+    if not _uses_pnpm(root, workspace):
+        return True
+    major = _pnpm_major(root, workspace)
+    for name in (PNPM_WORKSPACE, NPMRC) if major is None or major < 11 else (PNPM_WORKSPACE,):
+        if said := _LINKS.findall(_text(root / workspace / name)):
+            return said[-1] in ("true", "deep")
+    return major is not None and major < 9
 
 
 def _braces(pattern: str) -> list[str]:
@@ -436,8 +538,9 @@ def workspace_members(root: Path, workspace: str, files: Iterable[str]) -> list[
 
 
 def has_code(files: Iterable[str], folder: str) -> bool:
-    """Whether a member has JavaScript or TypeScript to check: shared settings, or types alone, aren't."""
-    return any(not re.search(r"\.d\.[cm]?ts$", name) for name in own_sources(files, folder))
+    """Whether a member has JavaScript or TypeScript to check, tests alone included: shared settings, or types alone,
+    aren't."""
+    return any(not re.search(r"\.d\.[cm]?ts$", name) for name in own_sources(files, folder, tests=True))
 
 
 def _left(root: Path, workspace: str, listed: Iterable[str], files: list[str], skipped: Iterable[str]) -> list[str]:
@@ -837,13 +940,11 @@ class Uses(Repository):
                 known = manifest(self.root, folder or ".").get("name")
                 if isinstance(known, str):
                     names.setdefault(home, {}).setdefault(known, folder or ".")
-        linked = {home for home in {*homes.values()} if links_members(self.root, home)}
         for path in kept:
             folder, _, name = path.rpartition("/")
             folder = folder or "."
             if name == "package.json":
-                home, data = homes[folder], manifest(self.root, folder)
-                paths = _node_dependencies(data, folder, names.get(home, {}), home in linked)
+                paths = _node_dependencies(self.root, homes[folder], folder, names.get(homes[folder], {}))
                 read = (self.leads_to(where, target) for where, target in paths)
             elif re.fullmatch(r"tsconfig.*\.json", name):
                 read = self._tsconfig(folder, read_jsonc(self.text(path)))
@@ -982,23 +1083,18 @@ def _around(outer: str, folder: str) -> bool:
     return outer == "." or folder == outer or folder.startswith(f"{outer}/")
 
 
-def _node_dependencies(
-    data: dict[str, Any], folder: str, names: dict[str, str], linked: bool
-) -> Iterator[tuple[str, str]]:
+def _node_dependencies(root: Path, home: str, folder: str, names: dict[str, str]) -> Iterator[tuple[str, str]]:
     """(the folder it's relative to, the path) of each dependency of a `package.json`, in any of its lists, on a
-    package of its workspace (`names`) or by a path. A plain version is one of them only where the workspace's members
-    are `linked`: pnpm takes it from the registry, unless told otherwise."""
+    package of its workspace (`home`, with its packages' `names`) or by a path."""
+    data = manifest(root, folder)
     for key in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies"):
         for name, spec in _table(data, key).items():
             if not isinstance(spec, str):
                 continue
-            alias = re.fullmatch(r"workspace:(@?[^@]+)@.*", spec)
-            if path := re.fullmatch(r"(?:(?:file|link|workspace):)?(\.{1,2}(?:/.*)?|/.*)|(?:file|link):(.+)", spec):
-                yield folder, path[1] or path[2]
-            elif alias and alias[1] in names:
-                yield ".", names[alias[1]]
-            elif name in names and (spec.startswith("workspace:") or (linked and not re.search(r"[:/]", spec))):
-                yield ".", names[name]
+            if path := own_path(spec):
+                yield folder, path
+            elif used := own_package(root, home, name, spec, names):
+                yield ".", used
 
 
 def _python_dependencies(data: dict[str, Any]) -> Iterator[tuple[str, str | None, bool]]:

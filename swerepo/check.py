@@ -982,7 +982,7 @@ def _node_tests(ctx: Context, folder: str, listed: list[str]) -> list[Finding]:
     if node.has_tests(files, folder, listed):
         return []
     message = f"{where}no tests yet: its test job fails until there is one"
-    if node.passes_without_tests(node.manifest(ctx.root, folder)):
+    if node.passes_without_tests(ctx.root, folder):
         message = f"{where}no tests yet: its test command passes with none, so CI tests nothing: write a real one"
     return [_missing("ci", item, message, None if folder == "." else folder, blocking=False)]
 

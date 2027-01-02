@@ -66,10 +66,15 @@
   - The `{}` advice for a service biome leaves out could stop biome at the root. Gemini's `{"root": false}` checked nothing in most cases, so the advice now names a second step where one is needed.
   - Comparing 51 settings with the real biome 2.6.12 also showed SWERepo reading some patterns differently, and a project started in a folder the root's settings leave out failing its own lint job. Both fixed.
 - Gemini's round 2: all three accepted, no new findings, ready for a pull request. The review (P14-T) is closed.
+- **Copilot's review of the pull request** ([#73](https://github.com/swerepo/swerepo/pull/73)): fifteen findings, all fixed, with `tests/test_phase14_copilot.py` failing on the code before.
+  - Which package a dependency is on is now one function, for CI's builds, the new-dependency rule and the boundaries: within the version asked for, as npm 11 and pnpm 12 decided it in 41 offline installs.
+  - CI could test a Node version the project refuses, trust a `lint` whose `prelint` repairs the code, and skip a member that only holds tests.
+  - The privacy scan missed a login in quotes with a `#`, and pnpm's `${NAME-default}`.
+  - Found on the way: pnpm 11 and later read no such settings from `.npmrc`.
 - SeamSpec ran five rules in pytest and one in vitest together, on the owner's machine after the owner's approval and in CI.
 - On the trial's `main` (2027-01-01): CI passed, `test-macos` included. Dependabot read all three ecosystems; for npm it recognised pnpm and the workspace, and its update of a TypeScript dependency, `pnpm-lock.yaml` included, passed the jobs CI runs on a pull request.
 - Not tried on GitHub: npm 12's settings for install scripts, and Windows, which SWERepo's CI doesn't run.
 
 ## Next
 
-- The pull request for Phase 14, with the owner's yes; then 0.7.0.
+- Merging the pull request for Phase 14; then 0.7.0.

@@ -705,8 +705,10 @@ def _is_source(name: str) -> bool:
     return path.suffix in SOURCES and not path.name.startswith(".") and not path.stem.endswith(".config")
 
 
-def own_sources(files: Iterable[str], folder: str = ".") -> list[str]:
-    """The folder's own source files: none of another project's below it, nor those of tests, scripts or examples."""
+def own_sources(files: Iterable[str], folder: str = ".", tests: bool = False) -> list[str]:
+    """The folder's own source files: none of another project's below it, nor those of scripts, examples or, unless
+    asked for, `tests`."""
+    beside = NON_PROJECT_DIRS - {"test", "tests"} if tests else NON_PROJECT_DIRS
     files = list(files)
     prefix = "" if folder == "." else f"{folder}/"
     others = {
@@ -718,7 +720,7 @@ def own_sources(files: Iterable[str], folder: str = ".") -> list[str]:
     for name in files:
         if not name.startswith(prefix) or not _is_source(name):
             continue
-        if NON_PROJECT_DIRS.intersection(PurePosixPath(name[len(prefix) :]).parts[:-1]):
+        if beside.intersection(PurePosixPath(name[len(prefix) :]).parts[:-1]):
             continue
         if not any(parent.as_posix() in others for parent in PurePosixPath(name).parents):
             found.append(name)
@@ -877,8 +879,9 @@ def workspace_members(root: Path, workspace: str, files: Iterable[str]) -> list[
 
 
 def has_code(files: Iterable[str], folder: str) -> bool:
-    """Whether a member has JavaScript or TypeScript to check: shared settings, or types alone, aren't."""
-    return any(not re.search(r"\.d\.[cm]?ts$", name) for name in own_sources(files, folder))
+    """Whether a member has JavaScript or TypeScript to check, tests alone included: shared settings, or types alone,
+    aren't."""
+    return any(not re.search(r"\.d\.[cm]?ts$", name) for name in own_sources(files, folder, tests=True))
 
 
 def _left(root: Path, workspace: str, listed: Iterable[str], files: list[str], skipped: Iterable[str]) -> list[str]:

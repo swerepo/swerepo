@@ -174,13 +174,19 @@ def safe_name(text: str) -> str:
 
 def _package_name(root: Path, start: Start, taken: Iterable[str] = ()) -> str:
     """The last folder's name made safe; the whole folder's when `taken` has it (npm refuses a workspace with two
-    packages of one name)."""
+    packages of one name), and no start when it has both."""
+    taken, tried = set(taken), []
     last = root.name if start.folder == "." else PurePosixPath(start.folder).name
-    if safe_name(last).replace(".", "-").replace("~", "-") in taken:
-        last = start.folder.replace("/", "-")
-    name = safe_name(last).replace(".", "-").replace("~", "-")
-    # a crate's or package's name starts with a letter, and a package can't install one of its own name
-    return f"app-{name}" if name[0].isdigit() or name in NODE_PACKAGES else name
+    for text in (last, start.folder.replace("/", "-")):
+        name = safe_name(text).replace(".", "-").replace("~", "-")
+        # a crate's or package's name starts with a letter, and a package can't install one of its own name
+        name = f"app-{name}" if name[0].isdigit() or name in NODE_PACKAGES else name
+        if name not in taken:
+            return name
+        tried.append(name)
+    both = " and one named ".join(dict.fromkeys(tried))
+    raise StartError(f"{start.flag}: its workspace already has a package named {both}, and npm takes each name once: "
+                     "start it in another folder")  # fmt: skip
 
 
 def _module_name(name: str) -> str:
@@ -904,7 +910,7 @@ def _runs_its_tests(root: Path, step: Step) -> str | None:
         return None
     here = PurePosixPath(step.start.folder)
     for parent in here.parents:
-        script = node.test_command(node.manifest(root, parent.as_posix()))
+        script = node.test_command(root, parent.as_posix())
         inner = here.relative_to(parent).as_posix()
         if re.search(r"\bvitest\b", script) and not re.search(rf"{re.escape(inner)}/|\s--dir\b", script):
             whose = "the root's" if parent.as_posix() == "." else f"{parent.as_posix()}'s"

@@ -207,6 +207,7 @@ def test_it_covers_phase_14(tool):
     assert {check for check in checks if check.startswith("tool:")} == set(ci.node.TOOLS)
     assert {p.lint for p in projects} == {"strict", "gradual"} and {bool(p.lock) for p in projects} == {True, False}
     assert any(len(p.node) > 1 for p in projects) and any(p.node_file for p in projects)
+    assert any(version.startswith(">=") for p in projects for version in p.node)  # a range that stops inside a line
     assert any(p.workspace and p.builds for p in projects) and any(p.members and p.builds for p in projects)
     assert any({"node", "go", "python"} <= {p.stack for p in i.projects} and not i.root for i in workflows)
     assert any(i.charts and i.python_root for i in workflows)

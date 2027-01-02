@@ -222,7 +222,7 @@ def test_siblings_are_built_in_order_through_every_list_and_form(tmp_path):
         **_member("packages/a", "a", devDependencies={"z": "*"}),
         **_member("packages/tool", "other-name"),
         **_member("packages/z", "z", peerDependencies={"base": "^1"}),
-        **_member("packages/base", "base"),
+        **_member("packages/base", "base", version="1.0.0"),
         **_member("packages/unused", "unused", dependencies={"web": "*"}),
     }  # fmt: skip
     root = _repo(tmp_path, files)

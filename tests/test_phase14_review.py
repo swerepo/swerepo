@@ -120,7 +120,7 @@ def _shop(tmp_path: Path, api: dict, **files: str) -> Path:
     return make(git_init(tmp_path), {
         "pnpm-workspace.yaml": 'packages:\n  - "packages/*"\n  - "services/*"\n', "pnpm-lock.yaml": "",
         "package.json": _package(name="shop", private=True, packageManager="pnpm@10.6.0"),
-        "packages/pino/package.json": _package(name="pino"), "packages/pino/src/a.js": "",
+        "packages/pino/package.json": _package(name="pino", version="9.1.0"), "packages/pino/src/a.js": "",
         "packages/log/package.json": _package(name="log"), "packages/log/src/a.js": "",
         "services/api/package.json": _package(name="api", scripts=SCRIPTS, dependencies=api),
         "services/api/src/a.js": "", **files,
@@ -192,9 +192,9 @@ def test_members_no_longer_linked_come_from_outside(tmp_path):
     ("pnpm -s fix", True), ("pnpm run --silent fix", True), ("npm run -s fix", True), ("npm --silent run fix", True),
     ("npm fix", False), ("pnpm exec fix", False), ("pnpm --filter web fix", False), ("npm run fixed", False),
 ])  # fmt: skip
-def test_a_script_is_read_with_those_it_runs(lint, runs):
-    data = {"scripts": {"lint": lint, "fix": "biome check --write ."}}
-    check, notes = node._script(data, "lint")
+def test_a_script_is_read_with_those_it_runs(tmp_path, lint, runs):
+    make(tmp_path, {"package.json": _package(scripts={"lint": lint, "fix": "biome check --write ."})})
+    check, notes = node._script(tmp_path, ".", "lint")
     assert (check, bool(notes)) == (("", True) if runs else ("script:lint", False))
 
 

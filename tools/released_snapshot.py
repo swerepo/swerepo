@@ -59,8 +59,8 @@ NODE_MEMBER = _node("apps/web", manager="pnpm", node=["24"], lock="pnpm-lock.yam
 NODE_REST = _node(".", "gradual", manager="pnpm", node=["24"], lock="pnpm-lock.yaml", builds=["packages/common"],
                   members=["packages/common script:test script:lint tool:tsc",
                            f"packages/ui {node.PINNED_BIOME}"])  # fmt: skip
-NODE_EVERY = _node("shop", manager="npm", node=["24"], lock="package-lock.json",
-                   checks=["members:test", "members:lint"])  # fmt: skip
+NODE_EVERY = _node("shop", manager="npm", node=["22", ">=24.0.0 <24.5.0"], lock="package-lock.json",
+                   checks=["members:test", "members:lint", "tool:tsc-build-writes"])  # fmt: skip
 
 
 def _chart_tools(helm: str) -> dict[str, str]:

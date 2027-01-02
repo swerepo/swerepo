@@ -33,8 +33,10 @@ EXAMPLE_DOMAIN = re.compile(r"(^|\.)example(\.(com|org|net))?$")
 HOME = re.compile(r"(?:/Users/|/home/|[A-Za-z]:\\+Users\\+)([A-Za-z0-9_][A-Za-z0-9._-]*)")
 PLACEHOLDER_USERS = {"me", "user", "you", "username", "name", "runner", "runneradmin", "Shared"}
 POLICY_PATHS = {"security.md", ".github/security.md", "docs/security.md"}  # where GitHub reads a security policy
-NPM_LOGIN = re.compile(r"^\s*[\"']?(?://[^=]*:)?(_authToken|_auth|_password)[\"']?\s*=\s*((?:\\.|[^;#\\])*)")
-NPM_VARIABLE = re.compile(r"\$\{[^}:?]+(?:\?|:-)?\}")
+NPM_LOGIN = re.compile(
+    r"^\s*[\"']?(?://[^=]*:)?(_authToken|_auth|_password)[\"']?\s*=\s*(\".*\"\s*$|'.*'\s*$|(?:\\.|[^;#\\])*)"
+)
+NPM_VARIABLE = re.compile(r"\$\{[^}:?-]+(?:\?|:?-)?\}")
 # npm and pnpm copy a package's deprecation message into the lock file, its author's address included: nobody here wrote
 # it, and it can't be edited out (found by the trial on GitHub: jest brings glob's).
 LOCK_NOTE = re.compile(r"^\s*[\"']?deprecated[\"']?:\s")

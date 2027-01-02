@@ -29,7 +29,8 @@ def shop(tmp_path: Path, files: dict[str, str] | None = None, manager: str = "np
     root = {"npm": {"package.json": package(workspaces=["services/*", "packages/*"])},
             "pnpm": {"package.json": package(), "pnpm-workspace.yaml": PNPM}, "": {}}[manager]  # fmt: skip
     return make(git_init(tmp_path / "shop"), {
-        **root, f"{WEB}/package.json": package("@shop/web"), f"{ORDERS}/package.json": package("@shop/orders"),
+        **root, f"{WEB}/package.json": package("@shop/web"),
+        f"{ORDERS}/package.json": package("@shop/orders", version="1.0.0"),
         f"{COMMON}/package.json": package("@shop/common"), **(files or {}),
     })  # fmt: skip
 

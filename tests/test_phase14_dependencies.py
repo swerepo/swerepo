@@ -147,7 +147,7 @@ def test_the_repositorys_own_packages_need_none_and_a_path_out_of_it_does(tmp_pa
 def _shop(manager: str, web: dict, **more: str) -> dict[str, str]:
     patterns = {"workspaces": ["packages/*"]} if manager == "npm" else {}
     files = {"package.json": _package(name="shop", **patterns), **_member("packages/web", "web", dependencies=web),
-             **_member("packages/ui", "@shop/ui"), **more}  # fmt: skip
+             **_member("packages/ui", "@shop/ui", version="1.2.0"), **more}  # fmt: skip
     return files if manager == "npm" else {**files, PNPM: "packages:\n  - packages/*\n", "pnpm-lock.yaml": ""}
 
 

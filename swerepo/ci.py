@@ -1112,7 +1112,7 @@ class Project:
         lines = tested if isinstance(tested, list) else []
         if file and not node.valid_node_file(file):
             return None
-        if not file and not (lines and all(isinstance(v, str) and re.fullmatch(r"[0-9]{1,3}", v) for v in lines)):
+        if not file and not (lines and all(node.valid_version(v) for v in lines)):
             return None
         workspace = values.get("workspace", "")
         builds, members = values.get("builds", []), values.get("members", [])
@@ -1190,8 +1190,8 @@ class ChartCheck:
 
 @dataclass(frozen=True)
 class NodeInstall:
-    """The root package's manager, the Node version (a line, or its `.nvmrc` or `.node-version`), its lock file, and
-    the workspace packages others use, built first in this order: a rule may test any of its packages."""
+    """The root package's manager, the Node version (as its jobs', or its `.nvmrc` or `.node-version`), its lock file,
+    and the workspace packages others use, built first in this order: a rule may test any of its packages."""
 
     manager: str
     node: str
@@ -1214,7 +1214,7 @@ class NodeInstall:
     def from_line(cls, line: str) -> NodeInstall:
         """From its record, checked as strictly as a project's."""
         manager, version, lock, *builds = line.split(",")
-        named = re.fullmatch(r"[0-9]{1,3}", version) or node.valid_node_file(version)
+        named = node.valid_version(version) or node.valid_node_file(version)
         known = all(node.valid_member(folder) for folder in builds) and len(set(builds)) == len(builds)
         if manager not in node.MANAGERS or not named or not known or (lock and node.LOCKS.get(lock) != manager):
             raise ValueError("what installs the root's package isn't what standard 1 writes")
@@ -1996,14 +1996,25 @@ def _node_jobs(store: TemplateStore, version: int, inputs: Inputs, project: Proj
         return "\n".join([*setup, *(step(*one) for one in (*runs["install"], *runs["builds"])), *lines])
 
     test = [step(folder, node.command(check, project.manager)) for folder, check in runs["test"]]
-    lint = []
+    lint: list[str] = []
+    ids: set[str] = set()
+
+    def types_id(folder: str) -> str:
+        """A step's id, its own in the job: `packages/api_web` and `packages/api-web` have the same job name."""
+        name = free = f"types-{job_name(folder)}" if elsewhere(folder) else "types"
+        number = 1
+        while free in ids:
+            number += 1
+            free = f"{name}-{number}"
+        ids.add(free)
+        return free
+
     for folder, check in runs["lint"]:
         command = node.command(check, project.manager)
         if gradual and check == node.PINNED_BIOME:
             lint.append(fragment("steps-node-lint-gradual", folder))
         elif gradual and check in node.TYPE_TOOLS:  # types it never had a script for (change B.4)
-            where = elsewhere(folder)
-            lint += _advisory(f"types-{job_name(folder)}" if where else "types", "tsc", command, where)
+            lint += _advisory(types_id(folder), "tsc", command, elsewhere(folder))
         else:
             lint.append(step(folder, command))
     newest = json.dumps(project.node[-1]) if project.node else ""
@@ -2050,7 +2061,7 @@ def seamspec_install(store: TemplateStore, inputs: Inputs, *, guard: bool = True
 
 def seamspec_node_steps(store: TemplateStore, found: NodeInstall, *, guard: bool) -> str:
     """Node, its package manager, the root's package and its workspace's builds, for SeamSpec's vitest runner."""
-    line = f'node-version: "{found.node}"' if found.node.isdigit() else f"node-version-file: {found.node}"
+    line = f'node-version: "{found.node}"' if node.valid_version(found.node) else f"node-version-file: {found.node}"
     steps = [_fragment(store, "steps-seamspec-node", 1, {
         "guard": f"{IF_SEAMSPEC}\n        " if guard else "      - ", "node_version": line,
         "node_cache": _node_cache(found.manager, found.lock, "."),

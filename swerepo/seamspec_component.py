@@ -444,7 +444,7 @@ def preset_in_config(root: Path) -> bool:
 def vitest_takes_rules(root: Path) -> bool:
     """Whether the project's own vitest run would pick SeamSpec's rules up too (change H.5): its test script runs
     vitest, and neither that nor vitest's settings name their folder or say which files are tests."""
-    script = node.test_command(node.manifest(root))
+    script = node.test_command(root)
     if not re.search(r"\bvitest\b", script) or VITEST_RULES in script or re.search(r"\s--dir\b", script):
         return False
     settings = [_text(root, f"{name}.config.{end}") or "" for name in ("vitest", "vite")
