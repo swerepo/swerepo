@@ -65,10 +65,11 @@
   - The `seamspec` job built packages recorded as not covered, which may not build.
   - The `{}` advice for a service biome leaves out could stop biome at the root. Gemini's `{"root": false}` checked nothing in most cases, so the advice now names a second step where one is needed.
   - Comparing 51 settings with the real biome 2.6.12 also showed SWERepo reading some patterns differently, and a project started in a folder the root's settings leave out failing its own lint job. Both fixed.
+- Gemini's round 2: all three accepted, no new findings, ready for a pull request. The review (P14-T) is closed.
 - SeamSpec ran five rules in pytest and one in vitest together, on the owner's machine after the owner's approval and in CI.
 - On the trial's `main` (2027-01-01): CI passed, `test-macos` included. Dependabot read all three ecosystems; for npm it recognised pnpm and the workspace, and its update of a TypeScript dependency, `pnpm-lock.yaml` included, passed the jobs CI runs on a pull request.
 - Not tried on GitHub: npm 12's settings for install scripts, and Windows, which SWERepo's CI doesn't run.
 
 ## Next
 
-- Gemini's answer on the trial's fixes (P14-T), then the pull request for Phase 14, with the owner's yes; then 0.7.0.
+- The pull request for Phase 14, with the owner's yes; then 0.7.0.

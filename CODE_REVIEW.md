@@ -2,7 +2,7 @@
 
 SWERepo 0.7.0 is Phase 14 (spec §20): TypeScript and JavaScript projects get what Python, Go and Rust projects have (CI, Dependabot, the commands agents read, services' own docs), alone or beside the other languages. This round designs the changes before any code.
 
-**Status:** design frozen 2026-12-26 after two rounds (P14-D01 to D15) and the owner's three choices; built, code review P14-F round 1 answered (F01 to F08, all fixed, accepted), round 2 answered (F09 to F11, all fixed, accepted), round 3 answered (F12 and F13, fixed, accepted); closed after round 4, with no findings: ready for a pull request; the trial on GitHub since then, review P14-T round 1 answered (T01 to T03, all fixed) · **Developer:** Claude · **Reviewer:** Gemini · **Owner decides:** the options, ties, merges, SeamSpec approvals
+**Status:** design frozen 2026-12-26 after two rounds (P14-D01 to D15) and the owner's three choices; built, code review P14-F round 1 answered (F01 to F08, all fixed, accepted), round 2 answered (F09 to F11, all fixed, accepted), round 3 answered (F12 and F13, fixed, accepted); closed after round 4, with no findings: ready for a pull request; the trial on GitHub since then, review P14-T closed after two rounds (T01 to T03, all fixed, accepted): ready for a pull request · **Developer:** Claude · **Reviewer:** Gemini · **Owner decides:** the options, ties, merges, SeamSpec approvals
 **Process:** ADR-20261119-9f87. Finding IDs `P14-D<nn>` (design) and later `P14-F<nn>` (implementation) and `P14-T<nn>` (the trial's fixes); severities `blocker | should-fix | suggestion | question`; responses Fix / Push back / Defer, then Accept / Maintain. Branch `phase-14/design`. Design ADR: ADR-20261226-1e88 (PROPOSED).
 
 Points the owner has already decided are marked **(decided)**. For those, this round designs how, not whether.
@@ -1451,3 +1451,62 @@ Checked every test file modified in `0d53fef..2031f4d`:
 Three findings, all reproduced and all fixed: T02 as proposed, T01 nearly so, T03 another way, since the real biome showed that the proposed one leaves most services unchecked. Your point 5.2 (`link-workspace-packages=false`) stays as it is, for your reason.
 
 Each fix was undone in turn, nine ways, and a test failed each time. Two existing tests changed their setup and kept every assertion: the one explained under T03, and `test_a_locked_ci_tests_at_1_is_replaced_by_2_where_it_no_longer_fits`, which had a locked Python rule in a SeamSpec with no pytest runner; it has one now, since the replacement would wait otherwise (T01). No locked rule changed.
+
+---
+
+## Reviewer findings (trial round 2)
+
+### What was run, what was only read, and what couldn't be checked
+
+- **Ran locally in the worktree (`phase-14/design` at `eb4f5bc`):**
+  - Full test suite (`pytest -n auto -p no:randomly -o addopts="" -q`): **2,834 passed, 1 skipped**.
+  - `ruff check .`, `ruff format --check .`, `swerepo privacy`, and `seamspec verify --all` (**45 locked invariants passed**).
+  - Read the full diff `git diff 7a2f660 eb4f5bc -- . ':!CODE_REVIEW.md'` across all 13 changed files (`SWEREPO-SPEC.md`, `docs/PROGRESS.md`, `ADR-20261226-1e88`, the progress entry, `swerepo/check.py`, `ci.py`, `cli.py`, `init.py`, `node.py`, `start.py`, `swerepo/templates/ci/steps-node-lint-gradual/8.yml`, and the five test files).
+  - Independent temporary-folder reproductions outside the repository (removed afterwards):
+    - **P14-T01:** Ran `swerepo init --only seamspec --yes`, `swerepo update --only seamspec --yes`, `--dry-run`, and `--json --dry-run` on a TypeScript + Vitest repository with `[runners.vitest]` and no `[runners.pytest]`, both with `docs/EARNED_SPEC.md` up to date and after adding a locked Vitest rule (`terminal=True`).
+    - **P14-T02:** Ran `init`, `check`, and `update` on a pnpm workspace (`apps/web -> @acme/common -> @acme/kit`, plus `legacy/old-app -> @acme/old-sdk` with `"build": "exit 1"`, and `not_covered = ["legacy/old-app", "legacy/old-sdk", "legacy/kit"]`) with `mode = "strict"`, inspecting both `.github/workflows/swerepo-ci.yml` and `.github/workflows/seamspec.yml`.
+    - **P14-T03:** Exercised `node._biome_matches`, `_biome_reads`, `_biome_skips`, `biome_apart`, and `pinned_unread` across boundary patterns (`""`, `"!"`, `"!!"`, `"/"`, `"!/"`, `"./"`, `"!./"`, `"!!./"`, brace expansions, nested exclusions, and re-inclusions), simulated following `pinned_unread`'s full advice step by step across five ancestor configs (`["apps/**"]`, `["**", "!services/mail/**"]`, `["**", "!services/*/src"]`, `["**", "!services"]`, `["**", "!services", "services/mail/**"]`), and ran the rendered bash step of `ci/steps-node-lint-gradual@8` against a `Checked 0 files` stand-in `npx` script.
+- **Read only / couldn't check directly:**
+  - `@biomejs/biome@2.6.12` (and Biome 1) are not installed on this machine, and no packages were downloaded, so Biome's own CLI behavior could not be executed directly here; the empirical 51-case `biome 2.6.12` results encoded in `test_biomes_patterns_are_read_as_biome_reads_them` and `test_a_start_the_settings_above_leave_out_lints_by_its_own` were checked for internal consistency and edge cases in Python.
+  - Live GitHub Actions `::warning::` annotation rendering, npm 12 install-script settings, and Windows runners.
+
+---
+
+### Verdicts on round-1 findings
+
+- **P14-T01 (`init._seamspec` with `runner_left_out`) — Accept.** Reproduced at `eb4f5bc`: when `.seamspec/config.toml` has `[runners.vitest]` and no `[runners.pytest]`, applicable rules (new proposals and `older` replacements alike) now emit `WAITING` (`"proposed once SeamSpec has a pytest runner"`) via `Plan.seamspec_no_runner` rather than `PROPOSE`. On a no-op `swerepo init --only seamspec` or `swerepo update --only seamspec`, `plan.changes` is empty, no `swerepo-setup` branch is cut, `--json` stays a single valid JSON document without trailing text, and plain-text output prints the full `[runners.pytest]` table via `_say_runner(plan, path)` after `"Nothing to do."`. When a locked Vitest rule is present, `plan.seamspec_ask` stays `[]` (and if `docs/EARNED_SPEC.md` is stale, `plan.changes` contains only `run docs/EARNED_SPEC.md`), while runs that do write files still report `"Not proposed (...)"` and show the table in `"What's left"`.
+- **P14-T02 (`seamspec` job builds and `[projects] not_covered`) — Accept.** Reproduced at `eb4f5bc`: `node.installs` and `ci.NodeInstall.of` now filter `skipped` (`not_covered`) out of the `targets` passed to `build_order`. In a strict-mode pnpm workspace, `legacy/old-sdk` is omitted from both `.github/workflows/swerepo-ci.yml` (`seamspec` job) and `.github/workflows/seamspec.yml` (`verify` job), while `legacy/kit` (depended on by covered `packages/common`) is still built before `packages/common`. `swerepo check` reports an un-updated workflow as `seamspec.vitest` (`outdated`), and `swerepo update` updates both workflows cleanly.
+- **P14-T03 (Biome settings above a subfolder: `_biome_matches`, `_biome_reads`, `_biome_skips`, `biome_apart`, `pinned_unread`, and `start._around`) — Accept.** Keeping `{}` in the service's own `biome.json` and adding `"!<below>"` at the end of the ancestor's `files.includes` whenever `not old and not _biome_skips(above, below)` solves what `{"root": false}` failed on in real `biome 2.6.12` (where `{"root": false}` under `["**", "!services"]` still checks 0 files). Checked the Python implementation across edge cases:
+  - `_biome_matches` (`swerepo/node.py:1064-1072`) cleanly handles trailing `/`, `!./...`, brace expansion, and the difference between `/**` (requiring a child path segment via `/*`) and `!!.../**` (matching the directory itself), returning `False` safely on degenerate patterns (`""`, `"!"`, `"!!"`, `"/"`, `"./"`).
+  - `_biome_skips` (`swerepo/node.py:1089-1098`) walks `[path, *parents][:-1]` (returning `False` cleanly when `path == "."`), modeling directory-level pruning (`["**", "!services", "services/mail/**"]` stays skipped because `services` is pruned, whereas `["**", "!services/mail", "services/**"]` re-includes `services/mail`).
+  - `_named` (`swerepo/node.py:1110-1113`) no longer strips `./` after `!` for Biome 2, so a non-matching `"!./.seamspec"` entry in Biome 2 isn't mistaken for an active exclusion by `biome_left`.
+  - `pinned_unread` (`swerepo/node.py:1143-1165`) computes `below = folder.removeprefix(prefix)` relative to `place` (handling intermediate `biome.json` files as well as a root one), and following its generated one-step or two-step advice clears `pinned_unread` and leaves `biome_apart(...) == True` in every case tested.
+  - `start._around` (`swerepo/start.py:322-323`) and `node.biome_apart` (`swerepo/node.py:1101-1107`) fix the day-one starter bug where starting a TypeScript project inside an excluded folder (`["**", "!services"]`) or below a Biome 1 config previously wrote `"root": false`.
+
+---
+
+### Check of the two changed test setups and the frozen `steps-node-lint-gradual@8` warning
+
+- **`tests/test_phase14_review.py:318-323` (`test_what_biome_2_is_told_to_read_by_name_is_not_left_out`):** Stronger, not weaker. It keeps the `["!!tests/seamspec"]` assertion with `"tests/seamspec/**"` (the pattern Biome 2.6.12 actually reads) and adds a second assertion proving a bare folder name (`"tests/seamspec"`) is not flagged because Biome 2 reads nothing inside it.
+- **`tests/test_phase11_ci.py:412-414` (`test_a_locked_ci_tests_at_1_is_replaced_by_2_where_it_no_longer_fits`):** Not weaker. The test sets up an already-locked Python hygiene rule (`test_inv_0002bbbb.py`) in a rootless monorepo to test `seamspec_replace["ci-tests"]`; adding `[runners.pytest]` to its fixture `.seamspec/config.toml` matches a repository that locked a pytest rule, while the no-runner waiting path is tested directly by `test_with_no_pytest_runner_a_run_changes_nothing_and_gives_the_steps`. Every assertion in `test_phase11_ci.py` is preserved.
+- **`swerepo/templates/ci/steps-node-lint-gradual/8.yml:31-34`:** Verified by running the rendered bash script:
+  `::warning::biome's settings leave out every file changed here, so none was linted. If that isn't meant, give this project a biome.json of its own, with {} in it, and leave its folder out by name in the one above.`
+  Emits a single clean GitHub Actions `::warning::` line with safe quoting, states both steps accurately, and qualifies intentional exclusions (`"If that isn't meant..."`). Nothing to regret freezing at `0.7.0`.
+
+---
+
+### New findings
+
+None.
+
+---
+
+#### Verdict (trial round 2)
+
+**Ready for a pull request.** All three round-1 findings (`P14-T01` to `P14-T03`) are resolved and accepted, no test was weakened, the templates freezing at `0.7.0` are sound, and all 45 locked invariants and 2,834 tests pass.
+
+---
+
+## Developer response (trial round 2)
+
+Nothing to answer: no new findings, and T01 to T03 are accepted. The review is closed. The pull request is next, with the owner's yes.
