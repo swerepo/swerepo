@@ -52,7 +52,9 @@ def workflow_inputs(inputs: ci.Inputs) -> dict[str, str]:
         **({"typecheck_add": "true"} if inputs.typecheck_add else {}),
         **({"typecheck_args": inputs.typecheck_args} if inputs.typecheck_args else {}),
         **({"seamspec_project": inputs.seamspec_project} if inputs.seamspec_project else {}),
-        # workflow@6's (ADR-20261208-4d3b): a Go or Rust root project, recorded only when there is one
+        # SeamSpec's vitest runner (ADR-20261226-1e88, change H.3), recorded only when it is on
+        **({"seamspec_node": inputs.seamspec_node.line} if inputs.seamspec_node else {}),
+        # workflow@6's (ADR-20261208-4d3b): a Go, Rust or Node root project, recorded only when there is one
         **(
             {"root_project": json.dumps(inputs.root_other.inputs, sort_keys=True, separators=(",", ":"))}
             if inputs.root_other is not None
@@ -89,11 +91,11 @@ def workflow_from(inputs: Mapping[str, str]) -> ci.Inputs:
     if root not in ("true", "false"):
         raise ValueError("root is true or false")
     other = None
-    if "root_project" in inputs:  # a Go or Rust root (ADR-20261208-4d3b)
+    if "root_project" in inputs:  # a Go, Rust or Node root (ADR-20261208-4d3b, ADR-20261226-1e88)
         entry = json.loads(inputs["root_project"])
         other = ci.Project.from_inputs(".", entry) if isinstance(entry, dict) else None
         if other is None or other.stack == "python" or root != "true" or python or inputs["install"]:
-            raise ValueError("a Go or Rust root's inputs aren't ones standard 1 writes")
+            raise ValueError("a Go, Rust or Node root's inputs aren't ones standard 1 writes")
     elif root == "true" and not python:  # no Python version: there is no matrix to rebuild (PR #18 review)
         raise ValueError("a workflow's inputs name no Python version")
     if root == "true" and other is None and not ci.valid_install(inputs["install"]):
@@ -115,6 +117,7 @@ def workflow_from(inputs: Mapping[str, str]) -> ci.Inputs:
         inputs["copilot_review"] == "true", _listed(inputs.get("protected", "")),
         inputs.get("copilot_advisory", "false") == "true", root == "true", checker, pin,
         _true(inputs, "typecheck_advisory"), _true(inputs, "typecheck_add"), args, project, other, charts, tools,
+        ci.NodeInstall.from_line(inputs["seamspec_node"]) if "seamspec_node" in inputs else None,
     )  # fmt: skip
 
 
@@ -188,17 +191,17 @@ def _refs(text: str | None, default: list[str]) -> list[str]:
     return found
 
 
-def dependabot_inputs(folders: dict[str, list[str]], *, every: bool = False) -> dict[str, str]:
+def dependabot_inputs(folders: dict[str, list[str]], *, every: bool = False, npm: bool = False) -> dict[str, str]:
     """`github/dependabot@3`'s inputs: each Python ecosystem's folders, as JSON lists (review P10-D13); `every`, @4's:
-    Go's and Rust's too (ADR-20261208-4d3b)."""
-    names = github.ECOSYSTEMS if every else github.PYTHON_ECOSYSTEMS
+    Go's and Rust's too (ADR-20261208-4d3b); `npm`, @5's: all of them (ADR-20261226-1e88)."""
+    names = github.ALL_ECOSYSTEMS if npm else github.ECOSYSTEMS if every else github.PYTHON_ECOSYSTEMS
     return {name: json.dumps(folders.get(name) or [], separators=(",", ":")) for name in names}
 
 
 def dependabot_from(inputs: Mapping[str, str]) -> dict[str, list[str]]:
-    """The folders from @3's or @4's inputs: Go's and Rust's are none when absent, so @3's records read as before."""
+    """The folders from @3's to @5's inputs: only Python's must be there, so older records read as before."""
     folders = {}
-    for name in github.ECOSYSTEMS:
+    for name in github.ALL_ECOSYSTEMS:
         if name not in github.PYTHON_ECOSYSTEMS and name not in inputs:
             continue
         found = json.loads(inputs[name])
@@ -231,6 +234,8 @@ def rebuild(store: TemplateStore, template_id: str, inputs: Mapping[str, str]) -
             return github.dependabot_v3(dependabot_from(inputs))
         if template_id == github.DEPENDABOT_V4:
             return github.dependabot_v4(dependabot_from(inputs))
+        if template_id == github.DEPENDABOT_V5:
+            return github.dependabot_v5(dependabot_from(inputs))
         return store.get(template_id).render(inputs)
     except (TemplateError, KeyError, ValueError, TypeError):
         return None

@@ -3,35 +3,44 @@
 
 Planning (`plan_starts`) only reads. Starting (`run`) stages each starter whole in a temporary folder outside the
 repository and moves its files in only once every step passed and none of them exists there (review P12-D17.1): a
-failure leaves nothing in the folder. Inside a Cargo workspace, a uv workspace or a `go.work` that existed before the
-run, SWERepo itself inserts the one `members` item (or `use` line), every other byte kept, and updates an existing lock
-without upgrading anything (P12-D17.2, P12-D22).
+failure leaves nothing in the folder. Inside a Cargo, uv or npm workspace or a `go.work` that existed before the run,
+SWERepo itself inserts the one `members` item (or `workspaces` item, or `use` line), every other byte kept, and updates
+an existing lock without upgrading anything (P12-D17.2, P12-D22). No tool writes a TypeScript project that passes its
+own checks, so SWERepo writes that one's files itself (ADR-20261226-1e88, change G).
 """
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import subprocess
 import tempfile
 import tomllib
+from collections.abc import Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from swerepo import ci, github, privacy
+from swerepo import ci, github, node, privacy
 from swerepo.blocks import inside
+from swerepo.detect import detect
 from swerepo.globs import Glob
 
-STACKS = ("python", "go", "rust")
-NAMES = {"python": "Python", "go": "Go", "rust": "Rust"}
-TOOLS = {"python": "uv", "go": "go", "rust": "cargo"}
+STACKS = ("python", "go", "rust", "typescript")
+CHOICES = "python, go, rust or typescript"  # as help and messages list them
+NAMES = {"python": "Python", "go": "Go", "rust": "Rust", "typescript": "TypeScript"}
+# what each starter runs; "pnpm" is TypeScript's inside a pnpm workspace, where npm isn't needed (change G.5)
+TOOLS = {"python": "uv", "go": "go", "rust": "cargo", "typescript": "npm", "pnpm": "pnpm"}
 INSTALL = {
     "python": "https://docs.astral.sh/uv/getting-started/installation/",
     "go": "https://go.dev/doc/install",
     "rust": "https://rustup.rs",
+    "typescript": "https://nodejs.org/en/download",
+    "pnpm": "https://pnpm.io/installation",
 }
+NODE_PACKAGES = ("typescript", "vitest", "@biomejs/biome", "@types/node")
 _SAFE_NAME = re.compile(r"[^a-z0-9._~-]+")
 _ELEMENT = r"[A-Za-z0-9_~-](?:[A-Za-z0-9._~-]*[A-Za-z0-9_~-])?"
 _MODULE = re.compile(rf"^{_ELEMENT}(?:/{_ELEMENT})*$")
@@ -61,12 +70,21 @@ class Start:
 class Join:
     """A workspace that existed before the run and takes the started project as a member."""
 
-    kind: str  # "cargo", "uv" or "go.work"
+    kind: str  # "cargo", "uv", "go.work", "npm" or "pnpm"
     folder: str  # the workspace's folder, relative to the repository ("." for the root)
     file: str  # the manifest SWERepo edits, relative to the repository
     member: str  # the entry, relative to the workspace's folder
     covered: bool  # its members already take the folder: nothing to insert
     lock: str | None  # the lock file updated afterwards, when it exists
+
+
+@dataclass(frozen=True)
+class Around:
+    """What a TypeScript start finds around it, so neither project's checks fall over the other's."""
+
+    nested: bool = False  # biome settings above that read this folder: its own have to say they aren't the root's
+    biome: tuple[str, ...] = ()  # folders below with biome settings of their own, which biome refuses to meet
+    tests: tuple[str, ...] = ()  # Node projects below, whose tests need their own dependencies
 
 
 @dataclass
@@ -78,6 +96,12 @@ class Step:
     module: str | None = None  # Go's module path
     join: Join | None = None
     tool_missing: bool = False
+    around: Around = Around()
+
+    @property
+    def tool(self) -> str:
+        """The starter's tool, as `TOOLS` and `INSTALL` name it."""
+        return "pnpm" if self.join is not None and self.join.kind == "pnpm" else self.start.stack
 
     @property
     def line(self) -> str:
@@ -85,14 +109,23 @@ class Step:
         stack = NAMES[self.start.stack]
         if self.exists:
             return f"{where}: a {stack} project is there already: listed as it is"
-        tool = TOOLS[self.start.stack]
-        missing = f" ({tool} isn't installed: {INSTALL[self.start.stack]})" if self.tool_missing else ""
+        missing = f" ({TOOLS[self.tool]} isn't installed: {INSTALL[self.tool]})" if self.tool_missing else ""
         return f"start {where} ({stack}): {'; '.join(self.commands)}{missing}"
 
 
 def starter_tool(stack: str) -> str | None:
-    """The starter's tool on the PATH (`uv`, `go` or `cargo`), or None: the one place tests stub (review P12-D21)."""
+    """The starter's tool on the PATH (`uv`, `go`, `cargo`, `npm` or `pnpm`), or None: the one place tests stub (review
+    P12-D21)."""
     return shutil.which(TOOLS[stack])
+
+
+def tool_for(root: Path, folder: str, stack: str) -> str:
+    """What starting `stack` in `folder` runs, as `TOOLS` names it: pnpm inside a pnpm workspace (change G.5)."""
+    try:
+        join = _node_join(root, Start(folder, stack)) if stack == "typescript" and folder != "." else None
+    except StartError:  # said when the start is planned
+        join = None
+    return "pnpm" if join is not None and join.kind == "pnpm" else stack
 
 
 def parse(specs: list[str]) -> list[Start]:
@@ -139,10 +172,21 @@ def safe_name(text: str) -> str:
     return name or "app"
 
 
-def _package_name(root: Path, start: Start) -> str:
+def _package_name(root: Path, start: Start, taken: Iterable[str] = ()) -> str:
+    """The last folder's name made safe; the whole folder's when `taken` has it (npm refuses a workspace with two
+    packages of one name), and no start when it has both."""
+    taken, tried = set(taken), []
     last = root.name if start.folder == "." else PurePosixPath(start.folder).name
-    name = safe_name(last).replace(".", "-").replace("~", "-")
-    return f"app-{name}" if name[0].isdigit() else name  # a crate's or package's name starts with a letter
+    for text in (last, start.folder.replace("/", "-")):
+        name = safe_name(text).replace(".", "-").replace("~", "-")
+        # a crate's or package's name starts with a letter, and a package can't install one of its own name
+        name = f"app-{name}" if name[0].isdigit() or name in NODE_PACKAGES else name
+        if name not in taken:
+            return name
+        tried.append(name)
+    both = " and one named ".join(dict.fromkeys(tried))
+    raise StartError(f"{start.flag}: its workspace already has a package named {both}, and npm takes each name once: "
+                     "start it in another folder")  # fmt: skip
 
 
 def _module_name(name: str) -> str:
@@ -184,6 +228,9 @@ def _conflicts(stack: str, module: str) -> list[str]:
         return ["pyproject.toml", "uv.lock", "src", f"tests/test_{module}.py"]
     if stack == "go":
         return ["go.mod", "go.sum", "main.go", "main_test.go"]
+    if stack == "typescript":
+        return [node.MANIFEST, *node.LOCKS, node.PNPM_WORKSPACE, "tsconfig.json", *node.CONFIGS["biome"], "src",
+                "tests/greeting.test.ts"]  # fmt: skip
     return ["Cargo.toml", "Cargo.lock", "src"]
 
 
@@ -193,7 +240,9 @@ def plan_starts(root: Path, starts: list[Start], go_module: str | None = None) -
     root = root.resolve()
     if go_module is not None and not valid_module(go_module.rstrip("/")):
         raise StartError(f"--go-module {go_module}: not a module path go mod init takes")
-    steps = []
+    steps: list[Step] = []
+    # read only where a package.json is, or will be: no other start's plan depends on the listing
+    files = detect(root).files if _reads_node(root, starts) else ()
     for start in starts:
         base = root / start.folder
         if not inside(root, base) or any(p.is_symlink() for p in (base, *base.parents) if root in p.parents):
@@ -203,20 +252,31 @@ def plan_starts(root: Path, starts: list[Start], go_module: str | None = None) -
         found = ci.stack_of(root, start.folder) if base.is_dir() else None
         if start.folder == "." and found == "python" and ci.install_command(root)[0] is None:
             found = None  # a pyproject.toml without a project, such as a uv workspace's root
+        if found == "node":
+            if start.folder == "." and node.only_tools(root, files):
+                found = None  # a package.json for the repository's tools alone isn't a project (change A.3)
+            elif node.language(root, start.folder) == NAMES["typescript"]:
+                found = "typescript"
         name = _package_name(root, start)
         if found == start.stack:
             steps.append(Step(start, name, exists=True))
             continue
         where = "the root" if start.folder == "." else start.folder
         if found is not None:
-            raise StartError(f"{start.flag}: {where} holds a {NAMES[found]} project, not {NAMES[start.stack]}")
+            holds = NAMES.get(found) or ci.stack_name(root, start.folder, found)
+            raise StartError(f"{start.flag}: {where} holds a {holds} project, not {NAMES[start.stack]}")
         module = _module_name(name)
         for item in _conflicts(start.stack, module):
             if (base / item).exists() or (base / item).is_symlink():
                 shown = item if start.folder == "." else f"{start.folder}/{item}"
                 raise StartError(f"{start.flag}: {shown} is there already, and the starter would create it")
-        step = Step(start, name, exists=False, tool_missing=starter_tool(start.stack) is None)
+        step = Step(start, name, exists=False)
         step.join = _join(root, start)
+        step.tool_missing = starter_tool(step.tool) is None
+        if start.stack == "typescript":
+            step.around = _around(root, start, starts, files)
+            if step.join is not None:
+                step.name = _package_name(root, start, _names_in(root, step.join.folder, files, steps))
         if start.stack == "go":
             prefix = module_prefix(root, go_module)
             step.module = prefix if start.folder == "." else f"{prefix}/{start.folder}"
@@ -246,6 +306,46 @@ def check_jobs(folders: list[str], *, root_has_jobs: bool) -> None:
         taken.update(dict.fromkeys(mine, folder))
 
 
+def _reads_node(root: Path, starts: list[Start]) -> bool:
+    return any(s.stack == "typescript" or (root / s.folder / node.MANIFEST).is_file() for s in starts)
+
+
+def _names_in(root: Path, workspace: str, files: Iterable[str], steps: list[Step]) -> set[str]:
+    """The packages' names in a workspace: its members' on disk, and those started before in this run."""
+    names = {node.manifest(root, m).get("name") for m in [workspace, *node.workspace_members(root, workspace, files)]}
+    started = {s.name for s in steps if not s.exists and s.join is not None and s.join.folder == workspace}
+    return {name for name in names if isinstance(name, str)} | started
+
+
+def _around(root: Path, start: Start, starts: list[Start], files: Iterable[str]) -> Around:
+    """The biome settings and Node projects above and below a TypeScript start, those of the same run included."""
+    files = list(files)
+    here = PurePosixPath(start.folder)
+    others = [s.folder for s in starts if s.stack == "typescript" and s != start and not
+              (root / s.folder / node.MANIFEST).is_file()]  # fmt: skip
+    above = {parent.as_posix() for parent in here.parents} if start.folder != "." else set()
+    names = node.CONFIGS["biome"]
+    there = any((root / place / name).is_file() for place in above for name in names)
+    nested = bool(above & {*others}) or (there and not node.biome_apart(root, start.folder))
+
+    def below(folders: Iterable[str]) -> tuple[str, ...]:
+        """Relative to the start's folder, none inside another; one whose name can't go in a pattern is left."""
+        kept: list[str] = []
+        for folder in sorted({f for f in folders if here in PurePosixPath(f).parents and ci.valid_folder(f)}):
+            if not any(folder.startswith(f"{one}/") for one in kept):
+                kept.append(folder)
+        return tuple(PurePosixPath(folder).relative_to(here).as_posix() for folder in kept)
+
+    def is_root(path: str) -> bool:
+        data = node.read_jsonc((root / path).read_text(encoding="utf-8-sig", errors="replace"))
+        return not (isinstance(data, dict) and data.get("root") is False)
+
+    configs = [f for f in files if PurePosixPath(f).name in names and (root / f).is_file()]
+    projects = [PurePosixPath(f).parent.as_posix() for f in files if PurePosixPath(f).name == node.MANIFEST]
+    return Around(nested, below(PurePosixPath(f).parent.as_posix() for f in configs if is_root(f)),
+                  below([*projects, *others]))  # fmt: skip
+
+
 def _commands(step: Step, module: str) -> list[str]:
     stack, name, join = step.start.stack, step.name, step.join
     if stack == "python":
@@ -260,6 +360,12 @@ def _commands(step: Step, module: str) -> list[str]:
         runs = [f"go mod init {step.module}", "main.go and main_test.go"]
         if join is not None and join.kind == "go.work":
             runs.insert(1, f"go mod edit -go=<{join.file}'s go version>")
+    elif stack == "typescript":
+        runs = ["package.json, tsconfig.json, biome.json, src and tests", " ".join(_node_add(step))]
+        if join is None:
+            runs.append("npm ci")
+        elif join.lock:
+            runs.append(f"{' '.join(_node_lock(join))} in {join.folder}")
     else:
         runs = [f"cargo init --vcs none --name {name}", "a test in src/main.rs"]
         if join is None:
@@ -267,9 +373,23 @@ def _commands(step: Step, module: str) -> list[str]:
         elif join.lock:
             runs.append(f"cargo update --workspace --offline in {join.folder}")
     if join and not join.covered:
-        what = f"use ./{join.member} added to" if join.kind == "go.work" else f"{join.member} added to the members in"
+        what = {"go.work": f"use ./{join.member} added to", "npm": f"{join.member} added to the workspaces in"}.get(
+            join.kind, f"{join.member} added to the members in"
+        )
         runs.append(f"{what} {join.file}")
     return runs
+
+
+def _node_add(step: Step) -> list[str]:
+    """What records the starter's tools and their versions, with nothing installed (change G.3)."""
+    if step.tool == "pnpm":
+        return ["pnpm", "add", "--save-dev", "--lockfile-only", *NODE_PACKAGES]
+    return ["npm", "install", "--package-lock-only", "--save-dev", *NODE_PACKAGES]
+
+
+def _node_lock(join: Join) -> list[str]:
+    """What brings the workspace's lock file along, or CI's install fails; versions it has stay (change G.6)."""
+    return ["pnpm", "install", "--lockfile-only"] if join.kind == "pnpm" else ["npm", "install", "--package-lock-only"]
 
 
 def _toml(path: Path) -> dict[str, Any]:
@@ -288,6 +408,8 @@ def _join(root: Path, start: Start) -> Join | None:
     """The workspace above the folder, up to the repository's root, that would take it as a member (P12-D22.2)."""
     if start.folder == ".":
         return None
+    if start.stack == "typescript":
+        return _node_join(root, start)
     base = root / start.folder
     for parent in base.parents:
         if parent != root and root not in parent.parents:
@@ -320,6 +442,29 @@ def _join(root: Path, start: Start) -> Join | None:
     return None
 
 
+def _node_join(root: Path, start: Start) -> Join | None:
+    """The npm or pnpm workspace above the folder (change G.6); one SWERepo can't add to refuses the start here, before
+    anything runs."""
+    found = node.workspace_above(root, start.folder)
+    if found is None:
+        return None
+    workspace, takes = found
+    where = "the root" if workspace == "." else f"{workspace}/"
+    locks = [_rel(workspace, name) for name in node.LOCKS if (root / workspace / name).is_file()]
+    kind, problem = node.manager(root, workspace, locks)
+    if kind is None:
+        raise StartError(f"{start.flag}: the folder is inside the workspace at {where}: {problem}")
+    file = _rel(workspace, node.PNPM_WORKSPACE if kind == "pnpm" else node.MANIFEST)
+    member = start.folder if workspace == "." else start.folder[len(workspace) + 1 :]
+    if takes is None:
+        raise StartError(f"{start.flag}: SWERepo can't read which packages {file} names, so it can't tell whether "
+                         f"{member} would be one of them")  # fmt: skip
+    if not takes and kind == "pnpm":  # YAML, which SWERepo never edits
+        raise StartError(f"{start.flag}: {file} doesn't name {member}: add this line under its packages, then run the "
+                         f'same command again:   - "{member}"')  # fmt: skip
+    return Join(kind, workspace, file, member, takes, locks[0] if locks else None)
+
+
 def _rel(folder: str, name: str) -> str:
     return name if folder == "." else f"{folder}/{name}"
 
@@ -348,6 +493,8 @@ def insert_member(text: str, kind: str, member: str) -> str | None:
     one SWERepo edits that way (the start is then refused, with nothing written)."""
     if kind == "go.work":
         return _insert_use(text, member)
+    if kind == "npm":
+        return _insert_workspace(text, member)
     header = "[workspace]" if kind == "cargo" else "[tool.uv.workspace]"
     lines = text.splitlines(keepends=True)
     heads = [i for i, line in enumerate(lines) if line.split("#", 1)[0].strip() == header]
@@ -402,6 +549,56 @@ def _only_member_added(before: str, after: str, kind: str, member: str) -> bool:
     """`tomllib` reads the same data before and after, apart from the one new item (as `ci.exclude_seamspec` checks)."""
     old, new = _members(before, kind), _members(after, kind)
     return old is not None and new is not None and old[0] == new[0] and new[1] == [*old[1], member]
+
+
+_JSON_TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|[{}\[\]:,]|[^\s{}\[\]:,"]+')
+
+
+def _insert_workspace(text: str, member: str) -> str | None:
+    """`package.json`'s `workspaces`, a list or `{"packages": [...]}`, with one more item after the last, laid out as
+    that one is."""
+    tokens = list(_JSON_TOKEN.finditer(text))
+    around: list[str | None] = []  # the key each open object or list is the value of
+    key: str | None = None
+    for i, token in enumerate(tokens):
+        mark = token[0]
+        if mark == "[" and [*around[1:], key] in (["workspaces"], ["workspaces", "packages"]):
+            close = next((j for j in range(i + 1, len(tokens)) if tokens[j][0] == "]"), None)
+            if close is None or close == i + 1:
+                return None
+            last = tokens[close - 1]
+            gap = text[tokens[close - 2].end() : last.start()]
+            if close == i + 2 and not gap:
+                gap = " "  # `["a"]`: nothing to copy the space from
+            edited = f"{text[: last.end()]},{gap}{json.dumps(member)}{text[last.end() :]}"
+            return edited if _only_workspace_added(text, edited, member) else None
+        if mark in ("{", "["):
+            around.append(key)
+            key = None
+        elif mark in ("}", "]"):
+            around = around[:-1]
+            key = None
+        elif mark == ",":
+            key = None
+        elif mark.startswith('"') and i + 1 < len(tokens) and tokens[i + 1][0] == ":":
+            key = json.loads(mark, strict=False)
+    return None
+
+
+def _only_workspace_added(before: str, after: str, member: str) -> bool:
+    """The same data before and after, apart from the one new item, as `_only_member_added` checks TOML's."""
+
+    def split(text: str) -> tuple[Any, Any]:
+        data = json.loads(text.removeprefix("\ufeff"))
+        found = data.pop("workspaces")
+        items = found.pop("packages") if isinstance(found, dict) else found
+        return (data, found if isinstance(found, dict) else None), items
+
+    try:
+        (old, items), (new, more) = split(before), split(after)
+    except (ValueError, KeyError, AttributeError):
+        return False
+    return old == new and more == [*items, member]
 
 
 def _insert_use(text: str, member: str) -> str | None:
@@ -471,6 +668,64 @@ mod tests {{
     }}
 }}
 """
+NODE_SCRIPTS = {"start": "node src/index.ts", "lint": "biome lint", "format:check": "biome format", "typecheck": "tsc"}
+TSCONFIG = """{
+  "compilerOptions": {
+    "target": "esnext",
+    "module": "nodenext",
+    "types": ["node"],
+    "strict": true,
+    "noEmit": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "allowImportingTsExtensions": true
+  },
+  "include": ["src", "tests"],
+  "exclude": ["tests/seamspec"]
+}
+"""
+TS_GREETING = """export function greeting(name: string): string {
+  return `Hello from ${name}!`;
+}
+"""
+TS_MAIN = """import {{ greeting }} from "./greeting.ts";
+
+console.log(greeting("{name}"));
+"""
+TS_TEST = """import {{ expect, test }} from "vitest";
+import {{ greeting }} from "../src/greeting.ts";
+
+test("greets by name", () => {{
+  expect(greeting("{name}")).toBe("Hello from {name}!");
+}});
+"""
+
+
+def node_files(step: Step) -> dict[str, str]:
+    """A TypeScript project Node runs as it is, with no build (ADR-20261226-1e88, change G.2). SeamSpec's rules in
+    tests/seamspec/ are left out of its own checks: they are locked by their hash, and SeamSpec runs them. That is
+    said on vitest's command line, since in vitest's settings it would hide them from SeamSpec too."""
+    out = " ".join(f'--exclude "{folder}/**"' for folder in ("tests/seamspec", *step.around.tests))
+    package = {
+        "name": step.name, "version": "0.1.0", "private": True, "type": "module",
+        "engines": {"node": ">=22.18"},  # the first Node that runs TypeScript without a flag
+        "scripts": {"start": NODE_SCRIPTS["start"], "test": f"vitest run {out}", **NODE_SCRIPTS},
+    }  # fmt: skip
+    return {
+        node.MANIFEST: json.dumps(package, indent=2) + "\n", "tsconfig.json": TSCONFIG,
+        "biome.json": _biome_settings(step.around), "src/greeting.ts": TS_GREETING,
+        "src/index.ts": TS_MAIN.format(name=step.name), "tests/greeting.test.ts": TS_TEST.format(name=step.name),
+    }  # fmt: skip
+
+
+def _biome_settings(around: Around) -> str:
+    """Laid out as biome itself would, since it checks this file too. Below other biome settings it says it isn't the
+    root's, or the project above can't lint; without any above, or where those leave its folder out, it can't say so,
+    or biome checks nothing in it (tried with biome 2.6.12)."""
+    entries = ["**", *node.BIOME_SKIPS, node.BIOME_CODE_ONLY, *(f"!!{folder}" for folder in around.biome)]
+    settings = {**({"root": False} if around.nested else {}), "files": {"includes": entries},
+                "formatter": {"indentStyle": "space"}}  # fmt: skip
+    return json.dumps(settings, indent=2) + "\n"  # a list this long goes one item to a line, as json writes it
 
 
 @dataclass
@@ -486,8 +741,17 @@ def _run(args: list[str], cwd: Path, what: str, root: Path | None = None) -> Non
     except (OSError, subprocess.TimeoutExpired) as error:
         raise StartError(f"{what} failed ({type(error).__name__})") from error
     if done.returncode != 0:
-        last = (done.stderr.strip() or done.stdout.strip()).splitlines()[-1:] or [""]
-        raise StartError(f"{what} failed (exit status {done.returncode}): {_scrub(last[0], cwd, root)[:200]}")
+        said = _error_line(done.stderr.strip() or done.stdout.strip())
+        raise StartError(f"{what} failed (exit status {done.returncode}): {_scrub(said, cwd, root)[:200]}")
+
+
+def _error_line(text: str) -> str:
+    """The line that says what went wrong: the last one, but npm ends with where its log is, after its error, a stack
+    and advice, so there the first that isn't a code."""
+    lines = text.splitlines()
+    npm = [line.removeprefix("npm error").strip() for line in lines if line.startswith("npm error")]
+    told = [line for line in npm if line and not re.match(r"(?:code|errno|syscall|path|type|method|attempts)\s", line)]
+    return told[0] if told else (lines[-1] if lines else "")
 
 
 def _scrub(text: str, *places: Path | None) -> str:
@@ -567,6 +831,16 @@ def _stage(root: Path, step: Step, staging: Path) -> None:
             _run(["go", "mod", "edit", f"-go={version}"], staging, "go mod edit", root)
         (staging / "main.go").write_text(GO_MAIN.format(name=name), encoding="utf-8")
         (staging / "main_test.go").write_text(GO_TEST, encoding="utf-8")
+    elif stack == "typescript":
+        for rel, text in node_files(step).items():
+            (staging / rel).parent.mkdir(parents=True, exist_ok=True)
+            (staging / rel).write_text(text, encoding="utf-8")
+        add = _node_add(step)
+        _run(add, staging, " ".join(add[:2]), root)
+        shutil.rmtree(staging / "node_modules", ignore_errors=True)  # none with these flags; never moved in
+        if step.join:  # the workspace's own lock and settings apply
+            for own in (*node.LOCKS, node.PNPM_WORKSPACE):
+                (staging / own).unlink(missing_ok=True)
     else:
         _run(["cargo", "init", "--vcs", "none", "--name", name, str(staging)], staging, "cargo init", root)
         (staging / "src" / "main.rs").write_text(RUST_MAIN.format(name=name), encoding="utf-8")
@@ -592,14 +866,16 @@ def run(root: Path, step: Step) -> Started:
 def _start(root: Path, step: Step) -> Started:
     if step.exists:
         return Started(step, [])
-    if starter_tool(step.start.stack) is None:
-        tool = TOOLS[step.start.stack]
-        raise StartError(f"{tool} isn't installed, so {step.start.flag} can't run: {INSTALL[step.start.stack]}")
+    if starter_tool(step.tool) is None:
+        raise StartError(f"{TOOLS[step.tool]} isn't installed, so {step.start.flag} can't run: {INSTALL[step.tool]}")
     base = root / step.start.folder
     edited, original = None, b""
     if step.join and not step.join.covered:  # computed and checked before anything moves (P12-D22.3)
         original = (root / step.join.file).read_bytes()  # bytes: its own line endings are kept
-        edited = insert_member(original.decode("utf-8", errors="replace"), step.join.kind, step.join.member)
+        try:
+            edited = insert_member(original.decode("utf-8"), step.join.kind, step.join.member)
+        except UnicodeDecodeError:  # written back, its other bytes would change
+            edited = None
         if edited is None:
             raise StartError(f"{step.join.file}: SWERepo can't add {step.join.member} to its members by itself; add "
                              "it, then run the same command again")  # fmt: skip
@@ -623,7 +899,24 @@ def _start(root: Path, step: Step) -> Started:
     moved = [name if step.start.folder == "." else f"{step.start.folder}/{name}" for name in files]
     if edited is not None and step.join is not None:
         (root / step.join.file).write_text(edited, encoding="utf-8", newline="")
-    return Started(step, moved, _settle(root, step))
+    notes = [note for note in (_settle(root, step), _runs_its_tests(root, step)) if note]
+    return Started(step, moved, "; ".join(notes) or None)
+
+
+def _runs_its_tests(root: Path, step: Step) -> str | None:
+    """A Node project above, not a workspace with this one, whose vitest would run this project's tests too: without
+    its dependencies there, they fail as soon as it has one."""
+    if step.start.stack != "typescript" or step.join is not None or step.start.folder == ".":
+        return None
+    here = PurePosixPath(step.start.folder)
+    for parent in here.parents:
+        script = node.test_command(root, parent.as_posix())
+        inner = here.relative_to(parent).as_posix()
+        if re.search(r"\bvitest\b", script) and not re.search(rf"{re.escape(inner)}/|\s--dir\b", script):
+            whose = "the root's" if parent.as_posix() == "." else f"{parent.as_posix()}'s"
+            return (f'{whose} own tests would run {here}\'s too: add --exclude "{inner}/**" to the test script in its '
+                    "package.json")  # fmt: skip
+    return None
 
 
 def _settle(root: Path, step: Step) -> str | None:
@@ -636,6 +929,11 @@ def _settle(root: Path, step: Step) -> str | None:
     elif join is not None and join.lock and join.kind == "cargo":
         command = f"cargo update --workspace --offline in {join.folder}"
         args, cwd = ["cargo", "update", "--workspace", "--offline"], root / join.folder
+    elif step.start.stack == "typescript" and join is None:
+        command, args, cwd = f"npm ci in {folder}", ["npm", "ci"], root / folder
+    elif join is not None and join.lock and join.kind in ("npm", "pnpm"):
+        args, cwd = _node_lock(join), root / join.folder
+        command = f"{' '.join(args)} in {join.folder}"
     else:
         return None
     if args == ["uv", "lock"]:  # the cache first: pytest and ruff are there from staging (review P12-F, answer 4)

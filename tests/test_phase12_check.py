@@ -77,9 +77,11 @@ def test_go_tools_missing_on_this_machine_are_a_warning(tmp_path, monkeypatch):
     root = make(git_init(tmp_path), {"go.mod": GO_MOD.format(name="x")})
     apply(make_plan(root, only=["ci"], hosts=[]), root)
     monkeypatch.setattr(check_module.shutil, "which", lambda name: None)
-    finding = next(f for f in run_check(root, only=["ci"]).findings if f.item == "ci.tools.go")
+    finding = next(f for f in run_check(root, only=["ci"], local=True).findings if f.item == "ci.tools.go")
     assert finding.status == MISSING and not finding.blocking
     assert finding.message.startswith("go and golangci-lint not on this machine's PATH")
+    in_ci = {f.item for f in run_check(root, only=["ci"]).findings}  # the governance job runs none of them
+    assert "ci.tools.go" not in in_ci and "ci.linter" in in_ci
 
 
 def test_an_adopter_whose_own_workflow_tests_go_hears_it_can_move(tmp_path):

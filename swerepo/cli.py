@@ -17,7 +17,7 @@ from typing import Annotated, Any
 
 import typer
 
-from swerepo import __version__, branches, ci, deploy, github, pullrequest, standard
+from swerepo import __version__, branches, ci, deploy, github, node, pullrequest, standard
 from swerepo import reminder as reminders
 from swerepo import seamspec_component as ssc
 from swerepo import start as starting
@@ -56,6 +56,7 @@ from swerepo.init import (
     noreply_warning,
     repository_private,
     resolve_components,
+    runner_note,
     runner_steps,
     runner_waits,
     seamspec_steps,
@@ -253,8 +254,8 @@ CHARTS_HELP = ("deploy: the projects deployed with Helm, comma-separated: FOLDER
 HELM_HELP = (
     "deploy: the major version of Helm CI checks the charts with, the one you deploy with: 4 (the default) or 3."
 )
-START_HELP = ("Start a project first: python, go or rust at the root, or FOLDER=STACK in a folder (repeatable), or "
-              "none.")  # fmt: skip
+START_HELP = (f"Start a project first: {starting.CHOICES} at the root, or FOLDER=STACK in a folder (repeatable), "
+              "or none.")  # fmt: skip
 GO_MODULE_HELP = "With --start: the Go module path of the root, or the prefix of the Go folders started."
 TYPECHECK_HELP = ("ci: the type checker CI runs, ty, pyright or mypy (none by default); it only warns on an existing "
                   "codebase until --typecheck-enforce.")  # fmt: skip
@@ -365,7 +366,8 @@ def _parse_adopt(given: list[str] | None) -> dict[str, str]:
 def _seamspec_after(plan, path: Path, interactive: bool) -> list[str]:
     """SeamSpec's steps after the files: its own setup in this terminal, the hygiene proposals, the review if the
     person takes it now, then the earned spec (spec §13)."""
-    if not (plan.seamspec_run or plan.seamspec_propose or plan.seamspec_spec or plan.seamspec_doctor):
+    waiting = plan.seamspec_propose or plan.seamspec_no_runner
+    if not (plan.seamspec_run or waiting or plan.seamspec_spec or plan.seamspec_doctor):
         return []
     lines, ids = apply_seamspec(plan, path)
     if interactive:  # shown before the question about reviewing them; otherwise returned, so --json stays one object
@@ -784,6 +786,8 @@ def _init(
         if dry_run or not plan.changes:
             if as_json:
                 typer.echo(json.dumps(plan.to_dict(applied=False), indent=2, ensure_ascii=False))
+            else:
+                _say_runner(plan, path)
             raise typer.Exit(0 if dry_run else _refused_exit(plan, apply_github))
         if not yes and not interactive:
             if as_json:
@@ -873,15 +877,18 @@ def _menu_applies(path: Path, components: list[str]) -> bool:
     return not detect(root).projects
 
 
-def _ask_language() -> str:
-    """`Language [python/go/rust] (python):`, a missing tool shown and refused, never failing halfway (point 22)."""
-    shown = "/".join(s if starting.starter_tool(s) else f"{s} (not installed)" for s in starting.STACKS)
+def _ask_language(path: Path, folder: str) -> str:
+    """`Language [python/go/rust/typescript] (python):`, a missing tool shown and refused, never failing halfway (point
+    22). `folder` is where it starts: inside a pnpm workspace TypeScript needs pnpm, not npm."""
+    root = path.resolve()
+    tools = {stack: starting.tool_for(root, folder, stack) for stack in starting.STACKS}
+    shown = "/".join(s if starting.starter_tool(tool) else f"{s} (not installed)" for s, tool in tools.items())
     while True:
         answer = typer.prompt(f"Language [{shown}]", default="python").strip().lower()
         if answer not in starting.STACKS:
             typer.echo(f"one of {', '.join(starting.STACKS)}")
-        elif starting.starter_tool(answer) is None:
-            typer.echo(f"{starting.TOOLS[answer]} isn't installed: {starting.INSTALL[answer]}; choose another")
+        elif starting.starter_tool(tool := tools[answer]) is None:
+            typer.echo(f"{starting.TOOLS[tool]} isn't installed: {starting.INSTALL[tool]}; choose another")
         else:
             return answer
 
@@ -908,7 +915,7 @@ def _ask_service(path: Path, folder: str, number: int, taken: list[str]) -> tupl
         if target in taken:
             typer.echo(f"{name} is named already")
             continue
-        stack = _ask_language()
+        stack = _ask_language(path, target)
         try:
             (step,) = starting.plan_starts(path, [starting.Start(target, stack)])
         except starting.StartError as error:
@@ -1023,7 +1030,7 @@ def _start_menu(
     folder: str | None = None
     charts: str | None = None
     if choice == "1":
-        specs = [_ask_language()]
+        specs = [_ask_language(root, ".")]
     else:
         folder = _ask_services_folder()
         services: list[tuple[str, str]] = []
@@ -1088,10 +1095,15 @@ def _check_started(
         raise UsageError(f"--start: {error}") from error
     for step in steps:
         join = step.join
-        if join is None or join.kind != "cargo" or join.folder not in listed_after:
+        if join is None or join.folder not in listed_after:
             continue
-        if not ci.cargo_has_own_work(root, join.folder, listed_after, files):
-            raise UsageError(f"--start {step.start.spec}: {join.folder} is a Cargo workspace whose members would all "
+        if join.kind in ("npm", "pnpm"):
+            alone = node.none_left(root, join.folder, listed_after, files, _not_covered(root))
+        else:
+            alone = join.kind == "cargo" and not ci.cargo_has_own_work(root, join.folder, listed_after, files)
+        if alone:
+            kind = "Cargo" if join.kind == "cargo" else join.kind
+            raise UsageError(f"--start {step.start.spec}: {join.folder} is a {kind} workspace whose members would all "
                              f"be listed, so they cover it: leave {join.folder} out of --projects")  # fmt: skip
 
 
@@ -1108,13 +1120,23 @@ def _listed_then(root: Path, listed_after: list[str] | None) -> list[str]:
 
 def _root_has_jobs(root: Path, steps: list, listed: list[str], files) -> bool:
     """Whether the root will have jobs of its own once the starters run, as `init` gives them: a start there, a
-    Python project CI installs, a go.mod, or a Cargo.toml with work of its own (its macOS job is then `test-macos`,
-    and a listed project's has none; review P12-F09)."""
+    Python project CI installs, a go.mod, a Cargo.toml with work of its own, or a Node project (its macOS job is then
+    `test-macos`, and a listed project's has none; review P12-F09)."""
     if any(step.start.folder == "." for step in steps) or (root / "go.mod").is_file():
         return True
     if ci.install_command(root)[0] is not None and ci.python_versions(detect(root))[0]:
         return True
-    return (root / "Cargo.toml").is_file() and ci.cargo_has_own_work(root, ".", listed, files)
+    if (root / "Cargo.toml").is_file() and ci.cargo_has_own_work(root, ".", listed, files):
+        return True
+    return node.root_project(root, files, listed, _not_covered(root))
+
+
+def _not_covered(root: Path) -> list[str]:
+    try:
+        state = State.load(root)
+    except StateError:
+        return []
+    return state.projects_not_covered if state else []
 
 
 def _start_listed(path: Path, listed: list[str] | None, steps: list) -> tuple[list[str] | None, list[str] | None]:
@@ -1200,9 +1222,8 @@ def _start_projects(
         raise typer.Exit(2)
     for step in steps:
         if step.tool_missing and not step.exists:  # refused before anything runs, never halfway (point 22)
-            stack = step.start.stack
-            raise InitError(f"{starting.TOOLS[stack]} isn't installed, so {step.start.flag} can't run: install it "
-                            f"({starting.INSTALL[stack]}), then run the same command again")  # fmt: skip
+            raise InitError(f"{starting.TOOLS[step.tool]} isn't installed, so {step.start.flag} can't run: install it "
+                            f"({starting.INSTALL[step.tool]}), then run the same command again")  # fmt: skip
     if not as_json:
         typer.echo("\n".join(["Start", *(f"  {line}" for line in lines), f"  ({then})"]))
     if not yes and not typer.confirm("Apply?", default=False):
@@ -1238,6 +1259,16 @@ def _nothing_applied(plan) -> bool:
     """Neither a file nor a GitHub setting was applied, and GitHub refused: "Nothing applied: <cause>" (P10-D09)."""
     return (plan.github_refused is not None and plan.github_refused.failure and not _writes(plan)
             and not plan.github_done)  # fmt: skip
+
+
+def _say_runner(plan, path: Path) -> None:
+    """The steps that give SeamSpec its pytest runner, after a run that changes nothing: it cuts no branch and asks
+    nothing, and the reminder that has them otherwise isn't shown (review P14-T01)."""
+    if plan.seamspec_no_runner:
+        root = path.resolve()
+        typer.echo(f"{runner_note(root)}:")
+        for line in "\n".join(runner_steps(root, table=True)).splitlines():
+            typer.echo(f"  {line}")
 
 
 def _writes(plan) -> bool:
@@ -1499,8 +1530,8 @@ def _reminder(
         approve=seamspec_steps(root)
         if "seamspec" in plan.components and (root / ssc.CONFIG).is_file() and ssc.Ledger.read(root).waiting()
         else None,
-        runner=runner_steps(root)  # SeamSpec set up without a pytest runner: no rule proposed (the trial of 2026-12-09)
-        if plan.seamspec_propose and ssc.runner_left_out(root)
+        runner=runner_steps(root, table=True)  # SeamSpec has no pytest runner: no rule yet (trial of 2026-12-09)
+        if (plan.seamspec_propose or plan.seamspec_no_runner) and ssc.runner_left_out(root)
         else None,
         runner_after=runner_waits(root) is not None,  # on a branch of the person's own: once it merges (PR #52)
         verify=plan.verify if {"ci", "agents"} & set(plan.components) else None,  # trials after PR #41, finding 10
@@ -1611,6 +1642,8 @@ def update(
     if dry_run or not plan.changes:
         if as_json:
             typer.echo(json.dumps(plan.to_dict(applied=False), indent=2, ensure_ascii=False))
+        else:
+            _say_runner(plan, path)
         raise typer.Exit(0 if dry_run else _refused_exit(plan, apply_github))
     if not yes and not interactive:
         if as_json:
@@ -1731,7 +1764,7 @@ app.add_typer(add_app, name="add")
 @add_app.command("service")
 def add_service(
     name: Annotated[str | None, typer.Argument(help="The service's name: one folder name.")] = None,
-    lang: Annotated[str | None, typer.Option("--lang", help="python, go or rust.")] = None,
+    lang: Annotated[str | None, typer.Option("--lang", help=f"{starting.CHOICES}.")] = None,
     folder: Annotated[
         str | None, typer.Option("--folder", help="The service's whole folder, such as apps/billing.")
     ] = None,
@@ -1754,8 +1787,8 @@ def add_service(
             raise UsageError("no .swerepo.toml here: set the repository up with swerepo init first")
         target, name, recorded_folder = _service_folder(state, name, folder, interactive)
         if lang is None and not interactive:
-            raise UsageError("give the service's language with --lang python, go or rust (no terminal to ask)")
-        stack = (lang or _ask_language()).strip().lower()
+            raise UsageError(f"give the service's language with --lang {starting.CHOICES} (no terminal to ask)")
+        stack = (lang or _ask_language(path, target)).strip().lower()
         if stack not in starting.STACKS:
             raise UsageError(f"--lang {lang}: one of {', '.join(starting.STACKS)}")
         asks = "docs" in state.components and service_docs is None and state.service_docs_recorded is None

@@ -38,7 +38,8 @@ def test_every_input_set_is_kept(tool):
     """Also those that render what another does: which inputs leave a render unchanged was released too (P8-F03)."""
     data = tool.snapshot("0.1.0")
     count = {t: sum(e["template"] == t for e in data["renders"]) for t in {e["template"] for e in data["renders"]}}
-    uncharted = [inputs for inputs in tool._workflows() if not inputs.charts]  # charts: @7 alone (ADR-20261223-8c26)
+    nodeless = [inputs for inputs in tool._workflows() if "node" not in inputs.stacks]  # @8 alone (ADR-20261226-1e88)
+    uncharted = [inputs for inputs in nodeless if not inputs.charts]  # charts: from @7 (ADR-20261223-8c26)
     unprotected = [i for i in uncharted if not i.protected and not _phase_11(i)]  # @2 came before Phase 9
     assert count["ci/workflow@2"] == len(unprotected) and count["ci/pyproject@1"] == 5
     before_v04 = [inputs for inputs in uncharted if not _phase_11(inputs)]  # @5 alone takes them
@@ -46,9 +47,10 @@ def test_every_input_set_is_kept(tool):
     assert count["ci/workflow@3"] == len(before_advisory) and count["ci/workflow@4"] == len(before_v04)
     python_only = [inputs for inputs in uncharted if not inputs.stacks - {"python"}]  # Go and Rust: @6 alone
     assert count["ci/workflow@5"] == len(python_only) and count["ci/workflow@6"] == len(uncharted)
-    assert count["ci/workflow@7"] == len(tool._workflows())
+    assert count["ci/workflow@7"] == len(nodeless) and count["ci/workflow@8"] == len(tool._workflows())
     assert count["github/dependabot@3"] == len(tool._dependabot())  # assembled in code from 0.3.0 (P10-D13)
     assert count["github/dependabot@4"] == len(tool._dependabot_v4())  # Go and Rust, from 0.5.0 (ADR-20261208-4d3b)
+    assert count["github/dependabot@5"] == len(tool._dependabot_v5())  # npm and pnpm (ADR-20261226-1e88)
     assert count["github/ruleset@1"] == count["github/repo-settings@1"] == len(tool._settings())
     keys = [(e["template"], json.dumps(e["inputs"], sort_keys=True)) for e in data["renders"]]
     assert len(set(keys)) == len(keys)
@@ -59,6 +61,7 @@ def test_every_input_set_is_kept(tool):
         "ci/workflow@5",
         "ci/workflow@6",
         "ci/workflow@7",
+        "ci/workflow@8",
     ):
         workflow = [e["fingerprint"] for e in data["renders"] if e["template"] == version]
         assert len(set(workflow)) == len(workflow), version  # each workflow input set reaches a branch of its own
@@ -186,3 +189,29 @@ def test_it_covers_phase_13():
     assert any(chart.values for chart in charts)
     assert {inputs.chart_tools["helm"].split(".")[0] for inputs in workflows} == set(ci.HELM_MAJORS)
     assert any(inputs.root for inputs in workflows) and any(not inputs.root for inputs in workflows)
+
+
+def test_it_covers_phase_14(tool):
+    """Phase 14's inputs reach the snapshot (release 0.7.0; ADR-20261226-1e88): a Node root with npm and one with pnpm,
+    each kind of check, a workspace with a listed member and packages built first, SeamSpec's vitest runner with both
+    managers, Node beside the other languages and beside charts, and Dependabot's `npm`, alone and with the others."""
+    renders = tool.snapshot("0.7.0")["renders"]
+    recorded = [e for e in renders if e["template"] == "ci/workflow@8"]
+    workflows = [inputs for e in recorded if "node" in (inputs := rebuild.workflow_from(e["inputs"])).stacks]
+    projects = [p for i in workflows for p in [i.root_project, *i.projects] if p.stack == "node"]
+    assert {i.root_other.manager for i in workflows if i.root_other} == {"npm", "pnpm"}
+    assert {i.seamspec_node.manager for i in workflows if i.seamspec_node} == {"npm", "pnpm"}
+    checks = {check for p in projects for check in p.checks}
+    checks |= {check for p in projects for line in p.members for check in ci.NodeMember.from_line(line).checks}
+    assert {check.partition(":")[0] for check in checks} == {"script", "tool", "members", "pinned"}
+    assert {check for check in checks if check.startswith("tool:")} == set(ci.node.TOOLS)
+    assert {p.lint for p in projects} == {"strict", "gradual"} and {bool(p.lock) for p in projects} == {True, False}
+    assert any(len(p.node) > 1 for p in projects) and any(p.node_file for p in projects)
+    assert any(version.startswith(">=") for p in projects for version in p.node)  # a range that stops inside a line
+    assert any(p.workspace and p.builds for p in projects) and any(p.members and p.builds for p in projects)
+    assert any({"node", "go", "python"} <= {p.stack for p in i.projects} and not i.root for i in workflows)
+    assert any(i.charts and i.python_root for i in workflows)
+    npm = [e["inputs"] for e in renders if e["template"] == "github/dependabot@5"]
+    assert all(json.loads(inputs["npm"]) for inputs in npm)
+    assert any(json.loads(inputs["uv"]) and json.loads(inputs["cargo"]) for inputs in npm)
+    assert any(inputs["uv"] == "[]" for inputs in npm) and any(len(json.loads(inputs["npm"])) > 1 for inputs in npm)

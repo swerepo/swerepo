@@ -46,7 +46,8 @@ def unreleased(monkeypatch):
 
 @pytest.fixture
 def staged(monkeypatch):
-    """Every starter staged without its tools: the files `uv init` and `uv add` would leave, or Go's, or Cargo's."""
+    """Every starter staged without its tools: the files `uv init` and `uv add` would leave, or Go's, or Cargo's, or
+    SWERepo's own for TypeScript."""
 
     def stage(root: Path, step: start.Step, staging: Path) -> None:
         module = start._module_name(step.name)
@@ -59,6 +60,10 @@ def staged(monkeypatch):
         elif step.start.stack == "go":
             make(staging, {"go.mod": f"module {step.module}\n\ngo 1.24\n", "main.go": "package main\n",
                            "main_test.go": start.GO_TEST})  # fmt: skip
+        elif step.start.stack == "typescript":
+            make(staging, start.node_files(step))
+            if not step.join:
+                make(staging, {"package-lock.json": '{"lockfileVersion": 3}\n'})
         else:
             make(staging, {"Cargo.toml": CRATE.format(name=step.name), "src/main.rs": start.RUST_MAIN})
             if not step.join:

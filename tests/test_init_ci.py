@@ -214,6 +214,7 @@ class TestProjects:
             "services/api/api/__init__.py": "",
             "tools/gen/pyproject.toml": '[project]\nname = "gen"\n',
             "web/package.json": "{}\n",
+            "legacy/pom.xml": "<project/>\n",
         }
         return make(project, files)
 
@@ -225,7 +226,7 @@ class TestProjects:
         assert "working-directory: services/api" in text and 'python: ["3.13", "3.14"]' in text
         assert action(plan, "services/api/pyproject.toml").verb == ADD_BLOCK
         assert State.load(monorepo).projects_listed == ["services/api", "tools/gen"]
-        assert any(n.startswith("web/ isn't covered by ci-ok: a javascript project") for n in notes(plan))
+        assert any(n.startswith("web/ isn't covered by ci-ok: --projects web gives it jobs") for n in notes(plan))
         findings = ci_findings(monorepo)
         assert findings["ci.projects:services/api"].status == OK and findings["ci.projects:web"].status == MISSING
         assert not init(monorepo, only=["ci"]).changes  # the recorded list is used again
@@ -234,8 +235,8 @@ class TestProjects:
         plan = make_plan(monorepo, only=["ci"], hosts=[])
         assert any(n.startswith("services/api/ isn't covered by ci-ok: --projects services/api") for n in notes(plan))
 
-    @pytest.mark.parametrize("given", ["../elsewhere", "/abs/path", "services/../services/api", "web", "missing"])
-    def test_projects_must_be_python_folders_inside_the_repository(self, monorepo: Path, given: str):
+    @pytest.mark.parametrize("given", ["../elsewhere", "/abs/path", "services/../services/api", "legacy", "missing"])
+    def test_projects_must_be_covered_folders_inside_the_repository(self, monorepo: Path, given: str):
         with pytest.raises(UsageError, match="--projects"):
             make_plan(monorepo, only=["ci"], hosts=[], projects=[given])
 

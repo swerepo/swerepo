@@ -9,6 +9,7 @@ pull-request annotations, and printing a leaked address would publish it again (
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import tomllib
@@ -41,6 +42,18 @@ SECRETS = (
     ("PyPI token", re.compile(r"\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}")),
     ("Hugging Face token", re.compile(r"\bhf_[A-Za-z0-9]{34,}\b")),
 )
+# npm's and pnpm's own settings for signing in, for one registry (`//host/:_authToken`) or all. ini reads a value to the
+# first unescaped `;` or `#`, or whole when it is in quotes. `${NPM_TOKEN}` names a variable; a default in it
+# (`${NPM_TOKEN:-...}`, and pnpm's `${NPM_TOKEN-...}`) is a real value.
+NPM_LOGIN = re.compile(
+    r"^\s*[\"']?(?://[^=]*:)?(_authToken|_auth|_password)[\"']?\s*=\s*(\".*\"\s*$|'.*'\s*$|(?:\\.|[^;#\\])*)"
+)
+NPM_VARIABLE = re.compile(r"\$\{[^}:?-]+(?:\?|:?-)?\}")
+NPM_KINDS = {"_authToken": "npm token", "_auth": "npm password", "_password": "npm password"}
+# npm and pnpm copy a package's deprecation message into the lock file, its author's address included: nobody here wrote
+# it, and it can't be edited out (found by the trial on GitHub: jest brings glob's).
+LOCK_NOTE = re.compile(r"^\s*[\"']?deprecated[\"']?:\s")
+NODE_LOCKS = frozenset({"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml"})
 # Where a project publishes its security contact on purpose (detection's SECURITY.md places, P4-F05).
 POLICY_PATHS = frozenset({"security.md", ".github/security.md", "docs/security.md"})
 # Never the repository's own content, if the walk without git meets them.
@@ -122,12 +135,14 @@ def cargo_authors(manifest: dict[str, Any]) -> set[str]:
 
 def declared_emails(root: Path, files: list[str] | None = None) -> set[str]:
     """Addresses the project publishes on purpose: `[project]` authors and maintainers in pyproject.toml, and the
-    authors of each Cargo.toml among the repository's files (`hygiene/privacy@2`, review P12-D09)."""
+    authors of each Cargo.toml among the repository's files (`hygiene/privacy@2`, review P12-D09), and the people each
+    package.json names (`@3`, ADR-20261226-1e88)."""
     project = _toml(root / "pyproject.toml").get("project", {})
     project = project if isinstance(project, dict) else {}
     people = [p for key in ("authors", "maintainers") if isinstance(project.get(key), list) for p in project[key]]
     declared = {p["email"].lower() for p in people if isinstance(p, dict) and isinstance(p.get("email"), str)}
-    return declared | cargo_declared(root, files)
+    names = _tracked(root) if files is None else files
+    return declared | cargo_declared(root, names) | package_declared(root, names)
 
 
 def cargo_declared(root: Path, files: list[str] | None = None) -> set[str]:
@@ -138,6 +153,54 @@ def cargo_declared(root: Path, files: list[str] | None = None) -> set[str]:
         if name == "Cargo.toml" or name.endswith("/Cargo.toml"):
             found |= cargo_authors(_toml(root / name))
     return found
+
+
+def package_people(manifest: Any) -> set[str]:
+    """The addresses of a package.json's `author`, `contributors` and `maintainers`, which npm publishes: each person
+    is text, `"Name <email> (url)"`, or an object with an `email` (ADR-20261226-1e88, change I.4)."""
+    if not isinstance(manifest, dict):
+        return set()
+    people = [manifest.get("author")]
+    people += [
+        p for key in ("contributors", "maintainers") if isinstance(manifest.get(key), list) for p in manifest[key]
+    ]
+    texts = [p.get("email") if isinstance(p, dict) else p for p in people]
+    return {f"{m[1]}@{m[2]}".lower() for text in texts if isinstance(text, str) for m in EMAIL.finditer(text)}
+
+
+def package_declared(root: Path, files: list[str] | None = None) -> set[str]:
+    """The people's addresses in each package.json among `files` (the repository's, when None)."""
+    names = _tracked(root) if files is None else files
+    found: set[str] = set()
+    for name in names:
+        if name == "package.json" or name.endswith("/package.json"):
+            try:
+                found |= package_people(json.loads(_text(root / name) or "null"))
+            except ValueError:  # not JSON: nothing in it is declared
+                continue
+    return found
+
+
+def npm_login(path: str, line: str) -> str | None:
+    """The kind of npm login an `.npmrc` line holds the value of, or None: `${NPM_TOKEN}` alone holds none."""
+    if path.rpartition("/")[2] != ".npmrc" or (match := NPM_LOGIN.match(line)) is None:
+        return None
+    return NPM_KINDS[match[1]] if NPM_VARIABLE.sub("", match[2]).strip(" \t\"'") else None
+
+
+def lock_note(path: str, line: str) -> bool:
+    """Whether a line of npm's or pnpm's lock file is a package's deprecation message."""
+    return path.rpartition("/")[2] in NODE_LOCKS and LOCK_NOTE.match(line) is not None
+
+
+def lock_noted(root: Path) -> bool:
+    """Whether a lock file's deprecation messages hold an address."""
+    for name in _tracked(root):
+        if name.rpartition("/")[2] in NODE_LOCKS:
+            lines = (_text(root / name) or "").splitlines()
+            if any(lock_note(name, line) and EMAIL.search(line) for line in lines):
+                return True
+    return False
 
 
 def _allowed_email(match: re.Match[str], line: str, declared: set[str]) -> bool:
@@ -155,10 +218,13 @@ def line_kinds(path: str, line: str, declared: set[str]) -> list[str]:
     if MARKER in line:
         return []
     kinds = []
-    if path.lower() not in POLICY_PATHS:  # the security contact is published on purpose
+    # the security contact is published on purpose
+    if path.lower() not in POLICY_PATHS and not lock_note(path, line):
         kinds += ["email address" for m in EMAIL.finditer(line) if not _allowed_email(m, line, declared)]
     kinds += ["home-folder path" for user in HOME.findall(line) if user.rstrip(".") not in PLACEHOLDER_USERS]
     kinds += [name for name, pattern in SECRETS if pattern.search(line)]
+    if npm := npm_login(path, line):
+        kinds.append(npm)
     return kinds
 
 
@@ -215,10 +281,12 @@ def kinds(hits: list[Any]) -> str:
 
 
 # Test files, for the offer to skip them (review P8-S, change 2): a `tests`, `test` or `testing` folder anywhere in the
-# path (the folders detection never treats as projects, ADR-20261120-25b5), or pytest's file names. Not pytest's
-# `testpaths`, which can name `.` or `src` (review P8-S04).
-TEST_FOLDERS = frozenset({"tests", "test", "testing"})
-TEST_FILE = re.compile(r"^(?:(?:test_.*|.*_test|conftest)\.py|.*_test\.go)$")  # Go's beside its code (P12-D09)
+# path (the folders detection never treats as projects, ADR-20261120-25b5), jest's `__tests__`, or a test file's name.
+# Not pytest's `testpaths`, which can name `.` or `src` (review P8-S04).
+TEST_FOLDERS = frozenset({"tests", "test", "testing", "__tests__"})
+TEST_FILE = re.compile(  # Go's are beside its code (P12-D09), and so are TypeScript's and JavaScript's
+    r"^(?:(?:test_.*|.*_test|conftest)\.py|.*_test\.go|.*\.(?:test|spec)\.[cm]?[jt]sx?)$"
+)
 # What `[privacy] allow_paths` would read as a glob, or can't hold: such a path is never offered (review P8-S04)
 NOT_LITERAL = re.compile(r"[*?\[\]\\\x00-\x1f\x7f]")
 

@@ -1,13 +1,14 @@
 """Whether CI still checks every Helm chart: `swerepo-ci.yml`'s `charts` job and kube-linter's settings, read as text
 (ADR-20261223-8c26, change D.9; review P13-F02).
 
-The hygiene rule `hygiene/charts@1` carries the same reading, so SWERepo proposes it only where it passes. Standard
+The hygiene rule `hygiene/charts@2` carries the same reading, so SWERepo proposes it only where it passes. Standard
 library only.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 
 
 def problems(workflow: str, linter: str, expected: dict[str, tuple[str, set[str]]]) -> list[str]:
@@ -64,12 +65,14 @@ GUARDED = re.compile(rf"^(?P<tool>{_ALONE})(?:\|\| (?:report\b|valid=0$)|; then$
 # where a chart or its rest may be left out, each only after a report
 LEFT_OUT = ('if [ ! -f "$chart/Chart.yaml" ]; then', "if ! dependencies; then")
 AT_START = r"(?:^|[;&|({]\s*|\b(?:then|else|do)\s+)"
-CUT_SHORT = re.compile(rf"{AT_START}(?:return|continue|break|exit|exec)\b")
-A_LOOP = re.compile(r"\b(?:while|until|for|select)\b.*?\bdo\b")
-REPLACED = re.compile(rf"{AT_START}(?:alias|trap|eval)\b")
-# a command's first word, after `if`, `while`, `!` and the like
-FIRST = rf"(?:{AT_START}|\)\s*)(?:(?:while|until|if|elif|time|command|builtin|!)\s+)*"
-_VALUE = r"\w+\+?=[^\s;&|]*\s+"
+# a command by its name, read at its first word: what may stand before the name, and nothing glued to it but a redirect
+_NAMED = r"(?:(?:\w+\+?=\S*|(?:command|builtin)(?:\s+-\S*)*)\s+)*({})(?![^\s;&|<>])"
+CUT_SHORT = re.compile(_NAMED.format("return|continue|break|exit|exec"))
+LOOPS = ("while", "until", "for", "select")
+REPLACED = re.compile(_NAMED.format("alias|trap|eval"))
+# a command's first word, after `if`, `while`, `!` and the like, or a `case` arm's `)` but not that of `$( )`
+FIRST = rf"(?:{AT_START}|(?<![$<>]\()\)\s*)(?:(?:while|until|if|elif|time|command|builtin|!)\s+)*"
+_VALUE = r"\w+\+?=(?:\$\{[^}]*\}|\$(?!\{)|[^\s;&|$])*\s+"  # `${x/a b/}` is one value, spaces and all
 FOR_ONE = re.compile(rf"({FIRST})(?:{_VALUE})+(?!\w+\+?=)(?=[^\s;&|<>])")  # `chart=x command`: only for that command
 READ = "CHARTS|chart|kind|enforce|files|failed|valid|probes"  # what the loop and its result are read from
 CHANGED = re.compile(
@@ -275,6 +278,39 @@ def _outside_text(line: str, text: list[str]) -> tuple[str, int]:
     return found.strip(), len(line)
 
 
+# a word, where what was in parentheses is gone; the one `)` left open ends a `case` arm's pattern, `a|b)` in one piece
+_WORD = r"(?:[^\s;&|()]|\(\))+"
+WORDS = re.compile(rf"[;&|]+|(?:{_WORD}(?:\s*\|(?!\|)\s*{_WORD})*\s*)?\)|{_WORD}")
+
+
+def _words(bare: str, first: bool = True) -> Iterator[tuple[str, bool, int]]:
+    """Each word of a line outside its text, whether it is a command's first, and where it starts. Only there does bash
+    read `for` or `done` as its own: in `echo nothing for x to do` they are words (review P14-F01), and so they are in
+    a `case` arm's pattern (review P14-F13)."""
+    names = False  # whether the word before it is `function`
+    for match in WORDS.finditer(bare):
+        word = match[0]
+        yield word, first, match.start()
+        opens = first and word in ("then", "do", "else", "elif", "if", "while", "until", "{", "!", "time")
+        names, opens = first and word == "function", opens or names
+        first = word[0] in ";&|" or opens or (word.endswith(")") and not re.search(r"[$<>]\(\)$", word))
+
+
+def _named(pattern: re.Pattern[str], bare: str) -> Iterator[re.Match[str]]:
+    """The commands of a line that are one of those `pattern` names."""
+    found = (pattern.match(bare, start) for _, first, start in _words(bare) if first)
+    return (match for match in found if match)
+
+
+def _in_loop(bare: str) -> bool:
+    """Whether a loop that starts in the line is still open at its end."""
+    depth = 0
+    for word, first, _ in _words(bare):
+        if first:
+            depth = max(depth + (word in LOOPS) - (word == "done"), 0)
+    return depth > 0
+
+
 def _places(commands: list[str]) -> list[tuple[str, tuple[str, ...]]]:
     """Each command outside quoted text, with what is open around it: the lines that start the loops, conditions and
     functions it is in, and any text (its open quotes and parentheses), here-document or `&&` that takes it in."""
@@ -288,19 +324,17 @@ def _places(commands: list[str]) -> list[tuple[str, tuple[str, ...]]]:
             ending = "" if line == ending else ending
             continue
         around = [*(["".join(text)] if text else []), *([waiting] if waiting else [])]
-        first = not text  # whether the next word is a command's first
+        starts = not text  # whether its first word is a command's
         bare, _ = _outside_text(line, text)
         place = None
-        for word in re.findall(r"[;&|]+|[^\s;&|]+", bare):
+        for word, first, _ in _words(bare, starts):
             closes = first and word in ("fi", "done", "esac", "}", "elif", "else")
             if closes and blocks:
                 blocks.pop()
             if place is None and (not closes or word in ("elif", "else")):
                 place = (*blocks, *around)
-            if first and word in ("if", "while", "until", "for", "case", "select", "{", "elif", "else"):
+            if first and word in (*LOOPS, "if", "case", "{", "elif", "else"):
                 blocks.append(line)
-            first = word[0] in ";&|" or word in ("then", "do", "else", "elif", "if", "while", "until", "{", "!") or (
-                word.endswith(")"))  # fmt: skip
         found.append((bare, (*blocks, *around) if place is None else place))
         waiting = bare[-2:].strip() if not text and bare.endswith(("&&", "|")) else ""
         ending = _here_document(line, bare)
@@ -379,15 +413,14 @@ def _reports_lost(commands: list[str], placed: list[tuple[str, tuple[str, ...]]]
 
 def _cut_short(bare: str, place: tuple[str, ...]) -> bool:
     """Whether the line leaves the script, a function or a loop, other than one of the team's own that it is in."""
-    for match in CUT_SHORT.finditer(bare):
-        before, word = bare[: match.end()], re.split(r"\W+", match[0])[-1]
-        if word == "return" and FUNCTION.match(bare):
+    inside = [block for block in (*place, bare) if FUNCTION.match(block)]
+    for match in _named(CUT_SHORT, bare):
+        before, word = bare[: match.start()], match[1]
+        if word == "return" and inside and inside[-1] not in (REPORT, CHECK):
             continue
         if word in ("break", "continue") and not re.match(r"\s+[^\s;&|}]", bare[match.end() :]):
-            loops = [block for block in place if A_LOOP.search(_outside_text(block, [])[0])]
-            if len(A_LOOP.findall(before)) > len(re.findall(r"\bdone\b", before)) or (
-                loops and loops[-1] not in (LOOP, FILES)
-            ):
+            loops = [block for block in place if _in_loop(_outside_text(block, [])[0])]
+            if _in_loop(before) or (loops and loops[-1] not in (LOOP, FILES)):
                 continue
         return True
     return False
@@ -414,9 +447,9 @@ def _never_reached(commands: list[str]) -> list[str]:
         reports = RENDER.match(line) or line in LEFT_OUT or line == 'elif [ "$valid" = 0 ]; then'
         if reports and not "".join(commands[number + 1 : number + 2]).startswith("report "):
             problems.append(f"`{line}` reports nothing")
-        if REPLACED.search(bare):
+        if any(_named(REPLACED, bare)):
             problems.append(f"the script has `{line}`")
-        if _cut_short(bare, place) and (not place or place[0] in (REPORT, CHECK, LOOP)):
+        if _cut_short(bare, place):
             rendered = place[:1] == (CHECK,) and len(place) == 2 and RENDER.match(place[1]) and line == "return 0"
             skipped = line == "continue" and place in [(LOOP, left_out) for left_out in LEFT_OUT]
             blank = line == '[ -n "$chart" ] || continue' and place == (LOOP,)
@@ -465,7 +498,7 @@ def _script_problems(commands: list[str]) -> list[str]:
                  if RENDER.match(line) and not counts(bare)]  # fmt: skip
     problems += [f"the script lost `{line}`" for line in KEPT if line not in commands]
     problems += _never_reached(commands)
-    exits = [line for line, (bare, _) in zip(commands, placed, strict=True) if re.match(r"^exit\b", bare)]
+    exits = [line for line, (bare, _) in zip(commands, placed, strict=True) if re.match(r"exit(?![^\s;&|<>])", bare)]
     if exits != [RESULT] or commands[-1] != RESULT or sum(bare == "failed=0" for bare, _ in placed) != 1:
         problems.append("the script doesn't end with its result")
     if any(ERREXIT_OFF.search(bare) for bare, _ in placed):

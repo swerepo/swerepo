@@ -1,0 +1,36 @@
+{
+  "schema_version": "1",
+  "id": "inv_8eff8dbe",
+  "title": "A Node project's test job runs the Node versions the project declares",
+  "assertion": "For a TypeScript or JavaScript project, the `test` job `swerepo init` writes runs each Node line SWERepo supports that the project's `engines.node` allows, no more and no fewer, and the one line SWERepo pins when nothing declares any. Its lint and macOS jobs run one of those lines, the newest. A `.nvmrc` or `.node-version` in a project's folder decides instead in each of that project's jobs, and in no job of a project beside it. A package listed from an npm or pnpm workspace that names no version itself, in either way, takes its workspace's; the packages not listed are checked in the workspace's own jobs, on its versions. Which lines SWERepo supports and pins is not part of this rule, nor is a range SWERepo can't read or one that allows only ended lines.",
+  "scope": {
+    "paths": [
+      "swerepo/node.py",
+      "swerepo/ci.py",
+      "swerepo/init.py",
+      "swerepo/detect.py",
+      "swerepo/templates/ci/"
+    ],
+    "tags": []
+  },
+  "status": "LOCKED",
+  "origin": {
+    "type": "manual",
+    "text": "ADR-20261226-1e88, review P14-D (change C, workspaces, frozen 2026-12-27). Built in step 2 of Phase 14. Replaces inv_1b26bdaa, which had no workspaces: a listed member that names no version takes its workspace's. Its tests are kept as they were, with more for workspaces. Tightened twice on 2026-12-30 after SeamSpec's reviewer read it.",
+    "ref": null
+  },
+  "verification": {
+    "runner": "pytest",
+    "harness_path": ".seamspec/tests/test_inv_8eff8dbe.py",
+    "harness_sha256": "aa4eef2dce0aeb7f781eafc4a7257aa7f87a5d410168ac2bacb1762d14842aa3",
+    "assertion_sha256": "30575d4be3f903847cd1d508b343f4032f618ba9641f65f297636d136e6ab4ce"
+  },
+  "adr_id": null,
+  "created_at": "2026-12-31T03:52:37.559683Z",
+  "approved_at": "2026-12-31T04:50:18.621993Z",
+  "approved_by": "Vamshidhar Pandrapagada <25401978+vamshidhar-pandrapagada@users.noreply.github.com>",
+  "superseded_by": null,
+  "status_reason": null,
+  "decided_via": "terminal",
+  "critical": false
+}

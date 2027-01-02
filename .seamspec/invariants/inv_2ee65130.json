@@ -1,0 +1,36 @@
+{
+  "schema_version": "1",
+  "id": "inv_2ee65130",
+  "title": "A Node project's jobs run its own scripts and tools; only pnpm and one pinned linter are downloaded besides",
+  "assertion": "The jobs `swerepo init` writes for a TypeScript or JavaScript project install its dependencies, from the lock file when there is one, then run its own scripts (`test`, `lint`, `format:check`, `typecheck`). A lint, format or type script that changes files is passed over. Without a script they run the test runner and type checker it installs, and the linter and formatter it installs and has settings for, through `npx --no-install` or `pnpm exec`, which never download. A tool it doesn't install isn't run. Besides Node and the project's dependencies, two things are downloaded: pnpm itself, for a project that uses pnpm, and SWERepo's biome at an exact version, for a project with no lint script and no linter with settings.",
+  "scope": {
+    "paths": [
+      "swerepo/node.py",
+      "swerepo/ci.py",
+      "swerepo/init.py",
+      "swerepo/detect.py",
+      "swerepo/templates/ci/"
+    ],
+    "tags": []
+  },
+  "status": "SUPERSEDED",
+  "origin": {
+    "type": "manual",
+    "text": "ADR-20261226-1e88, review P14-D (changes A and B): from the rules the frozen design says the build would propose. Built in step 1 of Phase 14. Rewritten twice on 2026-12-28 after SeamSpec's reviewer read it: it names pnpm's download, what counts as set up and the scripts passed over; tries npm and pnpm each with scripts, with tools, with neither, and with a lock file.",
+    "ref": null
+  },
+  "verification": {
+    "runner": "pytest",
+    "harness_path": ".seamspec/retired/inv_2ee65130/test_inv_2ee65130.py",
+    "harness_sha256": "d37da7d921c36f77c83766fe4e552553f72104b8ece9ecaae932906b6314383d",
+    "assertion_sha256": "7a85dbe400c81cb32092e4cfc99b290d01b84fc8ce4618782c23ff0a40544444"
+  },
+  "adr_id": null,
+  "created_at": "2026-12-29T04:28:33.706370Z",
+  "approved_at": "2026-12-31T03:27:25.462124Z",
+  "approved_by": "Vamshidhar Pandrapagada <25401978+vamshidhar-pandrapagada@users.noreply.github.com>",
+  "superseded_by": "inv_11f4c024",
+  "status_reason": "The rule was written before workspaces were built (step 2 of Phase 14, ADR-20261226-1e88, change C). The replacement keeps every test of this rule and adds what happens in an npm or pnpm workspace: its packages have the workspace's tools too, and with a package listed the root's own scripts aren't run, since they would run that package's checks again.",
+  "decided_via": "terminal",
+  "critical": false
+}

@@ -409,8 +409,9 @@ def test_a_locked_ci_tests_at_1_is_replaced_by_2_where_it_no_longer_fits(tmp_pat
     apply(make_plan(root, only=["ci"], hosts=[], projects=[API, WEB, ETL]), root)
     old = {"id": "inv_0002bbbb", "status": "LOCKED", "title": "CI runs the tests (1)",
            "origin": {"type": "manual", "text": "", "ref": "swerepo:hygiene/ci-tests@1"}}  # fmt: skip
-    make(root, {".seamspec/config.toml": 'mode = "enforced"\n', ".seamspec/invariants/inv_0002bbbb.json":
-                json.dumps(old), ".seamspec/tests/test_inv_0002bbbb.py": "def test_x(): pass\n"})  # fmt: skip
+    make(root, {".seamspec/config.toml": 'mode = "enforced"\n\n[runners.pytest]\ncmd = ["pytest"]\n',
+                ".seamspec/invariants/inv_0002bbbb.json": json.dumps(old),
+                ".seamspec/tests/test_inv_0002bbbb.py": "def test_x(): pass\n"})  # fmt: skip
     found = make_plan(root, only=["ci", "seamspec"], hosts=[])
     assert found.seamspec_replace["ci-tests"] == (
         "inv_0002bbbb",

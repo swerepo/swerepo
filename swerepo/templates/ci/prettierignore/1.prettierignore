@@ -1,0 +1,3 @@
+# Files SWERepo keeps current and SeamSpec's locked rules: laid out by the tools that write them, so CI's
+# format check passes over them (SWEREPO-SPEC §6.3)
+@@paths@@

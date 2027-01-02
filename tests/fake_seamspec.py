@@ -4,7 +4,9 @@ repository it runs in, from a JSON file of settings, without running anyone's te
 - `--version`: prints the version set (default 0.1.2).
 - `init ...`: writes `.seamspec/config.toml` (mode from `--mode`, else enforced), unless `init_fails` is set, with a
   `[runners.pytest]` table only when the root holds a Python project, as SeamSpec 0.1.3 detects one (a
-  `pyproject.toml`, `setup.py`, `setup.cfg` or `requirements*.txt`; the trial of 2026-12-09), naming
+  `pyproject.toml`, `setup.py`, `setup.cfg` or `requirements*.txt`; the trial of 2026-12-09), and a
+  `[runners.vitest]` one when the root's `package.json` lists vitest; its pytest preset commented out when there is
+  neither. The pytest one names
   `.seamspec/pytest.ini`, which every `init` writes once the runner is on (review P12-T01).
 - `propose --json -`: writes a PROPOSED rule to `.seamspec/invariants/` and prints `{"id": ...}`; with a config that
   has no runner of the rule's name, refuses as SeamSpec does (`{"error": "invalid", "message": "unknown runner ..."}`,
@@ -42,7 +44,13 @@ elif args[:1] == ["init"]:
         python = any((root / m).is_file() for m in ("pyproject.toml", "setup.py", "setup.cfg"))
         python = python or any(root.glob("requirements*.txt"))
         runner = '\\n[runners.pytest]\\nharness_dir = ".seamspec/tests"\\nconfig_files = [".seamspec/pytest.ini"]\\n'
-        config.write_text('mode = "' + mode + '"\\n' + (runner if python else ""))
+        package = root / "package.json"
+        lists = json.loads(package.read_text()) if package.is_file() else {{}}
+        vitest = any("vitest" in lists.get(key, {{}}) for key in ("dependencies", "devDependencies",
+                     "peerDependencies", "optionalDependencies"))
+        on = (runner if python else "") + ('\\n[runners.vitest]\\nharness_dir = "tests/seamspec"\\n' if vitest else "")
+        left = "".join("# " + line + "\\n" for line in runner.strip().splitlines())
+        config.write_text('mode = "' + mode + '"\\n' + (on or left))
     import tomllib
     try:
         active = tomllib.loads(config.read_text()).get("runners") or {{}}

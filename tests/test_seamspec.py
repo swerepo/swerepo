@@ -193,6 +193,28 @@ class TestHygiene:
         lines, ids = apply_seamspec(found, repo)
         assert ids and any("isn't trusted" in line for line in lines)
 
+    @pytest.mark.parametrize(
+        ("more", "fails"),
+        [
+            ("", False),
+            ("\n\n1 rule fails:\n  inv_1", True),
+            ("\n\n2 rules fail:\n  inv_1", True),
+            ("\n\nFailed:\n  inv_1", True),
+        ],
+    )
+    def test_settings_nobody_confirmed_yet_are_no_failing_rule(self, repo: Path, fake: FakeSeamspec, more: str, fails):
+        """Phase 14's trial: the pytest runner just added, SeamSpec writes its `pytest.ini` and asks about it in the
+        review; until then `verify` exits 1 with every rule passing."""
+        set_up_seamspec(repo)
+        fake.set("verify_exit", 1)
+        changed = ".seamspec/pytest.ini: changed since it was last confirmed in `seamspec review`"
+        fake.set("verify_says", f"SeamSpec: verification failed.\n{changed}{more}")
+        found = plan(repo)
+        apply(found, repo)
+        lines, ids = apply_seamspec(found, repo)
+        assert ids and any("A proposed rule fails" in line for line in lines) is fails
+        assert any("No rule fails here" in line and "confirm" in line for line in lines) is not fails
+
     def test_the_adr_index_rule_covers_the_adopted_adr_folder(self):
         rule = ssc.HYGIENE["adr-index"]
         # PR #40 review: every Markdown file too, so a listed project's own ADR folder is in scope wherever it is

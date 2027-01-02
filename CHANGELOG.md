@@ -6,11 +6,24 @@ All notable changes to this project are documented here. The format is based on 
 
 ### Added
 
+- **TypeScript and JavaScript projects,** with npm or pnpm, at the root or listed with `--projects` (ADR-20261226-1e88). CI runs the project's own scripts, or the tools it already uses (vitest, jest, biome, eslint, prettier, `tsc`), on each Node version it declares; a codebase with no linter starts with the files each change touches. yarn and bun aren't supported yet.
+- **npm and pnpm workspaces:** one project until a package is listed; a listed package's jobs first build the packages it uses.
+- **`--start typescript`** and `swerepo add service web --lang typescript`: a small project with vitest, biome and a type check, and no build step.
+- **Dependabot, the new-dependency rule and the service boundaries** cover npm and pnpm projects; `swerepo check` says when a project's manager, lock file, Node versions or scripts changed since its CI was written, and when biome, prettier or eslint would rewrite locked rules.
+- **Rules in TypeScript:** where SeamSpec has its vitest runner on, CI installs the root's project, and builds the workspace packages others use, so a locked rule can test its code.
+- **The privacy scan reads npm:** a login with its value in an `.npmrc` is reported, and the people a `package.json` names are allowed, as are the addresses in the deprecation messages npm and pnpm copy into their lock files.
 - **`swerepo init` mentions what it doesn't ask about:** in a terminal, the plan ends with the opt-in parts nobody has decided on, observability (`--observability`) and Helm chart checks (`--deploy`). It asks nothing, and scripts see no change (ADR-20261226-c3bb).
 
 ### Changed
 
+- **Copilot is asked about needless complexity:** its review instructions name an option, a layer or an interface for a need nobody has yet.
+- **A workspace's package nobody listed** (Cargo and uv too) counts as its workspace's: using it is no crossing, and what it uses itself is checked.
 - **Agents follow the telemetry contract:** where `--observability` is on, `AGENTS.md` has a rule telling agents to wire in what `docs/OBSERVABILITY.md` describes when they build a service or add an endpoint, a queue consumer, a scheduled job or a call to another service. `swerepo update` brings it to a repository already set up (ADR-20261226-c09a).
+
+### Fixed
+
+- **The `governance` job no longer warns about tools missing from its own machine** (`golangci-lint`, and pnpm): `swerepo check --ci` leaves that to a person's `swerepo check`.
+- **`swerepo init --only seamspec`** no longer says a proposed rule fails when SeamSpec is only waiting for you to confirm its test settings.
 
 ## [0.6.0] - 2026-12-26
 

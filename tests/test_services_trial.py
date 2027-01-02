@@ -330,11 +330,12 @@ def test_the_release_ruleset_without_a_workflow_keeps_the_persons_checks():
 
 
 def test_a_services_stale_index_and_another_languages_release_are_named(with_root: Path):
-    """P10-T07: check's out-of-date index didn't say whose, and a TypeScript folder was told Go and Rust's release."""
+    """P10-T07: check's out-of-date index didn't say whose, and another language's folder was told Go and Rust's
+    release."""
     _init(with_root)
     (with_root / CRON / "docs/adr/ADR-20261207-abcd-a-decision.md").write_text("# A decision\n\nStatus: ACCEPTED\n")
     index = next(f for f in run_check(with_root).findings if f.item == f"docs.adr-index.{CRON}")
     assert index.message.startswith(f"{CRON}'s ADR index out of date")
-    make(with_root, {"apps/web/package.json": "{}\n", "apps/web/tsconfig.json": "{}\n"})
-    refused = CliRunner().invoke(app, ["init", "--path", str(with_root), "--dry-run", "--projects", "apps/web"])
-    assert refused.exit_code == 2 and "(TypeScript isn't supported yet)" in " ".join(refused.output.split())
+    make(with_root, {"apps/legacy/pom.xml": "<project/>\n"})
+    refused = CliRunner().invoke(app, ["init", "--path", str(with_root), "--dry-run", "--projects", "apps/legacy"])
+    assert refused.exit_code == 2 and "apps/legacy is a java project" in " ".join(refused.output.split())

@@ -1,6 +1,7 @@
 """Phase 13's hygiene rules (ADR-20261223-8c26, changes B.4 and D.9): `service-boundaries` and `charts` pass on what
 SWERepo writes, fail on what they guard, and are proposed only where they pass."""
 
+import ast
 import importlib.util
 import json
 import re
@@ -51,11 +52,24 @@ def rule(root: Path, name: str):
 # --- service-boundaries ---------------------------------------------------------------------------------------------
 
 
-def test_the_rule_reads_as_swerepo_does():
-    """The bundled test carries swerepo/boundaries.py's code, so `check` and the locked rule always agree."""
-    code = TemplateStore().get("seamspec/hygiene-service-boundaries@1").render({})
-    own = Path(boundaries.__file__).read_text()
-    assert own[own.index("MANIFESTS = (") :].rstrip("\n") in code
+@pytest.mark.parametrize(("name", "start"), [
+    ("service-boundaries", "# --- the reading"), ("ci-tests", "# --- the reading"), ("charts", "# --- what holds"),
+])  # fmt: skip
+def test_the_rule_reads_as_swerepo_does(name, start):
+    """The bundled test carries the package's own code word for word, so `check` and the locked rule always agree:
+    swerepo/boundaries.py's, and what the rules take from globs.py, detect.py and node.py (ADR-20261226-1e88)."""
+    code = TemplateStore().get(ssc.HYGIENE[name].template).render({})
+    if name == "service-boundaries":
+        own = Path(boundaries.__file__).read_text()
+        assert own[own.index("MANIFESTS = (") :].rstrip("\n") in code
+    reading = code[code.index(start) : code.index("# --- the rule ---")]
+    sources = [Path(boundaries.__file__).with_name(f"{module}.py").read_text()
+               for module in ("globs", "detect", "node", "boundaries")]  # fmt: skip
+    pieces = ast.parse(reading).body
+    assert len(pieces) > 20
+    for piece in pieces:
+        text = ast.get_source_segment(reading, piece)
+        assert any(text in source for source in sources), text.splitlines()[0]
 
 
 WORKSPACE = '[tool.uv.workspace]\nmembers = ["services/*"]\n'
@@ -113,7 +127,7 @@ def test_boundaries_pass_and_fail(shop: Path):
 
 
 def test_the_charts_rule_reads_as_swerepo_does():
-    code = TemplateStore().get("seamspec/hygiene-charts@1").render({})
+    code = TemplateStore().get(ssc.HYGIENE["charts"].template).render({})
     own = Path(chartrule.__file__).read_text()
     assert own[own.index("WORKFLOW = ") :].rstrip("\n") in code
 
@@ -268,6 +282,29 @@ HARMLESS = [
     before(DEFAULTS, "if ! ./ours.sh; then", "failed=1", "fi"),
     around_the_loop("ours() { [ -d x ] || return 0; ls x; }", "ours"),
     before(DEFAULTS, 'for crd in "$chart"/crds/*; do', '[ -f "$crd" ] || continue', 'ls "$crd"', "done"),
+    # a loop over several lines, its `do` on one of its own, and words of a command that look like one (review P14-F01)
+    before(DEFAULTS, 'for crd in "$chart"/crds/*', "do", '[ -f "$crd" ] || continue', 'ls "$crd"', "done"),
+    before(DEFAULTS, "while read -r one", "do", "[ -f x ] || break", "done < x"),
+    before(DEFAULTS, 'for name in a b; do echo done; [ -f "$name" ] || continue; ls; done'),
+    before(DEFAULTS, 'for a in b; do ls; done; for name in a b; do [ -f "$name" ] || continue; ls; done'),
+    before(DEFAULTS, 'if [ -f x ]; then for name in a b; do [ -f "$name" ] || continue; ls; done; fi'),
+    # a pattern with `|`, what follows `$( )`, and a function of the team's own in the loop (review P14-F12, F13)
+    before(DEFAULTS, 'case "$kind" in', "cron|service) ls ;;", "done | x ) ls ;;", "( fi | for ) ls ;;", "esac"),
+    before(DEFAULTS, 'case "$kind" in', "cron|*)", "for a in x; do [ -f $a ] || continue; ls; done", ";;", "esac"),
+    before(DEFAULTS, "echo $(date) chart=$chart", "echo $(date +%T) kind=$kind"),
+    before(DEFAULTS, "one() {", '[ -d "$1" ] || return 0', 'ls "$1"', "}", 'one "$chart"'),
+    before(DEFAULTS, "function one {", 'if [ -z "$1" ]; then', "return", "fi", "}", 'one "$chart"'),
+    before(LINT, "one() {", "[ -d x ] || return 0", "ls", "}"),
+    before(DEFAULTS, "name=${chart/a b/c} ls", "name=${chart#* } && ls", "chart=$kind ls"),
+    # words that are no command of their own, and a `case` inside the team's own loop (review P14-F10)
+    before(DEFAULTS, "echo nothing to do if exit fails", "echo $(date) exit", "echo skip or eval later", "exit-note x"),
+    before(DEFAULTS, "echo function check exit"),
+    before(DEFAULTS, "for a in x; do", "ls", "done; for a in y; do [ -f $a ] || continue; ls; done"),
+    before(DEFAULTS, "for a in x; do case $a in y) continue ;; esac; done"),
+    before(DEFAULTS, "for a in x; do", "case $a in", "y)continue;;", "esac", "done"),
+    before(DEFAULTS, "function one { ls; }", "function two {", "ls", "}", "function three() { ls; }"),
+    before(DEFAULTS, 'case "$chart" in', "a)if [ -f x ]; then", "ls", "fi ;;", "esac"),
+    before(DEFAULTS, "echo nothing to do if x is empty", 'echo while we wait for "$chart" to do it'),
     before(LINT, 'for name in a b; do [ -f "$name" ] || break; ls "$name"; done'),
     before(DEFAULTS, "./ours.sh || failed=1", './ours.sh "$chart" || report "ours fails"'),
     before(LINT, 'conftest test "$work/objects.yaml" || report "conftest fails" 2>&1', '[ -s x ] || report "no" >&2'),
@@ -335,6 +372,46 @@ WEAKER = [
     # a chart or a check left out from inside a loop of the team's own
     (before(DEFAULTS, "for name in a b; do", "continue 2", "done"), "leaves something unchecked"),
     (before(DEFAULTS, "for name in a b; do ls; done; continue"), "leaves something unchecked"),
+    # a way out before the loop, or from a function called in it (review P14-F12)
+    *(
+        (around_the_loop("\n          ".join(lines), ""), "leaves something unchecked")
+        for lines in [
+            ('case "${GITHUB_REF:-}" in', "refs/pull/*) exit 0 ;;", "esac"),
+            ('if [ -n "$CHARTS" ]; then', '[ -n "$CHARTS" ] && exit 0', "fi"),
+            ('if [ -n "$CHARTS" ]; then', "exec true", "fi"),
+            ("skip() {", "command exit 0", "}", "skip"),
+            ("skip() {", "continue", "}"),
+        ]
+    ),
+    (before(DEFAULTS, 'case "$chart" in', "done|for|*) continue ;;", "esac"), "leaves something unchecked"),  # F13
+    (around_the_loop("CHARTS=${CHARTS/a service enforce/}", ""), "changes what the loop checks"),
+    # a command that isn't the line's first word (review P14-F10)
+    *(
+        (before(DEFAULTS, *lines), "leaves something unchecked")
+        for lines in [
+            ('case "$chart" in', "deploy/charts/api) continue ;;", "esac"),
+            ('case "$chart" in', "*)continue;;", "esac"),
+            ('case "$chart" in *) exit 0 ;; esac',),
+            ("if false; then ls; elif continue; then ls; fi",),
+            ("while exit 0; do ls; done",),
+            ("! continue",),
+            ("function check_later { exit 0; }",),
+            ("time exit 0",),
+            ("command exit 0",),
+            ("builtin continue",),
+            ("command -p exit 0",),
+            ("X=1 continue",),
+            ("exec>log",),
+        ]
+    ),
+    (before(DEFAULTS, 'case "$chart" in', '*) trap "" EXIT ;;', "esac"), "the script has"),
+    (before(DEFAULTS, "command eval x=1"), "the script has"),
+    (before(DEFAULTS, 'echo nothing for "$chart" to do; continue'), "leaves something unchecked"),  # no loop (P14-F01)
+    (before(DEFAULTS, 'echo nothing to do for "$chart"; continue'), "leaves something unchecked"),
+    (before(DEFAULTS, 'echo "$(date)" for x; continue'), "leaves something unchecked"),
+    (before(DEFAULTS, "echo $(date) for x to do; continue"), "leaves something unchecked"),
+    (before(DEFAULTS, "for name in a b", "do", "ls", "done", "continue"), "leaves something unchecked"),
+    (before(DEFAULTS, "for a in b; do ls; done; if [ -f x ]; then", "continue", "fi"), "leaves something unchecked"),
     (before(LINT, "for name in a b; do", "return 0", "done"), "leaves something unchecked"),
     (before(LINT, "for name in a b; do exit 0; done"), "leaves something unchecked"),
     # other ways to give the loop or its result another value
