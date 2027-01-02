@@ -215,7 +215,11 @@ def test_a_workspaces_own_script_is_run_by_hand_once_its_packages_are_listed(tmp
 
 @pytest.mark.parametrize(("settings", "own", "said"), [
     ({"files": {"includes": ["**", "!services"]}}, None, "biome.json leaves it out, so its lint job checks nothing"),
-    ({"files": {"includes": ["apps/**"]}}, None, "biome.json leaves it out, so its lint job checks nothing"),
+    ({"files": {"includes": ["apps/**"]}}, None, "biome.json leaves it out, so its lint job checks nothing+"),
+    ({"files": {"includes": ["**", "!services/*/src"]}}, None,
+     "biome.json leaves it out, so its lint job checks nothing+"),
+    ({"files": {"includes": ["**", "!services", "services/mail/**"]}}, None,
+     "biome.json leaves it out, so its lint job checks nothing"),
     ({"files": {"ignore": ["dist"]}}, None, "biome.json is biome 1's, and CI's biome 2.6.12 refuses it"),
     ({"files": {"includes": ["**", "!services"]}}, "{}", None),
     (None, '{"files": {"includes": ["lib/**"]}}', None),  # its own settings are its own choice
@@ -231,7 +235,9 @@ def test_a_service_the_settings_above_leave_out_isnt_linted_in_silence(tmp_path,
     root = make(git_init(tmp_path), files)
     commit(root)
     plan = _init(root, projects=["services/mail"])
-    fix = f"{said}: add services/mail/biome.json with {{}} in it"
+    fix = f"{(said or '').rstrip('+')}: add services/mail/biome.json with {{}} in it"
+    if said and said.endswith("+"):  # or biome above stops at it: it says it's the root's (review P14-T03)
+        fix += ', and "!services/mail" at the end of files.includes in biome.json'
     assert [step for step in plan.before_merge if "lint services/mail" in step] == (
         [f"lint services/mail/: {fix}"] if said else [])  # fmt: skip
     finding = _findings(root).get("ci.node-lint:services/mail")
@@ -241,6 +247,24 @@ def test_a_service_the_settings_above_leave_out_isnt_linted_in_silence(tmp_path,
         make(root, {"services/mail/biome.json": "{}"})
         commit(root)
         assert "ci.node-lint:services/mail" not in _findings(root)
+
+
+@pytest.mark.parametrize(("includes", "reads", "apart"), [
+    (["**"], True, False), (["apps/**"], False, False), (["services"], False, False), (["services/"], False, False),
+    (["./services/**"], True, False), (["services/**/*.ts"], True, False), (["{apps,services}/**"], True, False),
+    (["**", "!services"], False, True), (["**", "!!services/mail/**"], False, True), (["**", "!serv*"], False, True),
+    (["**", "!services/**"], False, True), (["**", "!services/mail/**"], False, False), (["**", "!**"], False, True),
+    (["**", "!services/"], True, False), (["**", "!./services"], True, False), (["**", "!**/src"], False, False),
+    (["**", "!services", "services/mail/**"], False, True), (["**", "!services", "**/*.ts"], False, True),
+    (["**", "!services", "**"], True, False), (["**", "!services/mail", "services/**"], True, False),
+    (["**", "!services/mail/**", "services/mail/src/a.ts"], False, False), (["**", "!**/*.ts"], False, False),
+])  # fmt: skip
+def test_biomes_patterns_are_read_as_biome_reads_them(tmp_path, includes, reads, apart):
+    """Each as the real biome 2.6.12 did it (review P14-T03): whether it lints services/mail/src/a.ts, and whether a
+    run at the root never opens services/mail/biome.json."""
+    make(tmp_path, {"biome.json": json.dumps({"files": {"includes": includes}})})
+    assert node._biome_reads({"includes": includes}, "services/mail/src/a.ts") is reads
+    assert node.biome_apart(tmp_path, "services/mail") is apart
 
 
 # --- check -------------------------------------------------------------------------------------------------------

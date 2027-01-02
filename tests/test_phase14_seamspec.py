@@ -269,6 +269,32 @@ def test_the_seamspec_job_builds_what_the_workspaces_packages_use(tmp_path, proj
     assert ci.render_workflow(STORE, rebuild.workflow_from(record))[1] == (root / WORKFLOW).read_text()
 
 
+def test_the_seamspec_job_leaves_out_what_is_recorded_as_not_covered(tmp_path):
+    """Review P14-T02: a package recorded as not covered may not build, and no covered one uses it. One that a covered
+    package uses is still built."""
+    files = {
+        "package.json": _package(workspaces=["apps/*", "packages/*", "legacy/*"]), "package-lock.json": "{}\n",
+        ssc.CONFIG: CONFIG + VITEST, **_member("apps/web", dependencies={"@shop/common": "*"}),
+        **_member("packages/common", dependencies={"@shop/kit": "*"}), **_member("legacy/kit"),
+        **_member("legacy/app", dependencies={"@shop/sdk": "*"}), **_member("legacy/sdk"),
+    }  # fmt: skip
+    root = _repo(tmp_path / "repo", files, projects=["apps/web"], only=["ci", "docs"])
+    assert "working-directory: legacy/sdk" in _job((root / WORKFLOW).read_text())
+    record = (root / ".swerepo.toml").read_text()
+    skipped = '[projects]\nnot_covered = ["legacy/app", "legacy/sdk", "legacy/kit"]\n'
+    (root / ".swerepo.toml").write_text(record.replace("[projects]\n", skipped, 1))
+    commit(root)
+
+    def behind() -> bool:
+        return any(f.item == "seamspec.vitest" for f in run_check(root, only=["ci", "seamspec"]).findings)
+
+    assert behind()
+    apply(make_plan(root, hosts=[], update=True), root)
+    job = _job((root / WORKFLOW).read_text())
+    assert "legacy/sdk" not in job and job.index("legacy/kit") < job.index("packages/common")
+    assert not behind()
+
+
 def test_the_config_decides_once_there_is_one(tmp_path):
     root = make(git_init(tmp_path / "repo"), {**_app(), ssc.CONFIG: CONFIG})
     assert not ssc.vitest_on(root)
@@ -360,6 +386,35 @@ def test_the_pytest_table_is_added_and_vitests_stays(tmp_path, monkeypatch):
     (root / ssc.CONFIG).write_text(before + "\n" + table + "\n")
     assert set(tomllib.loads((root / ssc.CONFIG).read_text())["runners"]) == {"pytest", "vitest"}
     assert ssc.runner_configured(root) and ssc.pytest_ini_missing(root)  # so `seamspec init` runs again and writes it
+
+
+def test_with_no_pytest_runner_a_run_changes_nothing_and_gives_the_steps(tmp_path, monkeypatch):
+    """Review P14-T01: the plan listed rules to propose, so the run cut a setup branch, wrote nothing and left the
+    person on it."""
+    fake = FakeSeamspec(tmp_path / "fake-seamspec", monkeypatch)
+    files = {**_app("vitest run --exclude 'tests/seamspec/**'"), ssc.CONFIG: 'mode = "advisory"\n' + VITEST}
+    root = make(git_init(tmp_path / "repo"), files)
+    commit(root)
+    cli = CliRunner()
+    first = cli.invoke(app, ["init", "--path", str(root), "--only", "docs,seamspec", "--yes"])
+    assert first.exit_code == 0 and "give SeamSpec its pytest runner" in first.output.split("What's left")[1]
+    commit(root)
+    subprocess.run(["git", "branch", "-q", "-M", "main"], cwd=root, check=True)
+    for command in (["init", "--only", "seamspec", "--yes"], ["update", "--only", "seamspec", "--yes"]):
+        done = cli.invoke(app, [*command, "--path", str(root)])
+        assert done.exit_code == 0, done.output
+        assert " propose " not in done.output and "proposed once SeamSpec has a pytest runner" in done.output
+        assert f"{ssc.NO_RUNNER}: nothing is proposed until it has one" in done.output
+        steps = done.output.split("\nTo add them:\n")[1] if "\nTo add them:\n" in done.output else ""
+        assert ssc.PYTEST_PRESET.splitlines()[1] in steps and "swerepo init --only seamspec (in a terminal)" in steps
+        branches = subprocess.run(
+            ["git", "branch", "--format=%(refname:short)"], cwd=root, capture_output=True, text=True
+        )
+        assert branches.stdout.split() == ["main"]
+    assert not fake.ran("propose")
+    make(root, {".seamspec/invariants/inv_11111111.json": json.dumps(
+        {"id": "inv_11111111", "title": "One of ours", "status": "LOCKED"})})  # fmt: skip
+    assert make_plan(root, hosts=[], terminal=True).seamspec_ask == []  # nothing is proposed, so nothing to ask
 
 
 def test_the_table_is_seamspecs_own():

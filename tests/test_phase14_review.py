@@ -316,8 +316,11 @@ def test_biome_1_is_told_in_its_own_words(tmp_path, version, settings, left):
 
 
 def test_what_biome_2_is_told_to_read_by_name_is_not_left_out(tmp_path):
-    make(tmp_path, {"package.json": "{}", "biome.json": '{"files": {"includes": ["src/**", "tests/seamspec"]}}'})
+    make(tmp_path, {"package.json": "{}", "biome.json": '{"files": {"includes": ["src/**", "tests/seamspec/**"]}}'})
     assert node.biome_left(tmp_path, ".", ["tool:biome-format"], NAMES)[1] == ["!!tests/seamspec"]
+    # a folder's name alone reads nothing in it (biome 2.6.12, review P14-T03)
+    make(tmp_path, {"biome.json": '{"files": {"includes": ["src/**", "tests/seamspec"]}}'})
+    assert node.biome_left(tmp_path, ".", ["tool:biome-format"], NAMES)[1] == []
 
 
 def test_listing_a_member_still_says_the_root_tools_touch_locked_rules(tmp_path):

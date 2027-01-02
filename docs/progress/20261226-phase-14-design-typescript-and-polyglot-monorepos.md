@@ -60,10 +60,15 @@
   - `hygiene/service-boundaries@2` refused the first approved rule in TypeScript: SeamSpec keeps it in the root's `tests/seamspec/`, so its import of a listed package read as the root using that package.
   - `init --only seamspec` said "A proposed rule fails here" when all six passed and SeamSpec was only waiting for its new `pytest.ini` to be confirmed.
   - A service with no linter took the root's `biome.json`, which leaves `services` out: its lint job checked 0 files and passed (Copilot's review of the trial). The job, the plan and `check` now say so.
+- **Gemini's review of those fixes (P14-T), round 1:** three findings, all reproduced and fixed.
+  - Without SeamSpec's pytest runner, `init --only seamspec` cut a setup branch, wrote nothing and left the person on it. It now changes nothing and prints the steps.
+  - The `seamspec` job built packages recorded as not covered, which may not build.
+  - The `{}` advice for a service biome leaves out could stop biome at the root. Gemini's `{"root": false}` checked nothing in most cases, so the advice now names a second step where one is needed.
+  - Comparing 51 settings with the real biome 2.6.12 also showed SWERepo reading some patterns differently, and a project started in a folder the root's settings leave out failing its own lint job. Both fixed.
 - SeamSpec ran five rules in pytest and one in vitest together, on the owner's machine after the owner's approval and in CI.
 - On the trial's `main` (2027-01-01): CI passed, `test-macos` included. Dependabot read all three ecosystems; for npm it recognised pnpm and the workspace, and its update of a TypeScript dependency, `pnpm-lock.yaml` included, passed the jobs CI runs on a pull request.
 - Not tried on GitHub: npm 12's settings for install scripts, and Windows, which SWERepo's CI doesn't run.
 
 ## Next
 
-- The pull request for Phase 14, with the owner's yes; then 0.7.0.
+- Gemini's answer on the trial's fixes (P14-T), then the pull request for Phase 14, with the owner's yes; then 0.7.0.

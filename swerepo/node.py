@@ -821,16 +821,18 @@ def _lock(chosen: str, folder: str, present: set[str]) -> str:
     return next((n for n in reversed(LOCKS) if LOCKS[n] == chosen and _join(folder, n) in present), "")
 
 
-def installs(root: Path, files: Iterable[str]) -> Found:
+def installs(root: Path, files: Iterable[str], skipped: Iterable[str] = ()) -> Found:
     """What installs the root's package, whether or not it has jobs of its own: its manager, Node version and lock, and
-    the packages of its workspace that it or another package uses, in the order to build them."""
-    files = list(files)
+    the packages of its workspace that it or another package uses, in the order to build them. Those recorded as not
+    covered (`skipped`) are built only where a covered one uses them (review P14-T02)."""
+    files, out = list(files), set(skipped)
     present = set(files)
     chosen, problem = manager(root, ".", present)
     if chosen is None:
         return Found(None, problem)
     lines, file, _ = _versions(root, ".", manifest(root), present)
-    builds, _ = build_order(root, ".", [".", *workspace_members(root, ".", files)], files)
+    targets = [".", *(member for member in workspace_members(root, ".", files) if member not in out)]
+    builds, _ = build_order(root, ".", targets, files)
     return Found(chosen, "", lines, file, _lock(chosen, ".", present),
                  builds=tuple(member for member in builds if valid_member(member)))  # fmt: skip
 
@@ -1059,26 +1061,56 @@ def _biome_1_reads(files: dict[str, Any], path: str) -> bool:
     return (not files.get("include") or named("include")) and not named("ignore")
 
 
+def _biome_matches(pattern: str, path: str) -> bool:
+    """Whether one of biome 2's patterns matches `path` itself, as biome 2.6.12 does: a folder's name doesn't match
+    what the folder holds, `api/**` doesn't match `api` but after `!!`, and one that ends in "/", or has "./" after its
+    "!", matches nothing."""
+    text = pattern.lstrip("!") if pattern.startswith("!") else pattern.removeprefix("./")
+    if text.startswith("./") or text.endswith("/"):
+        return False
+    inside = "" if pattern.startswith("!!") else "/*"
+    return any(Glob(f"{g}{inside}" if g.endswith("/**") else g).matches(path) for g in _braces(text))
+
+
 def _biome_reads(files: dict[str, Any], path: str) -> bool:
-    """Whether biome 2's `files.includes` lets it read `path`: the last pattern that matches decides, and `!!` always
-    leaves out. Without a list, it reads everything."""
+    """Whether biome 2's `files.includes` lets it read the file `path`: the last pattern that matches decides, `!!`
+    always leaves out, and nothing is read in a folder left out. Without a list, it reads everything."""
     includes = files.get("includes")
     if not isinstance(includes, list):
         return True
     reads = False
-    for pattern in (entry for entry in includes if isinstance(entry, str)):
-        globs = _braces(pattern.lstrip("!").removeprefix("./"))
-        if any(Glob(glob).matches(path, contents=True) for glob in globs):
-            if pattern.startswith("!!"):
-                return False
-            reads = not pattern.startswith("!")
-    return reads
+    for pattern in (entry for entry in includes if isinstance(entry, str) and _biome_matches(entry, path)):
+        if pattern.startswith("!!"):
+            return False
+        reads = not pattern.startswith("!")
+    return reads and not _biome_skips(files, str(PurePosixPath(path).parent))
+
+
+def _biome_skips(files: dict[str, Any], path: str) -> bool:
+    """Whether biome 2's `files.includes` leaves out the folder `path`, or one above it. Only then does a run above
+    never open it, settings inside it included: a list that just doesn't mention it, or leaves out what the folder
+    holds (`!api/**`), isn't enough (review P14-T03)."""
+    includes = [entry for entry in files.get("includes") or [] if isinstance(entry, str)]
+    for place in [path, *map(str, PurePosixPath(path).parents)][:-1]:
+        matched = [pattern for pattern in includes if _biome_matches(pattern, place)]
+        if matched and (matched[-1].startswith("!") or any(one.startswith("!!") for one in matched)):
+            return True
+    return False
+
+
+def biome_apart(root: Path, folder: str) -> bool:
+    """Whether `folder` needs biome settings that stand on their own, not ones that say `"root": false`: those above
+    name it as left out, which would leave it out of its own runs too, or are biome 1's, which biome 2 refuses."""
+    place, name, old = _biome_settings(root, str(PurePosixPath(folder).parent))
+    read = read_jsonc(_text(root / place / name))
+    above = _table(read, "files") if isinstance(read, dict) else {}
+    return old or _biome_skips(above, folder if place == "." else folder.removeprefix(f"{place}/"))
 
 
 def _named(files: dict[str, Any], old: bool) -> set[str]:
     """What the settings leave out by name, whatever its glob matches here."""
     entries = [entry for entry in files.get("ignore" if old else "includes") or [] if isinstance(entry, str)]
-    return {entry.lstrip("!").removeprefix("./") for entry in entries if old or entry.startswith("!")}
+    return {entry.removeprefix("./") if old else entry.lstrip("!") for entry in entries if old or entry[0:1] == "!"}
 
 
 def biome_left(root: Path, folder: str, checks: Iterable[str], names: Iterable[str]) -> tuple[str, list[str]]:
@@ -1126,7 +1158,11 @@ def pinned_unread(root: Path, folder: str, files: Iterable[str]) -> str | None:
         why = f"{settings} leaves it out, so its lint job checks nothing"
     else:
         return None
-    return f"{why}: add {folder}/biome.json with {{}} in it"
+    fix = f"add {folder}/biome.json with {{}} in it"
+    below = folder.removeprefix(prefix)
+    if not old and not _biome_skips(above, below):  # or biome stops above, at settings that say they are the root's
+        fix += f', and "!{below}" at the end of files.includes in {settings}'
+    return f"{why}: {fix}"
 
 
 def biome_add(settings: str, left: list[str]) -> str:

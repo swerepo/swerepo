@@ -162,6 +162,7 @@ class Plan:
     seamspec_hosts: list[str] = field(default_factory=list)  # the editors `seamspec_run` sets up (its --hosts)
     seamspec_propose: list[str] = field(default_factory=list)
     seamspec_ask: list[str] = field(default_factory=list)
+    seamspec_no_runner: list[str] = field(default_factory=list)  # those that wait for its pytest runner (P14-T01)
     # hygiene rule -> (the older locked rule it replaces, why the older one no longer covers the repository)
     seamspec_replace: dict[str, tuple[str, str]] = field(default_factory=dict)
     seamspec_locked: list[tuple[str, str]] = field(default_factory=list)
@@ -3353,6 +3354,12 @@ def _seamspec(
             why = " (in team mode this blocks merges)" if team else ""
             actions.append(Action(c, NOTE, None, f"{github.CODEOWNERS}: {problem}{why}"))
     adopted = {**(ctx.state.seamspec_adopted if ctx.state else {}), **ctx.adopt}
+    no_runner = ready and ssc.runner_left_out(ctx.root)
+    when = None  # what a rule waits for before it can be proposed
+    if not ready:
+        when = "seamspec is installed here" if ledger.set_up else "SeamSpec is set up"
+    elif no_runner:
+        when = "SeamSpec has a pytest runner"
     for rule in ssc.HYGIENE.values():
         if rule.component not in chosen or not _hygiene_applies(ctx, plan, rule.name, adr_dir):
             continue
@@ -3363,12 +3370,12 @@ def _seamspec(
         if older and why and older[1] is not None and older[1].status == "PROPOSED":
             note = f"{label}: @{rule.version} ({older[1].id}) waiting for your review, to replace {older[0]} ({why})"
             actions.append(Action(c, KEEP, None, note))
-        elif older and why and older[1] is None and ready:  # PR #40 review: a supersede the person approves
+        elif older and why and older[1] is None and when is None:  # PR #40 review: a supersede the person approves
             plan.seamspec_propose.append(rule.name)
             plan.seamspec_replace[rule.name] = (older[0], why)
             actions.append(Action(c, PROPOSE, None, f"{label}@{rule.version}: to replace {older[0]} ({why})"))
         elif older and why and older[1] is None:
-            when = "seamspec is installed here" if ledger.set_up else "SeamSpec is set up"
+            plan.seamspec_no_runner += [rule.name] if no_runner else []
             actions.append(Action(c, WAITING, None, f"{label}@{rule.version}: to replace {older[0]} once {when}"))
         elif status in ("locked", "adopted"):
             verb = ADOPT if rule.name in ctx.adopt else CURRENT
@@ -3380,17 +3387,16 @@ def _seamspec(
         elif status == "adopted-not-locked":
             note = f"{label}: [seamspec.adopted] names {rule_id}, which isn't a locked rule here"
             actions.append(Action(c, NOTE, None, note))
-        elif not ready:
-            when = "seamspec is installed here" if ledger.set_up else "SeamSpec is set up"
+        elif when is not None:
+            plan.seamspec_no_runner += [rule.name] if no_runner else []
             actions.append(Action(c, WAITING, None, f"{label}: proposed once {when}"))
         else:
             plan.seamspec_propose.append(rule.name)
             if ctx.terminal and ledger.locked():
                 plan.seamspec_ask.append(rule.name)  # does a locked rule of the repository's own cover it?
             actions.append(Action(c, PROPOSE, None, f"{label}: {rule.title}"))
-    if plan.seamspec_propose and ssc.runner_left_out(ctx.root):  # the plan promised them (Phase 14's trial on GitHub)
-        note = f"{ssc.NO_RUNNER}: nothing is proposed until it has one; this run ends with the steps"
-        actions.append(Action(c, NOTE, None, note))
+    if plan.seamspec_no_runner:  # the plan promised them (Phase 14's trial on GitHub)
+        actions.append(Action(c, NOTE, None, f"{ssc.NO_RUNNER}: nothing is proposed until it has one"))
     plan.seamspec_locked = [(rule.id, rule.title) for rule in ledger.locked()]
     if ready and not ssc.safe_target(ctx.root, ssc.EARNED_SPEC):
         actions.append(Action(c, NOTE, ssc.EARNED_SPEC, "a link, or out of the repository: SWERepo doesn't write it"))
@@ -3661,7 +3667,7 @@ def _seamspec_project(ctx: _Context, folder: str) -> ci.Project | None:
 def _seamspec_node(ctx: _Context) -> ci.NodeInstall | None:
     """What installs the root's package in the seamspec job, for SeamSpec's rules in TypeScript (ADR-20261226-1e88,
     change H.3): only where its vitest runner is on."""
-    return ci.NodeInstall.of(ctx.root, ctx.detection.files) if ssc.vitest_on(ctx.root) else None
+    return ci.NodeInstall.of(ctx.root, ctx.detection.files, ctx.not_covered) if ssc.vitest_on(ctx.root) else None
 
 
 def _vitest_notes(ctx: _Context) -> list[str]:
@@ -4752,9 +4758,9 @@ def apply_seamspec(plan: Plan, root: Path, store: TemplateStore | None = None) -
     store = store or TemplateStore()
     state = State.load(root)
     adr_dir = str((state.adopted.get("adr_dir") if state else None) or "docs/adr")
-    if plan.seamspec_propose and ssc.runner_left_out(root):
+    if (plan.seamspec_propose or plan.seamspec_no_runner) and ssc.runner_left_out(root):
         # SeamSpec would refuse each one (the trial of 2026-12-09): said once, with the way to add them
-        names = ", ".join(f"hygiene/{name}" for name in plan.seamspec_propose)
+        names = ", ".join(f"hygiene/{name}" for name in [*plan.seamspec_propose, *plan.seamspec_no_runner])
         steps = joined(runner_steps(root))
         return [*lines, f"Not proposed ({names}): {ssc.NO_RUNNER}. {runner_note(root)}: {steps}"], []
     for name in plan.seamspec_propose:

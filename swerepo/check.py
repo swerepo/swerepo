@@ -2030,7 +2030,8 @@ def _seamspec_vitest(ctx: Context) -> list[Finding]:
     rules installs the root's package as it is now, and the project's own tests leave the rules out."""
     c, found = "seamspec", []
     on = ssc.vitest_on(ctx.root)
-    wanted = ci.NodeInstall.of(ctx.root, ctx.detection.files) if on else None
+    skipped = ctx.state.projects_not_covered if ctx.state else []
+    wanted = ci.NodeInstall.of(ctx.root, ctx.detection.files, skipped) if on else None
     for path in (standard.CI_WORKFLOW, ssc.WORKFLOW) if ctx.store is not None else ():
         record = _unchanged(ctx, path)
         if record is None or record.inputs is None:

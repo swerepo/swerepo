@@ -173,6 +173,21 @@ def test_a_root_started_later_leaves_out_settings_that_say_they_are_the_roots(tm
     assert alone.around == start.Around()  # `"root": false` with nothing above would make biome ignore it
 
 
+@pytest.mark.parametrize(("above", "nested"), [
+    ({"files": {"includes": ["**", "!**/dist"]}}, True),
+    ({"files": {"includes": ["apps/**"]}}, True),
+    ({"files": {"includes": ["**", "!services"]}}, False),
+    ({"files": {"ignore": ["dist"]}}, False),  # biome 1's, which the project's biome 2 refuses
+])  # fmt: skip
+def test_a_start_the_settings_above_leave_out_lints_by_its_own(tmp_path, tools, above, nested):
+    """Found with review P14-T03: told it isn't the root's, biome goes by the settings above, and where they leave the
+    folder out the new project's lint job fails with no file to check."""
+    root = make(git_init(tmp_path / "repo"), {"biome.json": json.dumps(above)})
+    (step,) = _plan(root, "services/web=typescript")
+    biome, _ = _made(root, step)
+    assert biome.get("root", True) is not nested
+
+
 def test_a_later_service_warns_that_the_roots_tests_would_run_its(tmp_path, tools):
     root = make(git_init(tmp_path / "repo"), {"package.json": _package(scripts={"test": "vitest run"})})
     (step,) = _plan(root, "services/web=typescript")

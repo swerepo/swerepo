@@ -30,5 +30,5 @@
             | tee "$RUNNER_TEMP/biome"
           if ! grep -q "Checked [1-9]" "$RUNNER_TEMP/biome"; then  # a biome.json above this folder can leave it out
             echo "::warning::biome's settings leave out every file changed here, so none was linted. If that isn't meant," \
-              "give this project a biome.json of its own, with {} in it."
+              "give this project a biome.json of its own, with {} in it, and leave its folder out by name in the one above."
           fi

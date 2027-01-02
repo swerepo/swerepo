@@ -82,7 +82,7 @@ class Join:
 class Around:
     """What a TypeScript start finds around it, so neither project's checks fall over the other's."""
 
-    nested: bool = False  # biome settings in a folder above: one of its own has to say it isn't the root's
+    nested: bool = False  # biome settings above that read this folder: its own have to say they aren't the root's
     biome: tuple[str, ...] = ()  # folders below with biome settings of their own, which biome refuses to meet
     tests: tuple[str, ...] = ()  # Node projects below, whose tests need their own dependencies
 
@@ -319,7 +319,8 @@ def _around(root: Path, start: Start, starts: list[Start], files: Iterable[str])
               (root / s.folder / node.MANIFEST).is_file()]  # fmt: skip
     above = {parent.as_posix() for parent in here.parents} if start.folder != "." else set()
     names = node.CONFIGS["biome"]
-    nested = bool(above & {*others}) or any((root / place / name).is_file() for place in above for name in names)
+    there = any((root / place / name).is_file() for place in above for name in names)
+    nested = bool(above & {*others}) or (there and not node.biome_apart(root, start.folder))
 
     def below(folders: Iterable[str]) -> tuple[str, ...]:
         """Relative to the start's folder, none inside another; one whose name can't go in a pattern is left."""
@@ -713,8 +714,8 @@ def node_files(step: Step) -> dict[str, str]:
 
 def _biome_settings(around: Around) -> str:
     """Laid out as biome itself would, since it checks this file too. Below other biome settings it says it isn't the
-    root's, or the project above can't lint; without any above, it can't say so, or biome ignores it (both tried with
-    biome 2.6.12)."""
+    root's, or the project above can't lint; without any above, or where those leave its folder out, it can't say so,
+    or biome checks nothing in it (tried with biome 2.6.12)."""
     entries = ["**", *node.BIOME_SKIPS, node.BIOME_CODE_ONLY, *(f"!!{folder}" for folder in around.biome)]
     settings = {**({"root": False} if around.nested else {}), "files": {"includes": entries},
                 "formatter": {"indentStyle": "space"}}  # fmt: skip

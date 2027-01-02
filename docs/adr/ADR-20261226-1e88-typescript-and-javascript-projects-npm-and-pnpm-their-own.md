@@ -98,4 +98,8 @@ What the build added to the design, or does differently:
   about a listed package isn't the root using it. And the pinned biome keeps to the nearest `biome.json`, which holds
   the team's choices, rather than to settings of SWERepo's own: where that file leaves a service out, the job, the plan
   and `check` say nothing is linted, with the way out.
+- Review P14-T, each tried with biome 2.6.12: a service's own `biome.json` holds `{}`, not `"root": false`, which goes
+  by the settings above and is left out with them. Where those don't name its folder, `"!<folder>"` goes in them too. A
+  started project says `"root": false` only where the settings above read its folder. The `seamspec` job builds a
+  package recorded as not covered only where a covered one uses it.
 - `tools/released_snapshot.py` covers `ci/workflow@8` and `github/dependabot@5`, for the snapshot of 0.7.0.

@@ -1199,9 +1199,9 @@ class NodeInstall:
     builds: tuple[str, ...] = ()
 
     @classmethod
-    def of(cls, root: Path, files: Iterable[str]) -> NodeInstall | None:
+    def of(cls, root: Path, files: Iterable[str], skipped: Iterable[str] = ()) -> NodeInstall | None:
         """The root's, from disk; None when CI can't install it (Yarn, or two lock files)."""
-        found = node.installs(root, files)
+        found = node.installs(root, files, skipped)
         if found.manager is None:
             return None
         return cls(found.manager, found.node_file or found.node[-1], found.lock, found.builds)

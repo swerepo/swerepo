@@ -56,6 +56,7 @@ from swerepo.init import (
     noreply_warning,
     repository_private,
     resolve_components,
+    runner_note,
     runner_steps,
     runner_waits,
     seamspec_steps,
@@ -365,7 +366,8 @@ def _parse_adopt(given: list[str] | None) -> dict[str, str]:
 def _seamspec_after(plan, path: Path, interactive: bool) -> list[str]:
     """SeamSpec's steps after the files: its own setup in this terminal, the hygiene proposals, the review if the
     person takes it now, then the earned spec (spec §13)."""
-    if not (plan.seamspec_run or plan.seamspec_propose or plan.seamspec_spec or plan.seamspec_doctor):
+    waiting = plan.seamspec_propose or plan.seamspec_no_runner
+    if not (plan.seamspec_run or waiting or plan.seamspec_spec or plan.seamspec_doctor):
         return []
     lines, ids = apply_seamspec(plan, path)
     if interactive:  # shown before the question about reviewing them; otherwise returned, so --json stays one object
@@ -784,6 +786,8 @@ def _init(
         if dry_run or not plan.changes:
             if as_json:
                 typer.echo(json.dumps(plan.to_dict(applied=False), indent=2, ensure_ascii=False))
+            else:
+                _say_runner(plan, path)
             raise typer.Exit(0 if dry_run else _refused_exit(plan, apply_github))
         if not yes and not interactive:
             if as_json:
@@ -1257,6 +1261,16 @@ def _nothing_applied(plan) -> bool:
             and not plan.github_done)  # fmt: skip
 
 
+def _say_runner(plan, path: Path) -> None:
+    """The steps that give SeamSpec its pytest runner, after a run that changes nothing: it cuts no branch and asks
+    nothing, and the reminder that has them otherwise isn't shown (review P14-T01)."""
+    if plan.seamspec_no_runner:
+        root = path.resolve()
+        typer.echo(f"{runner_note(root)}:")
+        for line in "\n".join(runner_steps(root, table=True)).splitlines():
+            typer.echo(f"  {line}")
+
+
 def _writes(plan) -> bool:
     """The plan writes in the repository: any change but applying on GitHub (review P8-S03 point 5)."""
     return any(a.verb != APPLY for a in plan.changes)
@@ -1517,7 +1531,7 @@ def _reminder(
         if "seamspec" in plan.components and (root / ssc.CONFIG).is_file() and ssc.Ledger.read(root).waiting()
         else None,
         runner=runner_steps(root, table=True)  # SeamSpec has no pytest runner: no rule yet (trial of 2026-12-09)
-        if plan.seamspec_propose and ssc.runner_left_out(root)
+        if (plan.seamspec_propose or plan.seamspec_no_runner) and ssc.runner_left_out(root)
         else None,
         runner_after=runner_waits(root) is not None,  # on a branch of the person's own: once it merges (PR #52)
         verify=plan.verify if {"ci", "agents"} & set(plan.components) else None,  # trials after PR #41, finding 10
@@ -1628,6 +1642,8 @@ def update(
     if dry_run or not plan.changes:
         if as_json:
             typer.echo(json.dumps(plan.to_dict(applied=False), indent=2, ensure_ascii=False))
+        else:
+            _say_runner(plan, path)
         raise typer.Exit(0 if dry_run else _refused_exit(plan, apply_github))
     if not yes and not interactive:
         if as_json:
